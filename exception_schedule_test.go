@@ -3,7 +3,9 @@
 package bacnet
 
 import (
+	"bytes"
 	"errors"
+	"math"
 	"reflect"
 	"testing"
 )
@@ -159,8 +161,78 @@ func FuzzDecodeExceptionSchedule(f *testing.F) {
 		if err != nil {
 			t.Fatalf("decode of re-encoded % X: %v", appendElements(t, again.Elements), err)
 		}
-		if !reflect.DeepEqual(round, exc) {
+		// A REAL or DOUBLE may be any IEEE 754 pattern, NaN included
+		// (clause 20.2.6, 20.2.7), so the values are compared bit for bit:
+		// reflect.DeepEqual has no NaN equal to itself.
+		if !sameBits(reflect.ValueOf(round), reflect.ValueOf(exc)) {
 			t.Fatalf("round trip:\n got %+v\nwant %+v", round, exc)
 		}
+		reencoded, err := EncodeExceptionSchedule(round)
+		if err != nil {
+			t.Fatalf("re-encode of round trip: %v", err)
+		}
+		if a, b := appendElements(t, reencoded.Elements), appendElements(t, again.Elements); !bytes.Equal(a, b) {
+			t.Fatalf("re-encoding changed:\n got % X\nwant % X", a, b)
+		}
 	})
+}
+
+// sameBits reports whether a and b are deeply equal, with floating-point
+// values compared by their bits, so a NaN equals the NaN of the same bits.
+func sameBits(a, b reflect.Value) bool {
+	if a.IsValid() != b.IsValid() || (a.IsValid() && a.Type() != b.Type()) {
+		return false
+	}
+	if !a.IsValid() {
+		return true
+	}
+	switch a.Kind() {
+	case reflect.Float32:
+		return math.Float32bits(a.Interface().(float32)) == math.Float32bits(b.Interface().(float32))
+	case reflect.Float64:
+		return math.Float64bits(a.Float()) == math.Float64bits(b.Float())
+	case reflect.Pointer, reflect.Interface:
+		if a.IsNil() || b.IsNil() {
+			return a.IsNil() == b.IsNil()
+		}
+		return sameBits(a.Elem(), b.Elem())
+	case reflect.Struct:
+		for i := range a.NumField() {
+			if !sameBits(a.Field(i), b.Field(i)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Slice, reflect.Array:
+		if a.Kind() == reflect.Slice && a.IsNil() != b.IsNil() {
+			return false
+		}
+		if a.Len() != b.Len() {
+			return false
+		}
+		for i := range a.Len() {
+			if !sameBits(a.Index(i), b.Index(i)) {
+				return false
+			}
+		}
+		return true
+	default:
+		return reflect.DeepEqual(a.Interface(), b.Interface())
+	}
+}
+
+func TestSameBits(t *testing.T) {
+	nan := math.Float32frombits(0x7FA03030)
+	if !sameBits(reflect.ValueOf(RealValue(nan)), reflect.ValueOf(RealValue(nan))) {
+		t.Error("NaN of the same bits is not equal")
+	}
+	if sameBits(reflect.ValueOf(RealValue(nan)), reflect.ValueOf(RealValue(math.Float32frombits(0x7FE03030)))) {
+		t.Error("NaNs of different bits are equal")
+	}
+	if sameBits(reflect.ValueOf(RealValue(1)), reflect.ValueOf(UnsignedValue(1))) {
+		t.Error("different values are equal")
+	}
+	if !sameBits(reflect.ValueOf(exceptionScheduleSample()), reflect.ValueOf(exceptionScheduleSample())) {
+		t.Error("sample is not equal to itself")
+	}
 }

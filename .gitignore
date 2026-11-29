@@ -21,6 +21,8 @@ vendor/
 # Fuzz
 **/testdata/fuzz/*
 !**/testdata/fuzz/
+# Regression corpus: inputs the nightly fuzz found, kept so every test run replays them.
+!/testdata/fuzz/FuzzDecodeExceptionSchedule/
 
 # Generated coverage profiles
 cover*.out
