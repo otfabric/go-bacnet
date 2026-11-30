@@ -343,6 +343,18 @@ func WithRecipientLimits(l RecipientLimits) Option
 
 WithRecipientLimits bounds the confirmed requests pending per destination, the device address cache, the router table and how often a route is asked for again (see RecipientLimits). Negative values are invalid.
 
+#### func WithRouteDecision
+
+```go
+func WithRouteDecision(d Authorizer) Option
+```
+
+WithRouteDecision installs a decision point for the server's router table: d is asked, with a Request of kind RequestRoute, before the table records a router for a network that it does not reach through that router yet, whether the route was learnt from the SNET/SADR of a received NPDU or from an I-Am-Router-To-Network. It returns nil to allow and an error to refuse; a refused route is not recorded, and the next NPDU that reveals it is asked again (nothing is remembered between two). A route heard again through the router the table has is not asked: it was decided when it was recorded, and only its age is renewed.
+
+Without it the table records every route it learns, as before; the Authorizer is not asked about routes. The decision is supplemental: the table's own rules (the answered route kept against observations, the limit of WithRecipientLimits) apply after an allow. It grants one route, which lasts until a newer route replaces it, the table makes room for another, Server.ForgetRoute removes it, or Close.
+
+It runs on the receive loop, on a goroutine of its own while the loop waits, so a blocking decision holds every datagram. The context carries the APDU timeout (WithTransactionOptions) and ends at Close. A decision that panics or calls runtime.Goexit refuses (ErrDecisionFailed), one that allows after its context ended or after Close refuses (ErrLateDecision). Each decision is reported as a FactDecided. A nil decision is invalid.
+
 #### func WithSegmentLimits
 
 ```go
@@ -433,6 +445,8 @@ type Request struct {
 	// Message is the network layer message type (npdu.NetMsg…) of a
 	// RequestNetwork.
 	Message uint8
+	// Network is the network number of a RequestRoute.
+	Network uint16
 	// Requester is where the request came from. Each field says how it
 	// was established (Requester); none is authenticated.
 	Requester Requester
@@ -484,6 +498,17 @@ const (
 	// refusal drops it; the other network layer messages are dropped
 	// whoever sends them.
 	RequestNetwork
+	// RequestRoute is a route the router table would record (Network),
+	// asked only of the decision of WithRouteDecision, never of the
+	// Authorizer. Requester.Endpoint is the router the route would go
+	// through, Requester.Via the datagram's source. Requester.Source is
+	// the SNET/SADR of the NPDU the route was learnt from (clause 6.2.2),
+	// claimed by the router or by whoever sent the datagram; it is the zero
+	// Address for a network an I-Am-Router-To-Network announced, which the
+	// Authorizer decided before as a RequestNetwork when there is one. A
+	// refusal leaves the table as it was; the NPDU is processed as
+	// without the route.
+	RequestRoute
 )
 ```
 
@@ -609,6 +634,14 @@ func (s *Server) EnableCommunication()
 ```
 
 EnableCommunication ends a DeviceCommunicationControl period that disabled communication or initiation, as an ENABLE request would: the way the application takes back the grant it gave such a request.
+
+#### func (Server) ForgetRoute
+
+```go
+func (s *Server) ForgetRoute(network uint16) bool
+```
+
+ForgetRoute removes the router table's route to network and reports whether there was one: the application ends a route it allowed (WithRouteDecision), or one the server learnt without a decision. The next NPDU that reveals a route to the network is learnt, or decided, again. A Who-Is-Router-To-Network already sent for it is not withdrawn.
 
 #### func (Server) IAm
 

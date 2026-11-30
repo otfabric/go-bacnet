@@ -62,6 +62,9 @@ func (c *Client) SendWhoIs(ctx context.Context, dest bip.Endpoint, broadcast boo
 			destAddr = bacnet.GlobalBroadcast()
 		}
 	}
+	if err := c.allowSend(OutboundRequest{Service: apdu.ServiceWhoIs, Destination: dest, Address: opts.Address, Broadcast: broadcast}); err != nil {
+		return err
+	}
 	return c.sendAPDU(ctx, dest, broadcast, destAddr, false, apduBytes)
 }
 

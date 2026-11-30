@@ -67,6 +67,12 @@ var ErrNoRoute = fmt.Errorf("%w: no route to network", bacnet.ErrUnsupported)
 
 ErrNoRoute is returned by ResolveTarget when no usable router to the destination network is known. It wraps bacnet.ErrUnsupported, which earlier releases returned bare.
 
+```go
+var ErrServiceNotAllowed = fmt.Errorf("%w: service not in the client's allow-list", bacnet.ErrUnsupported)
+```
+
+ErrServiceNotAllowed is returned, wrapped with the service, for a request that WithAllowedConfirmedServices or WithAllowedUnconfirmedServices does not list: nothing was sent. It wraps bacnet.ErrUnsupported, as the refusals of a disabled operation class do.
+
 ## Functions
 
 ### func DecodeObjectIdentifierList
@@ -1210,8 +1216,10 @@ TransitionOf extracts transition fields from a decoded EventNotification.
 ```go
 type Fact struct {
 	Kind FactKind
-	// Indication is what the fact is about; its Payload is nil.
+	// Indication is what a FactDecided is about; its Payload is nil.
 	Indication Indication
+	// Outbound is the request of a FactSendRefused.
+	Outbound OutboundRequest
 	// Err is the fact's outcome (see the kinds).
 	Err error
 }
@@ -1233,6 +1241,12 @@ const (
 	// allowed, else the refusal. It is reported before the client acts on
 	// the indication or answers it.
 	FactDecided FactKind = iota + 1
+	// FactSendRefused is a request of the application that the allow-list
+	// refused (WithAllowedConfirmedServices,
+	// WithAllowedUnconfirmedServices): Outbound says which, Err is the
+	// error the call returns (ErrServiceNotAllowed). It is reported on the
+	// goroutine of the call, before the call returns; nothing was sent.
+	FactSendRefused
 )
 ```
 
@@ -1428,6 +1442,26 @@ Validated at New: 0 or ≥ 50, encodable as a BACnet MaxAPDU code, and not great
 
 Use a value smaller than DecodeLimits.MaxAPDUSize to coax peers into segmenting ComplexACK responses without tightening the local parser bound. Some peers size segment payloads to the advertised maximum without reserving APDU header space; keeping the decode limit higher avoids dropping those segments.
 
+#### func WithAllowedConfirmedServices
+
+```go
+func WithAllowedConfirmedServices(choices ...uint8) Option
+```
+
+WithAllowedConfirmedServices restricts the confirmed requests the client sends to the listed service choices (apdu.Service…). Every path is covered: the typed helpers, InvokeConfirmed and the renewals and cancellations of COV subscriptions. A request for any other service fails with ErrServiceNotAllowed before an invoke ID is taken or anything is sent, and is reported as a FactSendRefused.
+
+Without the option there is no per-service table: the client sends every confirmed service its operation classes allow, as before. With it and an empty list, it sends no confirmed request at all. The table is supplemental: a service it lists still needs its operation class (WithDeviceManagementEnabled for DeviceCommunicationControl and ReinitializeDevice). A later call replaces the list of an earlier one. Answers to the requests of peers (SimpleACK, Error, Reject, Abort, SegmentACK) and BVLC and network layer messages are not services and are not in the table.
+
+#### func WithAllowedUnconfirmedServices
+
+```go
+func WithAllowedUnconfirmedServices(choices ...uint8) Option
+```
+
+WithAllowedUnconfirmedServices restricts the unconfirmed requests the client sends to the listed service choices (apdu.Service…): Who-Is (SendWhoIs, Discover), Who-Has, the time synchronizations, private transfer, text message, WriteGroup, Who-Am-I, You-Are and InvokeUnconfirmed. Any other fails with ErrServiceNotAllowed before anything is sent, and is reported as a FactSendRefused.
+
+Without the option the client sends every unconfirmed service; with it and an empty list, none. A later call replaces the list of an earlier one.
+
 #### func WithAuthorizer
 
 ```go
@@ -1532,7 +1566,7 @@ WithNetworkManagementEnabled opts into BVLC Write-BDT and similar OperationNetwo
 func WithObserver(fn func(Fact)) Option
 ```
 
-WithObserver receives the client's security-relevant facts (Fact), synchronously on the receive loop, on a goroutine of its own while the loop waits: it must return at once. Its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument change nothing the client does. Facts are not queued. A nil function is invalid.
+WithObserver receives the client's security-relevant facts (Fact), synchronously on a goroutine of its own while the one that detected the fact waits: the receive loop for a FactDecided, so it must return at once, and the application's own call for a FactSendRefused. Its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument change nothing the client does. Facts are not queued. A nil function is invalid.
 
 #### func WithPort
 
@@ -1591,6 +1625,28 @@ type OutboundPacket = bip.OutboundPacket
 ```
 
 OutboundPacket is a datagram to send; see bip.OutboundPacket.
+
+### type OutboundRequest
+
+```go
+type OutboundRequest struct {
+	// Confirmed is true for a confirmed request.
+	Confirmed bool
+	// Service is the service choice (apdu.Service…).
+	Service uint8
+	// Destination is the B/IP node the datagram was for: the device, its
+	// router, or the broadcast destination the caller gave.
+	Destination bip.Endpoint
+	// Address is the BACnet address of the device when the caller gave
+	// one (a Target's Address, a Who-Is or Who-Has DNET), else the zero
+	// Address.
+	Address bacnet.Address
+	// Broadcast is true for a request the caller asked to broadcast.
+	Broadcast bool
+}
+```
+
+OutboundRequest is a request the application asked the client to send.
 
 ### type RPMBatchOptions
 

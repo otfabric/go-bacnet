@@ -26,6 +26,16 @@ the I-Am, I-Have, notifications and Who-Am-I it would record or deliver,
 and the network layer messages that would change its router table
 ([API.md](API.md#requests-from-devices)).
 
+What the client sends is the application's to restrict in one place:
+`client.WithAllowedConfirmedServices` and
+`client.WithAllowedUnconfirmedServices` list the services it may send, on
+every path (typed helpers, `InvokeConfirmed`, `InvokeUnconfirmed`, COV
+renewals), beside the operation classes that gate device and network
+management. A service not listed fails with `client.ErrServiceNotAllowed`
+before anything is sent and is reported as a `client.FactSendRefused`.
+Unset, there is no such table; set with no service, nothing of that kind is
+sent ([API.md](API.md#confirmed-service-policy-registry)).
+
 The server (`server`, `server/object`, `bbmd`) answers any peer that can
 reach its port, so whoever can send it a datagram can read every property
 and make every write its objects accept, unless the application decides
@@ -41,6 +51,14 @@ otherwise. Its access control:
   [LIMITATIONS.md](LIMITATIONS.md#decision-points-and-facts), and its
   decisions, the password checks, malformed input and the limits reached
   are reported to `WithObserver` ([OBSERVABILITY.md](OBSERVABILITY.md#security-relevant-facts)).
+- `WithRouteDecision` is asked before the router table records a router
+  for a network, whether the route was learnt from the SNET/SADR of any
+  received NPDU or from an I-Am-Router-To-Network, so that a node that
+  claims a network cannot take the server's notifications for it unless
+  the application allows. The table is used only for the server's own
+  requests (event notifications to remote recipients): a request from a
+  refused network is still answered through the router it came from.
+  Without it every route is recorded, as before.
 
 - `Hooks.BeforeWrite` sees every client write to an existing object
   (WriteProperty, each write of WritePropertyMultiple, AddListElement,
@@ -55,7 +73,8 @@ otherwise. Its access control:
 - `WithPassword` makes DeviceCommunicationControl and ReinitializeDevice
   require a password (sent in clear text). Without it none is checked. The
   configured and the received password are compared as SHA-256 digests in
-  constant time; nothing limits repeated attempts.
+  constant time; nothing in the library limits repeated attempts
+  ([below](#a-lockout-after-password-failures)).
 - A broadcast Who-Is gets a broadcast I-Am, so the server can be used to
   make one datagram produce one broadcast. Bind it to one interface
   (`WithInterface`, `WithLocalAddr`) on networks where that matters.
@@ -125,6 +144,46 @@ diagnostic and ends neither the process nor the library's goroutines
 DeviceCommunicationControl and ReinitializeDevice passwords are sent in clear
 text, as the protocol defines. The library never logs them
 ([OBSERVABILITY.md](OBSERVABILITY.md)).
+
+## A lockout after password failures
+
+The server does not lock DeviceCommunicationControl and ReinitializeDevice
+after failed passwords, and has no option for it. An application builds
+one from two parts it already has: the observer of `WithObserver` receives
+a `FactPassword` for each check (`ErrPasswordFailure` or nil, with
+`Request.Requester`), and the `Authorizer`, which the server asks before
+it checks the password, refuses the two services while the lockout lasts:
+
+```go
+func (l *lockout) authorize(_ context.Context, r server.Request) error {
+	if r.Kind == server.RequestConfirmed &&
+		(r.Service == apdu.ServiceDeviceCommunicationControl || r.Service == apdu.ServiceReinitializeDevice) &&
+		l.locked(r.Requester) {
+		return object.Err(bacnet.ErrorClassSecurity, bacnet.ErrorCodePasswordFailure)
+	}
+	return nil
+}
+
+func (l *lockout) observe(f server.Fact) {
+	if f.Kind == server.FactPassword {
+		l.count(f.Request.Requester, f.Err != nil) // reset on success
+	}
+}
+```
+
+`e2e.TestPasswordLockoutRecipe` runs this recipe over the in-memory
+network: three failures lock out the right password too, and the period's
+end lets it in. Answering a locked-out request with password-failure, as a
+wrong password is answered, leaves a guesser unable to tell a lockout from
+a failure.
+
+The choices are the site's, which is why the library does not make them:
+BACnet/IP authenticates no sender, so counting per address
+(`Requester.Via`) is evaded by a sender that changes its source address,
+and counting all requesters together lets anyone who can send a few
+datagrams lock the operator out. The threshold, the period and the key
+(per address, per network, global, or an allow-list of operator
+addresses decided before the count) belong to the deployment.
 
 ## Allocation limits
 

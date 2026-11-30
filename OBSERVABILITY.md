@@ -152,8 +152,8 @@ go1.27.4 at the same counts as v0.12.0).
 
 | Where | Option | Facts | Key | Goroutine |
 |---|---|---|---|---|
-| server | `server.WithObserver(func(server.Fact))` | `FactDecided` (a decision of the `Authorizer`, with its error), `FactPassword` (a DeviceCommunicationControl or ReinitializeDevice password check, `ErrPasswordFailure` or nil), `FactMalformed` (a BVLC, NPDU or APDU header that did not decode), `FactLimit` (`ErrWorkersBusy`, `ErrSegmentLimit`, `ErrCOVLimit`) | `Request.ID`, and `Request.Requester` | the receive loop, a worker or housekeeping, whichever detected it |
-| client | `client.WithObserver(func(client.Fact))` | `FactDecided` (a decision of the client's `Authorizer`) | `Indication.ID`, and its addresses | the receive loop |
+| server | `server.WithObserver(func(server.Fact))` | `FactDecided` (a decision of the `Authorizer` or of `WithRouteDecision`, with its error), `FactPassword` (a DeviceCommunicationControl or ReinitializeDevice password check, `ErrPasswordFailure` or nil), `FactMalformed` (a BVLC, NPDU or APDU header that did not decode), `FactLimit` (`ErrWorkersBusy`, `ErrSegmentLimit`, `ErrCOVLimit`) | `Request.ID`, and `Request.Requester` | the receive loop, a worker or housekeeping, whichever detected it |
+| client | `client.WithObserver(func(client.Fact))` | `FactDecided` (a decision of the client's `Authorizer`), `FactSendRefused` (a request the allow-lists `WithAllowedConfirmedServices` and `WithAllowedUnconfirmedServices` refused, `ErrServiceNotAllowed`; nothing was sent) | `Indication.ID`, and its addresses; `Outbound` (service and destination) | the receive loop; for `FactSendRefused` the application's call |
 | bbmd | `bbmd.Config.Observe` | `FactRegistered`, `FactRegistrationRefused` (with the reason), `FactDeleted` (by a peer's Delete-Foreign-Device-Table-Entry or `DeleteForeignDevice`), `FactExpired`, `FactDistributeRefused` (with the reason) | the foreign device's address (`Entry`) and the sender (`From`) | the server's receive loop, or the caller of `FDT` or `DeleteForeignDevice` |
 
 - **Keys.** `server.Request.ID` is a number the server gives each request
@@ -173,7 +173,9 @@ go1.27.4 at the same counts as v0.12.0).
   "answered". `FactPassword` and `FactLimit` are reported when the server
   refuses or checks, before the answer is sent; a fact never says that the
   peer received the answer. A bbmd fact is reported after the table
-  changed and before the BVLC-Result is sent. The library reports no
+  changed and before the BVLC-Result is sent. A client
+  `FactSendRefused` is reported before the call returns, and nothing was
+  sent. The library reports no
   fact of an answer written to the network: a failed send is a
   `transport` diagnostic.
 - **Delivery.** Synchronous: each observer is called on the goroutine

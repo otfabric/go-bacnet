@@ -217,14 +217,20 @@ func testRepeatAfterCompletionIsNewRequest(t *testing.T) {
 	}}))
 	h.confirmed(1, apdu.ServiceReadProperty, readPV(t))
 	first := h.expectType(apdu.TypeComplexACK)
+	// The worker releases the transaction after it sent the reply: idle
+	// waits for that before the next request, which the test would
+	// otherwise race (a repeat while the transaction is open is dropped).
+	idle()
 	write := func(invokeID uint8, v float32) {
 		wp := mustEncode(t)(service.EncodeWriteProperty(service.WritePropertyRequest{Object: av1, Property: pvRef, Value: bacnet.RealValue(v)}))
 		h.confirmed(invokeID, apdu.ServiceWriteProperty, wp)
 		h.expectType(apdu.TypeSimpleACK)
+		idle()
 	}
 	write(2, 42)
 	h.confirmed(1, apdu.ServiceReadProperty, readPV(t))
 	again := h.expectType(apdu.TypeComplexACK)
+	idle()
 	if string(first.npdu.APDU) == string(again.npdu.APDU) {
 		t.Fatal("repeat after completion answered with the earlier reply")
 	}

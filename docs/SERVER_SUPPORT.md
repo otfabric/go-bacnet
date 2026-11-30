@@ -134,7 +134,9 @@ Limits:
   a device that no Recipient_List names and no Who-Is asked for is not
   recorded. The 64, the five minutes and the 256 are the defaults of
   `WithRecipientLimits`. The server does not act on Router-Busy or
-  Reject-Message-To-Network.
+  Reject-Message-To-Network. With `WithRouteDecision` the application
+  decides each route before the table records it (unit tests and internal
+  e2e only).
 - Multi-state points: the optional re-alarm on a different alarm or fault
   value without leaving OFFNORMAL or FAULT is not done, Time_Delay_Normal
   is not implemented, and AddListElement and RemoveListElement do not

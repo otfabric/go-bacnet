@@ -288,6 +288,20 @@ defaults, outcome-unknown wrapping, and `OperationClass` opt-in
 Abort remain valid terminals. Raw `InvokeConfirmed` takes explicit retransmit /
 side-effect options.
 
+`WithAllowedConfirmedServices(choices ...uint8)` and
+`WithAllowedUnconfirmedServices(choices ...uint8)` are the application's
+allow-lists of what the client sends (SEC-R02). A request for a service the
+list of its kind does not name fails with `ErrServiceNotAllowed` (it wraps
+`bacnet.ErrUnsupported`) before an invoke ID is taken or anything is sent,
+on every path: the typed helpers, `InvokeConfirmed`, `InvokeUnconfirmed`,
+Who-Is, Who-Has and the renewals and cancellations of COV subscriptions.
+The refusal is reported to `WithObserver` as a `FactSendRefused` whose
+`Outbound` names the service and the destination, on the goroutine of the
+call. Without an option there is no table of that kind; with an empty list
+nothing of that kind is sent. A listed service still needs its operation
+class. A later call replaces the list. BVLC management requests and network
+layer messages are not in the tables.
+
 ## Transaction retransmission vs application retry
 
 Exact-APDU **retransmission** is owned by the client transaction manager and is
@@ -713,7 +727,25 @@ confirmed service the server does not serve (Reject unrecognized-service),
 a segment of a request being reassembled, the BVLC functions without a BBMD
 (the server answers each with its NAK), the network layer messages other
 than I-Am-Router-To-Network (dropped), and the routes the server learns
-from the SNET of a received NPDU (docs/SERVER_SUPPORT.md).
+from the SNET of a received NPDU (docs/SERVER_SUPPORT.md), which
+`WithRouteDecision` decides.
+
+`WithRouteDecision(server.Authorizer)` is a decision point of its own for
+the router table, unset by default. It is asked with a `Request` of kind
+`RequestRoute` before the table records a router for a network that it
+does not reach through that router yet: `Network`, the router as
+`Requester.Endpoint`, the datagram's source as `Requester.Via`, and the
+SNET/SADR the route was learnt from as `Requester.Source` (claimed; the
+zero Address for a network an I-Am-Router-To-Network announced). It runs
+on the receive loop with the APDU timeout as its deadline; a refusal, a
+panic, a `runtime.Goexit` or an allow after its deadline or `Close` leaves
+the table as it was, and the next NPDU that reveals the route asks again.
+A route heard again through the router the table has is not asked. A
+decision grants one route until a newer one replaces it, the table makes
+room or the application removes it with `Server.ForgetRoute(network)`.
+The NPDU is processed either way: a request from the network is answered
+through the router it came from. The `Authorizer` is never asked
+with `RequestRoute`.
 
 A decision that panics or calls `runtime.Goexit` refuses
 (`ErrDecisionFailed`), one that allows after its context ended (the APDU
@@ -739,7 +771,8 @@ server detects (OBS-R02): `FactDecided` (each decision, before the request
 is carried out), `FactPassword` (each password check while `WithPassword`
 is set; never the password), `FactMalformed` (a datagram whose BVLC, NPDU
 or APDU header did not decode) and `FactLimit` (`ErrWorkersBusy`,
-`ErrSegmentLimit`, `ErrCOVLimit`). `Fact.Request.ID` joins the decision,
+`ErrSegmentLimit`, `ErrCOVLimit`); the decisions of `WithRouteDecision`
+are `FactDecided` with a `RequestRoute`. `Fact.Request.ID` joins the decision,
 the password check and the hooks of one request: `server.RequestIDOf(ctx)`
 returns it in a hook or an object. The observer runs synchronously, on a
 goroutine of its own while the server's waits, and changes nothing the

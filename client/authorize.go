@@ -139,14 +139,24 @@ const (
 	// allowed, else the refusal. It is reported before the client acts on
 	// the indication or answers it.
 	FactDecided FactKind = iota + 1
+	// FactSendRefused is a request of the application that the allow-list
+	// refused (WithAllowedConfirmedServices,
+	// WithAllowedUnconfirmedServices): Outbound says which, Err is the
+	// error the call returns (ErrServiceNotAllowed). It is reported on the
+	// goroutine of the call, before the call returns; nothing was sent.
+	FactSendRefused
 )
 
 // String returns the kind's name.
 func (k FactKind) String() string {
-	if k == FactDecided {
+	switch k {
+	case FactDecided:
 		return "decided"
+	case FactSendRefused:
+		return "send refused"
+	default:
+		return "unknown"
 	}
-	return "unknown"
 }
 
 // Fact is a security-relevant fact the client detected (WithObserver).
@@ -154,15 +164,18 @@ func (k FactKind) String() string {
 // Diagnostic (OBSERVABILITY.md).
 type Fact struct {
 	Kind FactKind
-	// Indication is what the fact is about; its Payload is nil.
+	// Indication is what a FactDecided is about; its Payload is nil.
 	Indication Indication
+	// Outbound is the request of a FactSendRefused.
+	Outbound OutboundRequest
 	// Err is the fact's outcome (see the kinds).
 	Err error
 }
 
 // WithObserver receives the client's security-relevant facts (Fact),
-// synchronously on the receive loop, on a goroutine of its own while the
-// loop waits: it must return at once. Its return, a panic or
+// synchronously on a goroutine of its own while the one that detected the
+// fact waits: the receive loop for a FactDecided, so it must return at
+// once, and the application's own call for a FactSendRefused. Its return, a panic or
 // runtime.Goexit in it (reported as a callback diagnostic) and a change to
 // its argument change nothing the client does. Facts are not queued. A nil
 // function is invalid.

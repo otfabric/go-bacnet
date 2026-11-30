@@ -67,12 +67,23 @@ type learnt struct {
 	network uint16
 	// recheck: the route differs from the answered one, which is kept.
 	recheck bool
+	// decide: the table would record router for a network it does not
+	// have it for, and the route was not decided; nothing changed.
+	decide bool
 }
 
 // learn records that router reaches network, heard at now. announced says
 // that the router said so itself (I-Am-Router-To-Network), which makes it
 // the answer to a Who-Is-Router-To-Network sent within window.
 func (t *routeTable) learn(network uint16, router bip.Endpoint, now time.Time, announced bool, window time.Duration) learnt {
+	return t.learnIf(network, router, now, announced, window, true)
+}
+
+// learnIf is learn when decided; otherwise it changes nothing and returns
+// decide where learn would record router for a network that the table
+// does not route through router (a new network, another router), so that
+// the caller asks the route decision first and calls it again.
+func (t *routeTable) learnIf(network uint16, router bip.Endpoint, now time.Time, announced bool, window time.Duration, decided bool) learnt {
 	if network == 0 || network == 0xFFFF || !router.IsValid() {
 		return learnt{}
 	}
@@ -81,11 +92,14 @@ func (t *routeTable) learn(network uint16, router bip.Endpoint, now time.Time, a
 	at, asked := t.asked[network]
 	answer := announced && asked && now.Sub(at) < window
 	cur, known := t.routes[network]
+	same := known && cur.router == router
 	switch {
+	case !same && !decided && (answer || !known || !cur.answered):
+		return learnt{decide: true}
 	case answer:
 		cur = route{router: router, answered: true}
-	case known && cur.router == router:
-	case known && cur.answered:
+	case same:
+	case cur.answered:
 		return learnt{recheck: true}
 	default:
 		cur = route{router: router}
@@ -147,12 +161,20 @@ func (t *routeTable) ask(network uint16, now time.Time, every time.Duration) boo
 	return true
 }
 
-// learnRoutes records the routes an inbound NPDU reveals; router is the
-// B/IP node that sent it (peer.origin).
-func (s *Server) learnRoutes(n npdu.NPDU, router bip.Endpoint) {
-	now := s.clock.Now()
+// learnRoutes records the routes an inbound NPDU reveals; p is the peer
+// that sent it, and p.origin the router. With WithRouteDecision a route
+// that would change the table is decided first.
+func (s *Server) learnRoutes(n npdu.NPDU, p peer) {
+	now, router := s.clock.Now(), p.origin
 	record := func(network uint16, announced bool) {
-		l := s.routes.learn(network, router, now, announced, s.answerWindow())
+		decided := s.cfg.routeDecision == nil
+		l := s.routes.learnIf(network, router, now, announced, s.answerWindow(), decided)
+		if l.decide {
+			if s.decideRoute(network, n, p, announced) != nil {
+				return
+			}
+			l = s.routes.learnIf(network, router, now, announced, s.answerWindow(), true)
+		}
 		if l.evicted {
 			s.report(diag.KindRegistryEviction, "route dropped for a newer one: table full", map[string]any{"network": l.network, "limit": s.routes.limit})
 		}
@@ -196,4 +218,64 @@ func (s *Server) whoIsRouter(network uint16) {
 		s.cfg.bbmd.LocalBroadcast(ctx, raw, s.sendPacket)
 	}
 	_ = s.sendPacket(ctx, bip.OutboundPacket{Data: frame, Broadcast: true})
+}
+
+// WithRouteDecision installs a decision point for the server's router
+// table: d is asked, with a Request of kind RequestRoute, before the table
+// records a router for a network that it does not reach through that
+// router yet, whether the route was learnt from the SNET/SADR of a
+// received NPDU or from an I-Am-Router-To-Network. It returns nil to allow
+// and an error to refuse; a refused route is not recorded, and the next
+// NPDU that reveals it is asked again (nothing is remembered between two).
+// A route heard again through the router the table has is not asked: it
+// was decided when it was recorded, and only its age is renewed.
+//
+// Without it the table records every route it learns, as before; the
+// Authorizer is not asked about routes. The decision is supplemental: the
+// table's own rules (the answered route kept against observations, the
+// limit of WithRecipientLimits) apply after an allow. It grants one route,
+// which lasts until a newer route replaces it, the table makes room for
+// another, Server.ForgetRoute removes it, or Close.
+//
+// It runs on the receive loop, on a goroutine of its own while the loop
+// waits, so a blocking decision holds every datagram. The context carries
+// the APDU timeout (WithTransactionOptions) and ends at Close. A decision
+// that panics or calls runtime.Goexit refuses (ErrDecisionFailed), one
+// that allows after its context ended or after Close refuses
+// (ErrLateDecision). Each decision is reported as a FactDecided. A nil
+// decision is invalid.
+func WithRouteDecision(d Authorizer) Option {
+	return func(c *config) {
+		if d == nil {
+			c.invalid("nil route decision")
+		}
+		c.routeDecision = d
+	}
+}
+
+// decideRoute asks the route decision about the route to network that n,
+// received from p, reveals.
+func (s *Server) decideRoute(network uint16, n npdu.NPDU, p peer, announced bool) error {
+	r := Request{ID: s.ids.Add(1), Kind: RequestRoute, Network: network, Requester: Requester{Endpoint: p.origin, Via: p.immediate}, Broadcast: p.broadcast}
+	if !announced {
+		r.Requester.Source = n.Source
+	}
+	return s.decide(s.ctx, "route decision", s.cfg.routeDecision, r)
+}
+
+// ForgetRoute removes the router table's route to network and reports
+// whether there was one: the application ends a route it allowed
+// (WithRouteDecision), or one the server learnt without a decision. The
+// next NPDU that reveals a route to the network is learnt, or decided,
+// again. A Who-Is-Router-To-Network already sent for it is not withdrawn.
+func (s *Server) ForgetRoute(network uint16) bool {
+	return s.routes.forget(network)
+}
+
+func (t *routeTable) forget(network uint16) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	_, ok := t.routes[network]
+	delete(t.routes, network)
+	return ok
 }
