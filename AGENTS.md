@@ -18,6 +18,7 @@ This repository follows **otfabric/engineering policy 1.7**, profile **protocol-
 | Behavioural contract | API.md, ERRORS.md |
 | Physical device evidence | testdata/captures/README.md (recorded traffic), docs/FIELD_VALIDATION.md (field runs) |
 | Release history | RELEASE.md (`## vX.Y.Z` … `---`) |
+| Design decisions that are hard to reverse | docs/adr/ |
 
 Repository-local truth order, when these disagree: current code and tests, then `go.mod`, then this file, then README.md, API.md and the other documents. Verify current behaviour and correct stale documentation in the same change.
 
@@ -26,7 +27,7 @@ Repository-local truth order, when these disagree: current code and tests, then 
 1. Never lower `COVERAGE_MIN` (90), add lint suppressions, or skip or delete tests to make CI pass.
 2. Never invent protocol semantics; cite the clause or the recorded peer behaviour.
 3. Never claim interoperability, conformance or BTL status beyond the evidence in docs/CLIENT_SUPPORT.md and INTEROP.md.
-4. No dependencies outside the standard library.
+4. No dependencies outside the standard library in this module. The nested module `scws` (BACnet/SC WebSocket adapter) depends on github.com/coder/websocket and on this module, nothing else (docs/adr/0001).
 5. Do not change package-level state in tests: the service policy tables are read by every request without a lock.
 6. Package boundaries are enforced by `make imports`.
 
