@@ -207,8 +207,7 @@ expert checks. Server Abort and SegmentACK frames are not in that set.
 encoding example of AB.2.17, written as Upper PDU export records that name
 the `bscvlc` dissector, must dissect without a malformed frame or an expert
 warning, with the header, the header options and each payload field decoded
-as encoded. There is no WebSocket or TLS around them and no BACnet/SC peer:
-go-bacnet has no BACnet/SC datalink.
+as encoded. There is no WebSocket or TLS around them and no BACnet/SC peer.
 
 Limits: it does not check the client's decoding of responses; Wireshark
 walks BACnet tags leniently, so a request without listed fields is only
@@ -358,9 +357,13 @@ the adapter's reason, then skips. Unknown-object and write-access-denied
 also run in the cross-peer `TestReadPropertyUnknownObjectError` and
 `TestWritePropertyReadOnlyError`.
 
-BACnet/IPv6 and BACnet/SC are out of scope: go-bacnet is a BACnet/IP (IPv4)
-client. Of BACnet/SC only an internal BVLC-SC message codec exists, checked
-against Wireshark's dissector (above), not against a peer.
+BACnet/IPv6 is out of scope. The BACnet/SC node (package `sc`, module
+`scws`) has **no interoperability evidence yet**: its tests run it against
+scripted hub functions written from the standard (in-memory TLS pipes in
+`sc`, real TLS and WebSocket on loopback in `scws`) and run the client and
+the server over two nodes of one such hub (`sc.TestNodeAsDatalink`). The
+BVLC-SC codec is checked against Wireshark's dissector (above). No
+independent BACnet/SC implementation has been run against it.
 
 ## bacnet-js
 

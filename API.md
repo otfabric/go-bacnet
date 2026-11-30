@@ -16,7 +16,9 @@ bacnet (root leaf types)
   ├── client       supervisory runtime (composes layers + bip)
   ├── server       BACnet/IP server runtime (composes layers + bip)
   │   └── object   Device and standard objects
-  └── bbmd         optional BBMD for a server
+  ├── bbmd         optional BBMD for a server
+  └── sc           BACnet/SC node: a bip.Transport (bip, bvlc; no layer above)
+scws               nested module: sc's WebSocket transport (coder/websocket)
 ```
 
 Rules (enforced by `internal/imports`):
@@ -27,6 +29,8 @@ Rules (enforced by `internal/imports`):
 - `client` is the composition root for BACnet/IP client networking, `server`
   for serving a device; neither imports the other, and `server/object` imports
   only root and `service`.
+- `sc` imports root, `bip` and `bvlc` only; it imports no WebSocket library
+  (the module `scws` does).
 
 See [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -809,3 +813,76 @@ registration refused with the reason, deleted, expired, Distribute-Broadcast
 refused), and `DeleteForeignDevice` ends a registration. Which BVLC
 functions reach the BBMD at all is the server's `Authorizer` to decide.
 
+## BACnet/SC
+
+Package `sc` is a BACnet/SC node with its hub connector (Annex AB.5.2), and
+a `bip.Transport`: pass it to `client.WithTransport` or
+`server.WithTransport` and the client or the server runs over BACnet/SC
+unchanged. What is not implemented is in
+[LIMITATIONS.md](LIMITATIONS.md#bacnetsc); the design is
+[docs/adr/0001](docs/adr/0001-bacnet-sc-transport-and-security.md).
+
+### Configuration
+
+`sc.NewNode(sc.NodeConfig{...})` validates the configuration, chooses the
+node's VMAC and starts the hub connector; it returns at once. Required:
+
+- `DeviceUUID`: the device's UUID (AB.1.5.3), supplied by the application,
+  which must keep it across restarts. The zero UUID is refused.
+- `PrimaryHubURI` (and optionally `FailoverHubURI`): `wss` URIs (AB.7.2).
+- `TLS`: a `*tls.Config` with the operational certificate and key
+  (`Certificates`, or `GetClientCertificate`) and the CA certificates
+  (`RootCAs`). The node applies `sc.TLSConfig` to it ([SECURITY.md](SECURITY.md#bacnetsc)).
+- `Dialer`: an `sc.Dialer`, for example `scws.Dialer{}` from the module
+  `github.com/otfabric/go-bacnet/scws`.
+
+The timers default to `DefaultConnectWait`, `DefaultDisconnectWait`,
+`DefaultHeartbeat`, `DefaultReconnect` (doubling up to `MaxReconnect`) and
+`DefaultWriteTimeout`; the limits to `DefaultMaxBVLCLength`,
+`DefaultMaxNPDULength` and `DefaultQueue`. A negative value, a URI that is
+not `wss`, a Max-BVLC-Length over 65535 or one that cannot carry the
+Max-NPDU-Length is an error.
+
+### Identity and addresses
+
+The node's VMAC is a Random-48 VMAC (`sc.RandomVMAC`, H.7.X). After a
+BVLC-Result NAK NODE_DUPLICATE_VMAC from the hub the node chooses another
+and reconnects after the reconnect timeout (`FactVMAC`); `VMAC()` returns
+the current one. A VMAC is carried to the client and the server as a
+`bip.Endpoint` (`VMAC.Endpoint`: the six octets as an IPv4 address and a
+port), so that a device's address is its VMAC: `Local()` is the node's,
+`InboundPacket.ImmediatePeer` the originating node's (the hub's own node
+when the message has no originating VMAC). `sc.VMACOf` converts back.
+
+### Sending and receiving
+
+`Send` takes the Annex J frames the client and the server write:
+Original-Unicast-NPDU to a VMAC endpoint (to all nodes for the broadcast
+VMAC or `OutboundPacket.Broadcast`) and Original-Broadcast-NPDU to all
+nodes; it sends each as an Encapsulated-NPDU through the hub. Other BVLC
+functions are `sc.ErrUnsupportedFunction`. `Send` queues and returns:
+`sc.ErrNotConnected` while there is no hub connection, `sc.ErrQueueFull`
+when the send queue is full, `sc.ErrTooLong` for an NPDU over
+`MaxNPDULength`. `Recv` returns each received NPDU as an
+Original-Unicast-NPDU or Original-Broadcast-NPDU frame and waits across
+reconnections. After `Close` both return `sc.ErrClosed` (which wraps
+`bacnet.ErrClosed`).
+
+### Lifecycle
+
+`Status()` is `HubPrimary`, `HubFailover` or `HubNotConnected`;
+`WaitConnected(ctx)` waits for a hub connection. While connected to the
+failover hub the node retries the primary every reconnect timeout
+(doubling) and moves back to it when it answers, then disconnects from the
+failover hub (AB.5.2). `Close` sends a Disconnect-Request, waits for the
+Disconnect-ACK or the disconnect wait timeout, closes the WebSocket with
+status 1000 and returns when every goroutine of the node has ended. A
+client or server given the node closes it with its own `Close`.
+
+### Transport
+
+`sc.Dialer` opens `sc.Conn`s: one binary WebSocket message per BVLC-SC
+message, a read limit of `DialRequest.MaxMessage`, the negotiated
+subprotocol and the TLS state. The node checks both itself. `scws.Dialer`
+is the implementation; a test or another WebSocket library can provide its
+own.

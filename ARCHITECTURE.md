@@ -18,14 +18,18 @@ go-bacnet/
 ├── server/              BACnet/IP server runtime: dispatch, responder, COV and events
 │   └── object/          Device and standard objects served by a server
 ├── bbmd/                optional BBMD (BDT, FDT, forwarding) for a server
+├── sc/                  BACnet/SC node and hub connector (Annex AB): a
+│                        bip.Transport for the client and the server
+├── scws/                nested module: sc's WebSocket transport over
+│                        github.com/coder/websocket (docs/adr/0001)
 ├── e2e/                 client ↔ server and client ↔ device end-to-end tests
 ├── internal/            clock, diag, virtual and fault-injecting transports,
 │                        fixture corpus loader, import-boundary test, goid
 │                        (goroutine identity, for Server.Close)
 │   ├── segment/         segmentation arithmetic shared by client and server
 │   ├── link/            B/IP ↔ NPDU steps shared by client and server
-│   └── bvlcsc/          BVLC-SC (BACnet/SC, Annex AB.2) message codec; no
-│                        datalink uses it yet
+│   ├── bvlcsc/          BVLC-SC (BACnet/SC, Annex AB.2) message codec, used by sc
+│   └── sctest/          test PKI and in-memory TLS connections for sc
 ├── interop/             //go:build interop peer assertions
 ├── examples/            runnable samples
 └── docs/                baseline, capabilities, field validation
@@ -87,6 +91,8 @@ UDP datagram → bvlc.Parse → npdu.Parse → apdu.Parse → service.Decode...
 | `internal/segment` | stdlib only | every go-bacnet package |
 | `internal/link` | root, `bip`, `bvlc`, `npdu` | `apdu`, `service`, `client`, `server`, `server/object`, `bbmd` |
 | `internal/bvlcsc` | root | every other go-bacnet package |
+| `sc` | root, `bip`, `bvlc`, `internal/bvlcsc`, `internal/guard` | `npdu`, `apdu`, `service`, `client`, `server`, `server/object`, `bbmd`, `device`, `internal/sctest`, any WebSocket library |
+| `internal/sctest` (test infrastructure) | stdlib only | root, `sc`, `bip`, `internal/bvlcsc` |
 | `internal/capture` (test infrastructure) | root, `bvlc`, `npdu`, `apdu`, `service` | `bip`, `client`, `server`, `server/object`, `bbmd`, `device` |
 | `server/object` | root, `service` | `client`, `server`, `bip`, wire codecs, `bbmd` |
 | `bbmd` | root, `bip`, `bvlc` | `client`, `server`, `server/object`, `service`, `apdu`, `npdu` |
@@ -267,5 +273,7 @@ See also [API.md](API.md#byte-ownership).
 ## Why `bip.Endpoint` is not root
 
 Root addresses stay data-link neutral (`Address` + `MAC`). Concrete BACnet/IP
-UDP endpoints live in `bip` so future MS/TP, IPv6, and BACnet/SC modules can
-attach without forcing IP types into every leaf API.
+UDP endpoints live in `bip` so future MS/TP and IPv6 modules can attach
+without forcing IP types into every leaf API. BACnet/SC (`sc`) implements
+`bip.Transport` and carries a VMAC in a `bip.Endpoint` (`sc.VMAC.Endpoint`),
+so the client and the server run over it unchanged.

@@ -10,7 +10,7 @@ Do **not** treat Device instance number alone as a trust or identity boundary.
 Duplicate instance announcements from different paths are diagnosed; callers must
 decide how to resolve conflicting observations.
 
-BACnet/SC is **out of scope** for this library.
+BACnet/SC is a separate trust model: see [BACnet/SC](#bacnetsc) below.
 
 The client answers what it receives only in three ways: a SimpleACK to a
 well-formed COV, event or audit notification (before it knows whether the
@@ -145,6 +145,51 @@ DeviceCommunicationControl and ReinitializeDevice passwords are sent in clear
 text, as the protocol defines. The library never logs them
 ([OBSERVABILITY.md](OBSERVABILITY.md)).
 
+## BACnet/SC
+
+Package `sc` is a BACnet/SC node (Annex AB): every connection is TLS 1.3
+with mutual authentication, and the hub's operational certificate must be
+signed directly by a CA certificate the application configures (AB.7.4).
+`sc.TLSConfig` turns the application's `tls.Config` (operational
+certificate and key, CA certificates) into one that enforces this:
+
+- TLS 1.3 only (a `MaxVersion` below it is refused); a client certificate
+  is always required; session tickets and the client session cache are
+  off; ALPN offers `http/1.1` only.
+- The peer certificate is verified against the configured CA certificates
+  with a chain of exactly two certificates (the peer's, the CA's), at the
+  configuration's `Time` or now. A certificate that reaches a configured CA
+  only through an intermediate one, a self-signed peer and a peer whose
+  own certificate is in the CA store are refused. There is
+  no host name check and no extended key usage check (AB.7.4 asks for
+  none); `RootCAs` and `ClientCAs` must be the same store.
+- The application's own `VerifyPeerCertificate` and `VerifyConnection` run
+  after these checks, so they can refuse more but never accept what the
+  checks refused. `InsecureSkipVerify` in the result only turns off
+  `crypto/tls`'s own verification, which is replaced.
+- The node verifies the TLS state of every connection again
+  (`sc.VerifyState`) before it sends a BVLC message, whatever the transport
+  did with the configuration, and refuses a connection whose WebSocket
+  subprotocol is not `hub.bsc.bacnet.org`.
+
+What it authenticates is the hub. The other nodes are what the hub says
+they are: the originating VMAC of a message, and the address the client
+and the server see, are the hub's claims. The Device UUID and VMAC in a
+Connect-Accept are the hub's claims too (`sc.ConnInfo`). Revocation is not
+checked unless the application does it in `VerifyConnection`.
+
+The node bounds what a hub can make it hold: messages longer than
+`MaxBVLCLength` end the connection (the transport's read limit), the
+send and receive queues are bounded (`SendQueue`, `ReceiveQueue`; a full
+queue drops the message and reports a `FactLimit`), writes are bounded by
+`WriteTimeout`, and a hub that answers nothing is dropped after two
+heartbeat timeouts. The private key never leaves the `tls.Config`; the
+library logs nothing.
+
+The WebSocket transport is the module `github.com/otfabric/go-bacnet/scws`,
+over `github.com/coder/websocket`: binary messages only, no compression,
+no redirects, no proxy, a bounded closing handshake.
+
 ## A lockout after password failures
 
 The server does not lock DeviceCommunicationControl and ReinitializeDevice
@@ -236,7 +281,9 @@ within 90 days of confirmation.
 
 In scope:
 
-- Panics from malformed BVLC / NPDU / APDU / service payloads
+- Panics from malformed BVLC / BVLC-SC / NPDU / APDU / service payloads
+- A BACnet/SC connection accepted, or kept, with a peer certificate that
+  AB.7.4 refuses, or below TLS 1.3
 - Memory exhaustion via peer-controlled lengths or nesting
 - Data races detectable with the race detector
 - Defects that let a remote peer crash or deadlock the process

@@ -76,10 +76,12 @@ alternative only; the `character` alternative is skipped.
   Notification Class, Trend Log, File, Calendar, Schedule, CharacterString,
   Integer and Positive Integer Value, and Structured View; other types need
   an application `object.Object`. The server keeps state in memory only.
-- MS/TP, BACnet/IPv6, BACnet/SC. For BACnet/SC only the BVLC-SC message
-  codec exists, internal and unused (`internal/bvlcsc`, Annex AB.2): no
-  WebSocket or TLS transport, connection state machine, hub function, hub
-  connector or node switch.
+- MS/TP, BACnet/IPv6.
+- Of BACnet/SC (Annex AB), everything but the node with its hub connector
+  (package `sc`, see "BACnet/SC" below): the hub function, direct
+  connections and the node switch (AB.4), and the Network Port object of a
+  BACnet/SC port (the application configures the node in code; nothing is
+  readable or writable over BACnet).
 - On the client side, a schedule object database: the client decodes
   Weekly_Schedule, Exception_Schedule, calendar entries and HostNPort, but
   keeps no model of a remote schedule.
@@ -106,16 +108,54 @@ alternative only; the `character` alternative is skipped.
 - **Vendor extensions and newer revision constructs** are preserved as raw
   ASN.1 where typed models are incomplete.
 
+## BACnet/SC
+
+The node (`sc.Node`) connects to a primary and a failover hub function and
+carries the client's and the server's NPDUs. Tested against scripted hub
+functions over an in-memory TLS 1.3 pipe and over `scws` on loopback, and
+with the client and the server end to end; **no independent BACnet/SC
+implementation has been run against it yet** (INTEROP.md). Within the node:
+
+- The normative text the node was written from is Addendum 135-2016bj
+  (Annex YY), its errata of 2020-07-06, and Addendum 135-2020cp; not yet
+  checked against the text of 135-2024 Annex AB itself.
+- No header option is understood: a destination option that must be
+  understood is answered with HEADER_NOT_UNDERSTOOD (or ignores a
+  broadcast); data options (Secure Path among them) are not passed to the
+  network layer. The node sends no header option, the Hello option of
+  135-2020cp included.
+- Address-Resolution is answered with OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED:
+  there are no direct connections to resolve for.
+- A Proprietary-Message is answered with BVLC_PROPRIETARY_FUNCTION_UNKNOWN.
+- The timers are configurable without the ranges of AB.6 being enforced;
+  the defaults are within them.
+- Revocation is not checked: AB.7.4 asks for it only when the status is
+  known, and the node knows none. An application can refuse a certificate in
+  the `tls.Config` it passes (`VerifyConnection`).
+- The WebSocket transport is the separate module `scws`; the core module
+  has no dependency outside the standard library.
+
 ## Decision points and facts
 
 What the application can and cannot decide or observe (policy 1.7,
 SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
 
-- **No authenticated identity.** BACnet/IP authenticates nobody, and
-  BACnet/SC is not implemented. Every identity a decision or fact carries
-  is a network address (the datagram's source) or a claim (a
-  Forwarded-NPDU's origin, an NPDU's SNET/SADR, a device instance in an
-  I-Am). A decision on them can be fooled by a sender that forges them.
+- **No authenticated identity over BACnet/IP.** BACnet/IP authenticates
+  nobody. Every identity a decision or fact carries is a network address
+  (the datagram's source) or a claim (a Forwarded-NPDU's origin, an NPDU's
+  SNET/SADR, a device instance in an I-Am). A decision on them can be
+  fooled by a sender that forges them. Over BACnet/SC the node
+  authenticates the hub (its certificate, `sc.ConnInfo.PeerCertificate`),
+  not the other nodes: the originating VMAC of a message is the hub's
+  claim, and so is the address the client and the server see.
+- **The BACnet/SC node** decides one thing: whether to keep a hub
+  connection whose certificate passed AB.7.4, by the `VerifyConnection` or
+  `VerifyPeerCertificate` of the `tls.Config` the application passes (run
+  after the checks of `sc.TLSConfig`, which it cannot weaken). There is no
+  decision per message: what the hub forwards reaches the client's or the
+  server's own decision points. The node's facts (admission, refusal,
+  close, VMAC change, NAKs, malformed messages, limits) go to
+  `sc.NodeConfig.Observer`.
 - **The password** of DeviceCommunicationControl and ReinitializeDevice is
   the protocol's only credential, sent in clear text. The server counts
   nothing and locks nothing after failures. An application that wants a

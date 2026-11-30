@@ -61,6 +61,17 @@ func TestImportBoundaries(t *testing.T) {
 			"github.com/otfabric/go-bacnet/bip", "github.com/otfabric/go-bacnet/client",
 			"github.com/otfabric/go-bacnet/server", "github.com/otfabric/go-bacnet/server/object",
 			"github.com/otfabric/go-bacnet/bbmd", "github.com/otfabric/go-bacnet/device"},
+		// The BACnet/SC datalink (docs/adr/0001): Annex J frames in and
+		// out, nothing above the BVLL, no WebSocket library and no test
+		// infrastructure.
+		"sc": {"github.com/otfabric/go-bacnet/npdu", "github.com/otfabric/go-bacnet/apdu",
+			"github.com/otfabric/go-bacnet/service", "github.com/otfabric/go-bacnet/client",
+			"github.com/otfabric/go-bacnet/server", "github.com/otfabric/go-bacnet/server/object",
+			"github.com/otfabric/go-bacnet/bbmd", "github.com/otfabric/go-bacnet/device",
+			"github.com/otfabric/go-bacnet/internal/sctest", "github.com/coder/websocket"},
+		// Test infrastructure of sc: the standard library only.
+		"internal/sctest": {"github.com/otfabric/go-bacnet", "github.com/otfabric/go-bacnet/sc",
+			"github.com/otfabric/go-bacnet/bip", "github.com/otfabric/go-bacnet/internal/bvlcsc"},
 		"internal/link": {"github.com/otfabric/go-bacnet/apdu", "github.com/otfabric/go-bacnet/service",
 			"github.com/otfabric/go-bacnet/client", "github.com/otfabric/go-bacnet/server",
 			"github.com/otfabric/go-bacnet/server/object", "github.com/otfabric/go-bacnet/bbmd"},
