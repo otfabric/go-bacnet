@@ -76,7 +76,10 @@ alternative only; the `character` alternative is skipped.
   Notification Class, Trend Log, File, Calendar, Schedule, CharacterString,
   Integer and Positive Integer Value, and Structured View; other types need
   an application `object.Object`. The server keeps state in memory only.
-- MS/TP, BACnet/IPv6, BACnet/SC.
+- MS/TP, BACnet/IPv6, BACnet/SC. For BACnet/SC only the BVLC-SC message
+  codec exists, internal and unused (`internal/bvlcsc`, Annex AB.2): no
+  WebSocket or TLS transport, connection state machine, hub function, hub
+  connector or node switch.
 - On the client side, a schedule object database: the client decodes
   Weekly_Schedule, Exception_Schedule, calendar entries and HostNPort, but
   keeps no model of a remote schedule.

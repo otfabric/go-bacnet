@@ -23,7 +23,9 @@ go-bacnet/
 │                        fixture corpus loader, import-boundary test, goid
 │                        (goroutine identity, for Server.Close)
 │   ├── segment/         segmentation arithmetic shared by client and server
-│   └── link/            B/IP ↔ NPDU steps shared by client and server
+│   ├── link/            B/IP ↔ NPDU steps shared by client and server
+│   └── bvlcsc/          BVLC-SC (BACnet/SC, Annex AB.2) message codec; no
+│                        datalink uses it yet
 ├── interop/             //go:build interop peer assertions
 ├── examples/            runnable samples
 └── docs/                baseline, capabilities, field validation
@@ -84,6 +86,7 @@ UDP datagram → bvlc.Parse → npdu.Parse → apdu.Parse → service.Decode...
 | `server` | root + siblings + `service`, `bip`, `server/object`, `internal/*` | `client`, `device`, `bbmd` |
 | `internal/segment` | stdlib only | every go-bacnet package |
 | `internal/link` | root, `bip`, `bvlc`, `npdu` | `apdu`, `service`, `client`, `server`, `server/object`, `bbmd` |
+| `internal/bvlcsc` | root | every other go-bacnet package |
 | `internal/capture` (test infrastructure) | root, `bvlc`, `npdu`, `apdu`, `service` | `bip`, `client`, `server`, `server/object`, `bbmd`, `device` |
 | `server/object` | root, `service` | `client`, `server`, `bip`, wire codecs, `bbmd` |
 | `bbmd` | root, `bip`, `bvlc` | `client`, `server`, `server/object`, `service`, `apdu`, `npdu` |

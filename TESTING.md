@@ -50,7 +50,10 @@ faults, repeats, a full worker queue, hooks, malformed frames).
 `TestChaosServer` (`make chaos`) runs concurrent requesters with
 retransmissions and junk while objects change. `FuzzServerReceive` feeds two
 raw datagrams to a serving device, and `FuzzHandleBVLC` arbitrary BVLC
-messages to a BBMD. `TestBACnetStackClientAgainstServer` (`make interop`)
+messages to a BBMD. `FuzzParseBVLCSC` feeds arbitrary octets to the
+internal BVLC-SC codec (`internal/bvlcsc`): every accepted message encodes
+back to the same octets, and every refusal names the BVLC-Result NAK error
+code. `TestBACnetStackClientAgainstServer` (`make interop`)
 runs a bacnet-interop image in client mode against the server in a Go
 container on the image's network; it skips when the image has no client
 mode, as the pinned release does today.
