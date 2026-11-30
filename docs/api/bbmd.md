@@ -23,6 +23,18 @@ GracePeriod is added to a foreign device's Time-to-Live (Annex J.5.2.3).
 ## Variables
 
 ```go
+var (
+	ErrRegistrationsRejected = errors.New("bbmd: registrations rejected (RejectRegistrations)")
+	ErrPeerRegistration      = errors.New("bbmd: a BDT peer or the BBMD itself cannot register")
+	ErrTableFull             = errors.New("bbmd: foreign device table full")
+	ErrNotRegistered         = errors.New("bbmd: not a registered foreign device")
+	ErrConfirmedBroadcast    = errors.New("bbmd: a confirmed request is not distributed")
+)
+```
+
+Reasons of a refusal (Fact.Err).
+
+```go
 var ErrInvalidConfig = bacnet.ErrInvalidConfig
 ```
 
@@ -34,7 +46,10 @@ ErrInvalidConfig reports an unusable configuration.
 
 ```go
 type BBMD struct {
-	// contains filtered or unexported fields
+
+	// gone holds the registrations fdtLocked found expired, until report
+	// passes them to Observe outside the lock.
+
 }
 ```
 
@@ -55,6 +70,14 @@ func (b *BBMD) BDT() []bvlc.BDTEntry
 ```
 
 BDT returns the Broadcast Distribution Table.
+
+#### func (BBMD) DeleteForeignDevice
+
+```go
+func (b *BBMD) DeleteForeignDevice(ep bip.Endpoint) bool
+```
+
+DeleteForeignDevice ends the registration of ep, as a Delete-Foreign-Device-Table-Entry would, and reports whether there was one: the way the application takes back an admission. The device may register again unless the server's Authorizer refuses it.
 
 #### func (BBMD) FDT
 
@@ -98,7 +121,74 @@ type Config struct {
 	RejectRegistrations bool
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
+	// Observe receives the BBMD's admission facts (Fact): registrations
+	// made, refused and ended, and Distribute-Broadcast-To-Network refused.
+	// It is called synchronously on the goroutine that handed the message
+	// to the BBMD (the server's receive loop) or called FDT or
+	// DeleteForeignDevice, on a goroutine of its own while that one waits:
+	// it must return at once. Its return, a panic or runtime.Goexit in it
+	// change nothing the BBMD does. Facts are not queued. nil reports
+	// nothing.
+	//
+	// The decisions about these messages are the server's
+	// (server.WithAuthorizer, RequestBVLC): the BBMD sees only what the
+	// server admitted.
+	Observe func(Fact)
 }
 ```
 
 Config configures a BBMD.
+
+### type Fact
+
+```go
+type Fact struct {
+	Kind FactKind
+	// From is the node that sent the message (zero for FactExpired and for
+	// DeleteForeignDevice).
+	From bip.Endpoint
+	// Entry is the FDT entry concerned.
+	Entry bip.Endpoint
+	// TTL is the Time-to-Live the foreign device asked for (FactRegistered,
+	// FactRegistrationRefused, FactExpired).
+	TTL uint16
+	// Err is the reason of a refusal.
+	Err error
+}
+```
+
+Fact is an admission fact of the BBMD (Config.Observe). Every address in it is a network address: BACnet/IP authenticates nobody.
+
+### type FactKind
+
+```go
+type FactKind uint8
+```
+
+FactKind is the class of a Fact.
+
+```go
+const (
+	// FactRegistered: Register-Foreign-Device was answered with success;
+	// Entry is the foreign device (the sender), TTL its Time-to-Live.
+	FactRegistered FactKind = iota + 1
+	// FactRegistrationRefused: Register-Foreign-Device was answered with
+	// a NAK; Err says why (ErrRegistrationsRejected, ErrPeerRegistration,
+	// ErrTableFull).
+	FactRegistrationRefused
+	// FactDeleted: a registration ended before its time. From is the node
+	// whose Delete-Foreign-Device-Table-Entry removed it, or the zero
+	// Endpoint for DeleteForeignDevice.
+	FactDeleted
+	// FactExpired: a registration ended at its Time-to-Live plus the
+	// grace period. It is reported when the BBMD next reads its FDT (a
+	// broadcast to distribute, a registration, a Read-Foreign-Device-Table
+	// or FDT).
+	FactExpired
+	// FactDistributeRefused: Distribute-Broadcast-To-Network was answered
+	// with a NAK: the sender is not a registered foreign device
+	// (ErrNotRegistered) or the message is a confirmed request
+	// (ErrConfirmedBroadcast).
+	FactDistributeRefused
+)
+```

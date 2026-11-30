@@ -3,11 +3,8 @@
 package client
 
 import (
-	"fmt"
-
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/bip"
-	"github.com/otfabric/go-bacnet/internal/diag"
 	"github.com/otfabric/go-bacnet/service"
 )
 
@@ -63,14 +60,5 @@ func (c *Client) deliverWhoAmI(req service.WhoAmI, src packetSource) {
 		return
 	}
 	d := WhoAmIDelivery{Request: req, Address: src.bacnetAddress, Origin: src.origin, Immediate: src.immediate}
-	defer func() {
-		if rec := recover(); rec != nil {
-			c.diag.Report(diag.Event{
-				Kind:    diag.KindUnexpectedAPDU,
-				Message: "Who-Am-I handler panic",
-				Fields:  map[string]any{"panic": fmt.Sprint(rec)},
-			})
-		}
-	}()
-	h(d)
+	c.runHandler("Who-Am-I handler panic", func() { h(d) })
 }

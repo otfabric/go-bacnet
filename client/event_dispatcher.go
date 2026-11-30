@@ -3,7 +3,6 @@
 package client
 
 import (
-	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -63,20 +62,9 @@ func newEventDispatcher(cfg EventDispatcherConfig, sink diag.Sink) *eventDispatc
 func (d *eventDispatcher) loop() {
 	defer d.wg.Done()
 	for delivery := range d.ch {
-		func() {
-			defer func() {
-				if rec := recover(); rec != nil {
-					d.diag.Report(diag.Event{
-						Kind:    diag.KindUnexpectedAPDU,
-						Message: "EventDispatcher handler panic",
-						Fields:  map[string]any{"panic": fmt.Sprint(rec)},
-					})
-				}
-			}()
-			if d.cfg.Handler != nil {
-				d.cfg.Handler(delivery)
-			}
-		}()
+		if d.cfg.Handler != nil {
+			runHandler(d.diag, "EventDispatcher handler panic", func() { d.cfg.Handler(delivery) })
+		}
 	}
 }
 

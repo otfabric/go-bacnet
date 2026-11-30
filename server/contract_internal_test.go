@@ -14,6 +14,7 @@ import (
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/apdu"
+	"github.com/otfabric/go-bacnet/internal/guard"
 	"github.com/otfabric/go-bacnet/server/object"
 	"github.com/otfabric/go-bacnet/service"
 )
@@ -500,11 +501,11 @@ func TestDiagnosticSinksThatDoNotReturnNormally(t *testing.T) {
 
 	// A logger whose handler fails is left out; the diagnostic function
 	// still gets the diagnostic.
-	sink := newDiagSink(slog.New(failingHandler{}), nil)
-	sink.Report(callbackEvent("x", "y", nil))
+	sink := newDiagSink(slog.New(failingHandler{}), nil, guard.Call)
+	sink.Report(callbackEvent("x", "y", nil, nil))
 	var got []string
-	sink = newDiagSink(slog.New(failingHandler{}), func(d Diagnostic) { got = append(got, d.Kind) })
-	sink.Report(callbackEvent("x", "y", map[string]any{"object": "z"}))
+	sink = newDiagSink(slog.New(failingHandler{}), func(d Diagnostic) { got = append(got, d.Kind) }, guard.Call)
+	sink.Report(callbackEvent("x", "y", nil, map[string]any{"object": "z"}))
 	if len(got) != 1 || got[0] != "callback" {
 		t.Fatalf("diagnostic function got %v", got)
 	}

@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/otfabric/go-bacnet/internal/diag"
+	"github.com/otfabric/go-bacnet/internal/guard"
 )
 
 // newDiagSink combines the optional logger and diagnostic callback into the
@@ -16,12 +17,21 @@ func newDiagSink(l *slog.Logger, fn func(Diagnostic)) diag.Sink {
 	if l == nil && fn == nil {
 		return diag.Discard{}
 	}
+	// The function and the logger's handler are the application's code:
+	// each runs on a goroutine of its own (guard.Call), so one that panics
+	// or calls runtime.Goexit ends neither the client's goroutine nor the
+	// process. The function's failure goes to the logger, the handler's to
+	// nobody.
 	return diag.Func(func(e diag.Event) {
 		if fn != nil {
-			fn(Diagnostic{Kind: string(e.Kind), Message: e.Message, Fields: e.Fields})
+			if r := guard.Call(func() { fn(Diagnostic{Kind: string(e.Kind), Message: e.Message, Fields: e.Fields}) }); !r.Returned && l != nil {
+				failed := diag.Event{Kind: diag.KindCallback, Message: "application code did not return normally",
+					Fields: map[string]any{"callback": "diagnostic function", "value": r.String(), "stack": string(r.Stack)}}
+				_ = guard.Call(func() { logDiag(l, failed) })
+			}
 		}
 		if l != nil {
-			logDiag(l, e)
+			_ = guard.Call(func() { logDiag(l, e) })
 		}
 	})
 }
@@ -34,6 +44,8 @@ func diagLevel(k diag.Kind) slog.Level {
 		return slog.LevelWarn
 	case diag.KindRouter:
 		return slog.LevelInfo
+	case diag.KindCallback:
+		return slog.LevelError
 	default:
 		return slog.LevelDebug
 	}

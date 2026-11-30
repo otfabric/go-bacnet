@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"sync"
 	"time"
@@ -32,6 +33,13 @@ func (d *dccState) current(now time.Time) service.EnableDisable {
 
 func (d *dccState) expire(now time.Time) { d.current(now) }
 
+// EnableCommunication ends a DeviceCommunicationControl period that
+// disabled communication or initiation, as an ENABLE request would: the
+// way the application takes back the grant it gave such a request.
+func (s *Server) EnableCommunication() {
+	s.dcc.set(service.EnableDisableEnable, time.Time{})
+}
+
 func (d *dccState) set(mode service.EnableDisable, until time.Time) {
 	d.mu.Lock()
 	d.mode, d.until = mode, until
@@ -56,23 +64,41 @@ func (d *dccState) mayInitiate(now time.Time) bool {
 }
 
 // checkPassword compares a request password with the configured one; with
-// none configured every request passes (clauses 16.1, 16.4).
-func (s *Server) checkPassword(p *bacnet.CharacterString) error {
+// none configured every request passes (clauses 16.1, 16.4). The two are
+// compared as SHA-256 digests in constant time, so the time taken depends
+// on neither password, and the result is reported as a FactPassword.
+func (s *Server) checkPassword(ctx context.Context, req *apdu.ConfirmedRequest, p *bacnet.CharacterString) error {
 	if s.cfg.password == "" {
 		return nil
 	}
-	if p == nil || subtle.ConstantTimeCompare([]byte(p.Value), []byte(s.cfg.password)) != 1 {
+	var got []byte
+	if p != nil {
+		got = []byte(p.Value)
+	}
+	want, have := sha256.Sum256([]byte(s.cfg.password)), sha256.Sum256(got)
+	var fact error
+	if p == nil || subtle.ConstantTimeCompare(want[:], have[:]) != 1 {
+		fact = ErrPasswordFailure
+	}
+	if s.cfg.observer != nil {
+		r := Request{Kind: RequestConfirmed, Service: req.ServiceChoice, InvokeID: req.InvokeID}
+		if info, ok := ctx.Value(requesterKey{}).(requestInfo); ok {
+			r.ID, r.Requester = info.id, info.Requester
+		}
+		s.observe(Fact{Kind: FactPassword, Request: r, Err: fact})
+	}
+	if fact != nil {
 		return object.Err(bacnet.ErrorClassSecurity, bacnet.ErrorCodePasswordFailure)
 	}
 	return nil
 }
 
-func (s *Server) deviceCommunicationControl(_ context.Context, req *apdu.ConfirmedRequest, _ peer) result {
+func (s *Server) deviceCommunicationControl(ctx context.Context, req *apdu.ConfirmedRequest, _ peer) result {
 	r, err := service.DecodeDeviceCommunicationControl(req.Payload, s.limits)
 	if err != nil {
 		return rejectFor(err)
 	}
-	if err := s.checkPassword(r.Password); err != nil {
+	if err := s.checkPassword(ctx, req, r.Password); err != nil {
 		return fail(err)
 	}
 	if r.EnableDisable == service.EnableDisableDisable && s.dev.Config().ProtocolRevision >= 20 {
@@ -93,7 +119,7 @@ func (s *Server) reinitializeDevice(ctx context.Context, req *apdu.ConfirmedRequ
 	if err != nil {
 		return rejectFor(err)
 	}
-	if err := s.checkPassword(r.Password); err != nil {
+	if err := s.checkPassword(ctx, req, r.Password); err != nil {
 		return fail(err)
 	}
 	if h := s.cfg.hooks.Reinitialize; h != nil {
@@ -136,7 +162,8 @@ func (s *Server) confirmedPrivateTransfer(ctx context.Context, req *apdu.Confirm
 	}
 	block, err := s.cfg.hooks.PrivateTransfer(ctx, p, true)
 	if err != nil {
-		return fail(err)
+		// A ConfirmedPrivateTransfer-Error, not a bare Error (clause 21).
+		return fail(&privateTransferError{err: object.AsError(err), vendor: p.VendorID, number: p.ServiceNumber})
 	}
 	// ConfirmedPrivateTransfer-ACK: vendorID [0], serviceNumber [1],
 	// resultBlock [2] OPTIONAL (clause 16.2).

@@ -3,11 +3,8 @@
 package client
 
 import (
-	"fmt"
-
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/bip"
-	"github.com/otfabric/go-bacnet/internal/diag"
 	"github.com/otfabric/go-bacnet/service"
 )
 
@@ -61,14 +58,5 @@ func (c *Client) deliverEventNotification(note service.EventNotification, confir
 	if h == nil {
 		return
 	}
-	defer func() {
-		if rec := recover(); rec != nil {
-			c.diag.Report(diag.Event{
-				Kind:    diag.KindUnexpectedAPDU,
-				Message: "EventNotification handler panic",
-				Fields:  map[string]any{"panic": fmt.Sprint(rec)},
-			})
-		}
-	}()
-	h(d)
+	c.runHandler("EventNotification handler panic", func() { h(d) })
 }

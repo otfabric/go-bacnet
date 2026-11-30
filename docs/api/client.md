@@ -37,6 +37,19 @@ NetworkManagementConfirm is required by WithNetworkManagementEnabled.
 ## Variables
 
 ```go
+var (
+	// ErrDecisionFailed is the refusal of a decision that panicked or
+	// called runtime.Goexit.
+	ErrDecisionFailed = errors.New("client: the decision did not return")
+	// ErrLateDecision is the refusal of a decision that allowed after its
+	// context ended or after Close.
+	ErrLateDecision = errors.New("client: the decision allowed too late")
+)
+```
+
+Errors of a decision that did not return an answer the client can use.
+
+```go
 var ErrMissingServicePolicy = fmt.Errorf("%w: missing confirmed service policy", bacnet.ErrUnsupported)
 ```
 
@@ -106,6 +119,18 @@ type AuditStreamEvent struct {
 ```
 
 AuditStreamEvent is one queued audit notification. A Confirmed or UnconfirmedAuditNotification request carries a list of notifications; each one is delivered as its own event, in the order of the request.
+
+### type Authorizer
+
+```go
+type Authorizer func(ctx context.Context, ind Indication) error
+```
+
+Authorizer is the application's decision point for what the client acts on without having asked for it (WithAuthorizer): the requests and network layer messages its peers send it. It returns nil to allow and an error to refuse. It is supplemental: the client asks it after its own checks (the service is one it serves, the NPDU is addressed to it, a foreign device takes broadcasts from its BBMD only) and before any effect: before it answers a confirmed notification, records an I-Am or I-Have, hands a notification to a subscription, a handler or a stream, or changes its router table. It can only refuse what those checks allow; the matching of a COV notification to its subscription still follows.
+
+A decision grants one indication; nothing is remembered between two. What the client asked for itself (the answers to its requests, SegmentACKs, BVLC-Results of its own foreign-device registration and management requests) is not asked: those are matched to the request that is waiting for them.
+
+It runs on the receive loop, on a goroutine of its own while the loop waits, so a blocking decision holds every datagram, the answers the client waits for included. The context carries the APDU timeout (WithTransactionOptions) as its deadline. A decision that returns nil after its deadline or after Close refuses (ErrLateDecision); one that panics or calls runtime.Goexit refuses (ErrDecisionFailed) and the receive loop goes on. The Indication's Payload is borrowed for the call.
 
 ### type BVLCOperationError
 
@@ -259,7 +284,9 @@ const (
 
 ```go
 type Client struct {
-	// contains filtered or unexported fields
+
+	// indications numbers what the Authorizer is asked (Indication.ID).
+
 }
 ```
 
@@ -347,7 +374,7 @@ func (c *Client) Close() error
 
 Close stops the client and releases its socket. It is idempotent and safe to call concurrently with any other method.
 
-Requests still waiting for a response return bacnet.ErrClosed, wrapped in \*bacnet.OutcomeUnknownError when the request was a write that had already been sent. COV subscriptions end with a Closed event and are not cancelled on the devices (they lapse with their lifetime); close each Subscription first to cancel it. A foreign-device registration is left to expire with its TTL. Close waits for the client's goroutines, so it must not be called from an EventNotification handler or a diagnostic callback.
+Requests still waiting for a response return bacnet.ErrClosed, wrapped in \*bacnet.OutcomeUnknownError when the request was a write that had already been sent. COV subscriptions end with a Closed event and are not cancelled on the devices (they lapse with their lifetime); close each Subscription first to cancel it. A foreign-device registration is left to expire with its TTL. Close waits for the client's goroutines, so it must not be called from an EventNotification handler, a diagnostic callback, the Authorizer or the observer.
 
 #### func (Client) ConfirmedPrivateTransfer
 
@@ -1178,6 +1205,45 @@ func TransitionOf(note service.EventNotification) EventTransition
 
 TransitionOf extracts transition fields from a decoded EventNotification.
 
+### type Fact
+
+```go
+type Fact struct {
+	Kind FactKind
+	// Indication is what the fact is about; its Payload is nil.
+	Indication Indication
+	// Err is the fact's outcome (see the kinds).
+	Err error
+}
+```
+
+Fact is a security-relevant fact the client detected (WithObserver). What it drops for malformed input, wrong sources and full queues is a Diagnostic (OBSERVABILITY.md).
+
+### type FactKind
+
+```go
+type FactKind uint8
+```
+
+FactKind is the class of a Fact.
+
+```go
+const (
+	// FactDecided is a decision of the Authorizer: Err is nil when it
+	// allowed, else the refusal. It is reported before the client acts on
+	// the indication or answers it.
+	FactDecided FactKind = iota + 1
+)
+```
+
+#### func (FactKind) String
+
+```go
+func (k FactKind) String() string
+```
+
+String returns the kind's name.
+
 ### type FileChunkOutcome
 
 ```go
@@ -1234,6 +1300,80 @@ type InboundPacket = bip.InboundPacket
 
 InboundPacket is a received datagram; see bip.InboundPacket.
 
+### type Indication
+
+```go
+type Indication struct {
+	// ID is the client's number for the indication, never given twice
+	// while the client runs; the key of Fact.
+	ID uint64
+	// Kind says which of the fields below are set.
+	Kind IndicationKind
+	// Service is the service choice (apdu.Service…) of a request.
+	Service uint8
+	// InvokeID is the invoke ID of a confirmed request; the sender chooses
+	// and reuses it.
+	InvokeID uint8
+	// Message is the network layer message type (npdu.NetMsg…).
+	Message uint8
+	// Address is the BACnet address of the sender: the NPDU source
+	// (SNET/SADR), claimed by the router or the sender, or the B/IP
+	// address of the datagram's origin.
+	Address bacnet.Address
+	// Origin is the B/IP node the NPDU came from: the originating address
+	// a BBMD claims for a Forwarded-NPDU, else Immediate.
+	Origin bip.Endpoint
+	// Immediate is the source of the UDP datagram, a network address the
+	// sender can forge.
+	Immediate bip.Endpoint
+	// Payload is the service request or the network layer message's data,
+	// undecoded and borrowed for the call: package service decodes a
+	// service request.
+	Payload []byte
+}
+```
+
+Indication is one request or message a peer sent the client unasked.
+
+### type IndicationKind
+
+```go
+type IndicationKind uint8
+```
+
+IndicationKind is the class of an Indication.
+
+```go
+const (
+	// IndicationConfirmed is a confirmed request the client serves:
+	// ConfirmedCOVNotification, ConfirmedCOVNotificationMultiple,
+	// ConfirmedEventNotification, ConfirmedAuditNotification. A refusal is
+	// answered as the error selects: a *bacnet.RejectError with a Reject,
+	// a *bacnet.AbortError with an Abort, a *bacnet.ErrorResponse with an
+	// Error of its class and code, any other error with Error
+	// services/service-request-denied.
+	IndicationConfirmed IndicationKind = iota + 1
+	// IndicationUnconfirmed is an unconfirmed request the client acts on:
+	// I-Am, I-Have, UnconfirmedCOVNotification(-Multiple),
+	// UnconfirmedEventNotification, UnconfirmedAuditNotification,
+	// Who-Am-I. A refusal drops it.
+	IndicationUnconfirmed
+	// IndicationNetwork is a network layer message that changes the router
+	// table: I-Am-Router-To-Network, Router-Busy-To-Network,
+	// Router-Available-To-Network, Reject-Message-To-Network. A refusal
+	// drops it.
+	IndicationNetwork
+)
+```
+
+#### func (IndicationKind) String
+
+```go
+func (k IndicationKind) String() string
+```
+
+String returns the kind's name.
+
 ### type ObjectObservation
 
 ```go
@@ -1287,6 +1427,14 @@ WithAdvertisedMaxAPDU sets the Max APDU length accepted field in confirmed reque
 Validated at New: 0 or ≥ 50, encodable as a BACnet MaxAPDU code, and not greater than DecodeLimits.MaxAPDUSize. Non-discrete values floor to the next lower defined size when encoded (50/128/206/480/1024/1476).
 
 Use a value smaller than DecodeLimits.MaxAPDUSize to coax peers into segmenting ComplexACK responses without tightening the local parser bound. Some peers size segment payloads to the advertised maximum without reserving APDU header space; keeping the decode limit higher avoids dropping those segments.
+
+#### func WithAuthorizer
+
+```go
+func WithAuthorizer(a Authorizer) Option
+```
+
+WithAuthorizer installs the application's decision point (Authorizer). Without it the client acts on every indication its checks admit. A nil Authorizer is invalid.
 
 #### func WithDecodeLimits
 
@@ -1377,6 +1525,14 @@ func WithNetworkManagementEnabled(confirm string) Option
 ```
 
 WithNetworkManagementEnabled opts into BVLC Write-BDT and similar OperationNetworkManagement actions. confirm must equal NetworkManagementConfirm; any other value makes New fail.
+
+#### func WithObserver
+
+```go
+func WithObserver(fn func(Fact)) Option
+```
+
+WithObserver receives the client's security-relevant facts (Fact), synchronously on the receive loop, on a goroutine of its own while the loop waits: it must return at once. Its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument change nothing the client does. Facts are not queued. A nil function is invalid.
 
 #### func WithPort
 

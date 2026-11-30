@@ -103,6 +103,48 @@ alternative only; the `character` alternative is skipped.
 - **Vendor extensions and newer revision constructs** are preserved as raw
   ASN.1 where typed models are incomplete.
 
+## Decision points and facts
+
+What the application can and cannot decide or observe (policy 1.7,
+SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
+
+- **No authenticated identity.** BACnet/IP authenticates nobody, and
+  BACnet/SC is not implemented. Every identity a decision or fact carries
+  is a network address (the datagram's source) or a claim (a
+  Forwarded-NPDU's origin, an NPDU's SNET/SADR, a device instance in an
+  I-Am). A decision on them can be fooled by a sender that forges them.
+- **The password** of DeviceCommunicationControl and ReinitializeDevice is
+  the protocol's only credential, sent in clear text. The server counts
+  nothing and locks nothing after failures; each check is a
+  `FactPassword`, so the application can.
+- **Exemptions of the server's `Authorizer`**, answered or dropped the
+  same way whoever asks: a confirmed service the server does not serve
+  (Reject unrecognized-service), the segments of a request before it is
+  complete (bounded by `WithSegmentLimits`; the complete request is asked),
+  the BVLC functions when the server has no BBMD (each answered with its
+  NAK, nothing changed), the network layer messages other than
+  I-Am-Router-To-Network (dropped), and SegmentACK, Abort and the answers to
+  the server's own requests. The routes the server learns from the
+  SNET/SADR of a received NPDU are recorded before the request is decided
+  (bounded by `WithRecipientLimits`; an answered route is kept against
+  them).
+- **Granularity.** A decision is per request: an application that decides
+  per object or property decodes `Request.Payload` with package `service`,
+  or refuses in `Hooks.BeforeWrite` and `BeforeDelete`, which are asked per
+  write and per object. There is no per-property hook for reads, so one
+  ReadPropertyMultiple is allowed or refused as a whole. A COV notification
+  is not decided again: the subscription is.
+- **What the client sends.** The client's allow-list is the operation
+  class (`WithDeviceManagementEnabled`, `WithNetworkManagementEnabled`,
+  `client.ConfirmedServicePolicyFor`); there is no per-service or
+  per-destination table of the application's.
+- **The client's answers.** Its SegmentACKs, Rejects of services it does
+  not serve, and the matching of answers to its own requests are not
+  decided by its `Authorizer`.
+- **No fact of an answer written.** Facts report decisions, checks,
+  refusals and admissions, not that an answer reached the network or the
+  peer.
+
 ## Evidence weaker than multi-peer
 
 Implemented, but not run against two or more stacks: see the "Interop

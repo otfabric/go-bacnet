@@ -20,12 +20,27 @@ datagram to the sender's address, never a broadcast. COV notifications are
 delivered to the application only when they match a subscription's process
 identifier, object and source path; event and audit notifications are
 delivered from any sender. A source address can be spoofed like everything
-else in BACnet/IP.
+else in BACnet/IP. `client.WithAuthorizer` lets the application refuse,
+before the client acts, the confirmed notifications it would acknowledge,
+the I-Am, I-Have, notifications and Who-Am-I it would record or deliver,
+and the network layer messages that would change its router table
+([API.md](API.md#requests-from-devices)).
 
 The server (`server`, `server/object`, `bbmd`) answers any peer that can
 reach its port, so whoever can send it a datagram can read every property
-and make every write its objects accept. It has no access control beyond
-these:
+and make every write its objects accept, unless the application decides
+otherwise. Its access control:
+
+- `WithAuthorizer` is asked before the server carries out any confirmed or
+  unconfirmed service it serves, any BVLC function its BBMD acts on and
+  the I-Am-Router-To-Network it learns routes from, and refuses as the
+  standard allows (Error, Reject or Abort; a NAK; silence). It sees the
+  request's addresses, each labelled as a network address or a claim,
+  never an authenticated identity. A decision that fails or comes late
+  refuses. What it does not see is listed in
+  [LIMITATIONS.md](LIMITATIONS.md#decision-points-and-facts), and its
+  decisions, the password checks, malformed input and the limits reached
+  are reported to `WithObserver` ([OBSERVABILITY.md](OBSERVABILITY.md#security-relevant-facts)).
 
 - `Hooks.BeforeWrite` sees every client write to an existing object
   (WriteProperty, each write of WritePropertyMultiple, AddListElement,
@@ -38,7 +53,9 @@ these:
   the objects in its List_Of_Object_Property_References: the hook is asked
   for the referenced object, not only for the Schedule.
 - `WithPassword` makes DeviceCommunicationControl and ReinitializeDevice
-  require a password (sent in clear text). Without it none is checked.
+  require a password (sent in clear text). Without it none is checked. The
+  configured and the received password are compared as SHA-256 digests in
+  constant time; nothing limits repeated attempts.
 - A broadcast Who-Is gets a broadcast I-Am, so the server can be used to
   make one datagram produce one broadcast. Bind it to one interface
   (`WithInterface`, `WithLocalAddr`) on networks where that matters.
@@ -100,9 +117,10 @@ full the entry heard from longest ago makes room, which is reported as a
 an I-Am-Router-To-Network can still be sent by any node that hears the
 question.
 
-Application code that the server calls and that does not return normally
-is stopped at the server, reported as a `callback` diagnostic and does not
-end the process ([API.md](API.md#hooks)).
+Application code that the server or the client calls and that does not
+return normally (a panic, `runtime.Goexit`) is stopped there, reported as a
+diagnostic and ends neither the process nor the library's goroutines
+([API.md](API.md#hooks)); a decision that fails refuses.
 
 DeviceCommunicationControl and ReinitializeDevice passwords are sent in clear
 text, as the protocol defines. The library never logs them

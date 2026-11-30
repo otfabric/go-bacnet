@@ -1,5 +1,45 @@
 # go-bacnet Releases
 
+## v0.13.0
+
+**Date:** 2026-11-30
+**Previous release:** v0.12.0
+
+Requires **Go 1.26+**. Interop pin unchanged: [`bacnet-interop` v0.14.0](https://github.com/otfabric/bacnet-interop/releases/tag/v0.14.0). A minor release for engineering policy 1.7 (SEC-R02 decision points, OBS-R02 security-relevant facts): the server, the BBMD and the client get an application decision point over every request a peer sends them and typed facts of what they admit and refuse, and application code that ends its goroutine no longer stops a server or client. All API changes are additive; the items under Changed say who notices a behaviour change.
+
+### Added
+
+- `server.WithAuthorizer(server.Authorizer)`: the application's decision point for every request the server acts on, called after the server's own checks (service enabled, DeviceCommunicationControl, password) and before any effect. A `server.Request` names the class (`RequestConfirmed`, `RequestUnconfirmed`, `RequestBVLC`, `RequestNetwork`), the service choice, invoke ID, BVLC function or network message, the `Requester`, whether it was a broadcast, and the undecoded payload. A refusal is answered as BACnet prescribes for the service: the error selects a Reject, an Abort or an Error class/code (default services/service-request-denied), and WritePropertyMultiple, CreateObject, AddListElement, RemoveListElement, SubscribeCOVPropertyMultiple and ConfirmedPrivateTransfer answer their service-specific error forms; an unconfirmed request or network message is dropped; a BVLC request is answered with its BVLC-Result NAK. The decision runs with the APDU timeout as its deadline; one that panics, calls `runtime.Goexit` (`ErrDecisionFailed`) or allows after its deadline or Close (`ErrLateDecision`) refuses.
+- `server.WithObserver(func(server.Fact))`: typed security-relevant facts keyed by `Request.ID`: `FactDecided` (every decision), `FactPassword` (a DeviceCommunicationControl or ReinitializeDevice password that did not match, `ErrPasswordFailure`), `FactMalformed` (input refused at the BVLC, NPDU or APDU stage) and `FactLimit` (`ErrWorkersBusy`, `ErrSegmentLimit`, `ErrCOVLimit`). An observer that panics or calls `runtime.Goexit` changes nothing the server does. Unset, the request path allocates as in v0.12.0 (tested with `testing.AllocsPerRun`).
+- `server.RequestIDOf(ctx)`: a hook or object joins its call to the decision and facts of the same request.
+- `(*server.Server).CancelSubscriptions(match)` and `(*server.Server).EnableCommunication()`: the application ends what an earlier decision granted (COV subscriptions of a requester, a DeviceCommunicationControl disable) without a peer's request.
+- `bbmd.Config.Observe` with `bbmd.Fact` (`FactRegistered`, `FactRegistrationRefused`, `FactDeleted`, `FactExpired`, `FactDistributeRefused`) and the reasons `ErrRegistrationsRejected`, `ErrPeerRegistration`, `ErrTableFull`, `ErrNotRegistered`, `ErrConfirmedBroadcast`; `(*bbmd.BBMD).DeleteForeignDevice(ep)` removes an FDT entry.
+- `client.WithAuthorizer(client.Authorizer)` and `client.WithObserver`: the client asks the application about every indication it acts on unasked (confirmed and unconfirmed notifications, I-Am, I-Have, Who-Am-I, router-table network messages) before it answers, records or delivers it. A refused confirmed notification is answered with a Reject, Abort or Error as the error selects (default services/service-request-denied); the rest are dropped.
+
+### Changed
+
+- A ConfirmedPrivateTransfer whose `PrivateTransfer` hook returns an error is answered with a ConfirmedPrivateTransfer-Error (clause 21: the error, vendor ID and service number), as `apdu.ErrorDetail` documents it. Up to v0.12.0 it was a plain Error. Who notices: a peer that parsed only the plain form; `apdu.DecodeError` reads both.
+- Application code the server runs (hooks, objects, the diagnostic function) that calls `runtime.Goexit` no longer ends a request worker, the receive loop or housekeeping: it runs on a goroutine of its own, a confirmed request it was serving is answered with Abort(other), and a `callback` diagnostic reports it. Up to v0.12.0 each such call removed one goroutine, contrary to API.md.
+- The client runs its handlers and its diagnostic function on a goroutine of their own: one that panics or calls `runtime.Goexit` is reported and the client goes on. Up to v0.12.0 a handler's Goexit stopped the receive loop and a diagnostic function's panic ended the process.
+- DeviceCommunicationControl and ReinitializeDevice passwords are compared as SHA-256 digests in constant time.
+
+### Documentation
+
+- API.md "Decision points" and "Facts"; SECURITY.md access control; OBSERVABILITY.md "Security-relevant facts"; LIMITATIONS.md "Decision points and facts" (the identity kinds and which are claimed, no password lockout, exemptions); ERRORS.md server refusals and the ConfirmedPrivateTransfer-Error; docs/api regenerated.
+- Policy pin 1.7 (`.otfabric/policy.yaml`, docs workflow otfabric-policy v1.7.0, AGENTS.md).
+
+### Tests
+
+- Refuse-all sweeps: every confirmed service choice 0..255, every unconfirmed choice, every BVLC function a BBMD answers and I-Am-Router-To-Network are refused in the prescribed form with no effect; the same for every client indication.
+- Panic, `runtime.Goexit` and a late allow (deadline, Close) in every decision point refuse; a failing observer changes nothing; nil decision points and observers are invalid options.
+- `runtime.Goexit` in a hook, an object and the diagnostic function keeps the server answering; a handler's Goexit and a diagnostic function's panic keep the client answering.
+- Facts of malformed input at each stage, of every limit, of passwords and of every BBMD admission; decision and hook IDs join.
+- `testing.AllocsPerRun` budgets on the unset path (confirmed request, unconfirmed request, router announcement, facts).
+- e2e over loopback UDP: a server Authorizer refusing writes by requester, and a client Authorizer refusing I-Am.
+- `internal/guard`: return, panic, `panic(nil)` and `runtime.Goexit`.
+
+---
+
 ## v0.12.0
 
 **Date:** 2026-11-19

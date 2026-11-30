@@ -44,6 +44,8 @@ type config struct {
 	hooks          Hooks
 	bbmd           BBMD
 	clock          clock.Clock
+	authorizer     Authorizer
+	observer       func(Fact)
 	errs           []string
 }
 

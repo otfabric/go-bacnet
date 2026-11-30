@@ -430,6 +430,12 @@ func (c *Client) handleConfirmedIndication(req *apdu.ConfirmedRequest, src packe
 		c.sendIndicationAbort(req.InvokeID, bacnet.AbortReasonSegmentationNotSupported, src)
 		return
 	}
+	if c.cfg.authorizer != nil && servedConfirmed(req.ServiceChoice) {
+		if err := c.authorize(indication(IndicationConfirmed, req.ServiceChoice, req.InvokeID, req.Payload, src)); err != nil {
+			c.refuseIndication(req, err, src)
+			return
+		}
+	}
 	malformed := func(err error) {
 		c.diag.Report(diag.Event{Kind: diag.KindMalformed, Message: err.Error()})
 		c.sendReject(req.InvokeID, rejectReasonFor(err), src)

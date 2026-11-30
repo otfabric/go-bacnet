@@ -58,6 +58,7 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 	msg, err := bvlc.Parse(pkt.Data, s.limits)
 	if err != nil {
 		s.report(diag.KindMalformed, err.Error(), map[string]any{"from": pkt.ImmediatePeer.String()})
+		s.malformed(Request{Requester: Requester{Endpoint: pkt.ImmediatePeer, Via: pkt.ImmediatePeer}}, err)
 		return
 	}
 	if !pkt.ImmediatePeer.IsValid() {
@@ -72,6 +73,9 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 	case bvlc.FunctionOriginalBroadcastNPDU, bvlc.FunctionForwardedNPDU, bvlc.FunctionDistributeBroadcastToNetwork:
 		p.broadcast = true
 		if s.cfg.bbmd != nil {
+			if !s.admitBVLC(msg, pkt.ImmediatePeer) {
+				return
+			}
 			deliver, origin := s.cfg.bbmd.HandleBVLC(s.ctx, msg, pkt.ImmediatePeer, s.sendPacket)
 			if !deliver {
 				return
@@ -91,7 +95,9 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 		bvlc.FunctionWriteBroadcastDistributionTable, bvlc.FunctionReadForeignDeviceTable,
 		bvlc.FunctionDeleteForeignDeviceTableEntry:
 		if s.cfg.bbmd != nil {
-			s.cfg.bbmd.HandleBVLC(s.ctx, msg, pkt.ImmediatePeer, s.sendPacket)
+			if s.admitBVLC(msg, pkt.ImmediatePeer) {
+				s.cfg.bbmd.HandleBVLC(s.ctx, msg, pkt.ImmediatePeer, s.sendPacket)
+			}
 			return
 		}
 		s.bvlcResult(pkt.ImmediatePeer, nakFor(msg.Function))
@@ -107,7 +113,14 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 	n, _, err := npdu.Parse(msg.Payload, s.limits)
 	if err != nil {
 		s.report(diag.KindMalformed, err.Error(), map[string]any{"from": p.origin.String()})
+		s.malformed(Request{Requester: p.requester(), Broadcast: p.broadcast}, err)
 		return
+	}
+	if n.NetworkMessage && n.NetMsgType == npdu.NetMsgIAmRouterToNetwork && s.cfg.authorizer != nil {
+		r := Request{ID: s.ids.Add(1), Kind: RequestNetwork, Message: n.NetMsgType, Requester: p.requester(), Broadcast: p.broadcast, Payload: n.NetMsgData}
+		if s.authorize(s.ctx, r) != nil {
+			return
+		}
 	}
 	s.learnRoutes(n, p.origin)
 	if n.NetworkMessage {
@@ -131,6 +144,11 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 	pdu, err := apdu.Parse(n.APDU, s.limits)
 	if err != nil {
 		s.report(diag.KindMalformed, err.Error(), map[string]any{"from": p.origin.String()})
+		r := Request{Requester: p.requester(), Broadcast: p.broadcast}
+		if len(n.APDU) >= 4 && n.APDU[0]&0xF0 == byte(apdu.TypeConfirmedRequest) && n.APDU[0]&0x08 == 0 {
+			r.Kind, r.InvokeID, r.Service = RequestConfirmed, n.APDU[2], n.APDU[3]
+		}
+		s.malformed(r, err)
 		// A confirmed request whose header parsed is answered with a Reject
 		// so the requester does not retry into silence.
 		if len(n.APDU) >= 4 && n.APDU[0]&0xF0 == byte(apdu.TypeConfirmedRequest) && n.APDU[0]&0x08 == 0 {
@@ -139,6 +157,39 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 		return
 	}
 	s.dispatch(pdu, p)
+}
+
+// admitBVLC asks the Authorizer, when there is one, whether the BBMD may
+// act on msg (RequestBVLC). A refused function that has a NAK is answered
+// with it; a refused broadcast is dropped.
+func (s *Server) admitBVLC(msg bvlc.Message, from bip.Endpoint) bool {
+	if s.cfg.authorizer == nil {
+		return true
+	}
+	r := Request{ID: s.ids.Add(1), Kind: RequestBVLC, Function: msg.Function, Requester: Requester{Endpoint: from, Via: from}, Payload: msg.Payload}
+	switch msg.Function {
+	case bvlc.FunctionForwardedNPDU:
+		r.Requester.Endpoint, r.Broadcast = link.Origin(msg, from), true
+	case bvlc.FunctionOriginalBroadcastNPDU, bvlc.FunctionDistributeBroadcastToNetwork:
+		r.Broadcast = true
+	default:
+	}
+	if s.authorize(s.ctx, r) == nil {
+		return true
+	}
+	switch msg.Function {
+	case bvlc.FunctionForwardedNPDU, bvlc.FunctionOriginalBroadcastNPDU:
+	default:
+		s.bvlcResult(from, nakFor(msg.Function))
+	}
+	return false
+}
+
+// malformed reports a FactMalformed.
+func (s *Server) malformed(r Request, err error) {
+	if s.cfg.observer != nil {
+		s.observe(Fact{Kind: FactMalformed, Request: r, Err: err})
+	}
 }
 
 func nakFor(fn bvlc.Function) uint16 {

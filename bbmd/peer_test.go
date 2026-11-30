@@ -4,6 +4,7 @@ package bbmd
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"testing"
 	"time"
@@ -90,8 +91,8 @@ func TestPeerNotForeignDevice(t *testing.T) {
 			t.Fatalf("register %s: %#x", from, code)
 		}
 	}
-	if code := b.register(self, 60); code != bvlc.ResultRegisterForeignDeviceNAK {
-		t.Fatalf("register self: %#x", code)
+	if err := b.admit(self, 60); !errors.Is(err, ErrPeerRegistration) {
+		t.Fatalf("register self: %v", err)
 	}
 	if len(b.FDT()) != 0 {
 		t.Fatalf("FDT: %+v", b.FDT())
