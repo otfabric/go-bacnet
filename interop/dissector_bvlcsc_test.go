@@ -96,7 +96,10 @@ func bvlcscCases(t *testing.T) []bvlcscCase {
 	return []bvlcscCase{
 		{"AB.2.17 example", example,
 			[]string{"Message ID: 46572", "DVMAC: 927bf71a96a2", "Header Data: 022bbac5ecc099", "Header Data: 030939",
-				"Header Type: Secure Path (0x01)", "Service Choice: readProperty (12)", "Object Identifier: analog-input, 5",
+				// The APDU labels differ between Wireshark versions (4.2 names
+				// the object identifier otherwise than 4.6); the service and
+				// property labels are the same in both.
+				"Header Type: Secure Path (0x01)", "Service Choice: readProperty (12)",
 				"Property Identifier: present-value (85)"}},
 		{"BVLC-Result ACK", bvlcsc.Message{Function: bvlcsc.FunctionResult, MessageID: 7, Payload: ack},
 			[]string{"Function: BVLC-Result (0x00)", "Message ID: 7", "Function: Advertisement-Solicitation (0x05)",
