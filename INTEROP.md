@@ -201,6 +201,15 @@ COV, COV-multiple and event notifications, BVLC results, Read-BDT and
 Read-FDT acks), and has tshark dissect them with the same malformed and
 expert checks. Server Abort and SegmentACK frames are not in that set.
 
+`TestDissectorAcceptsBVLCSC` checks the internal BVLC-SC codec
+(`internal/bvlcsc`, Annex AB.2) against Wireshark's BACnet/SC dissector
+(BSCVLC): one message of each of the thirteen BVLC functions and the
+encoding example of AB.2.17, written as Upper PDU export records that name
+the `bscvlc` dissector, must dissect without a malformed frame or an expert
+warning, with the header, the header options and each payload field decoded
+as encoded. There is no WebSocket or TLS around them and no BACnet/SC peer:
+go-bacnet has no BACnet/SC datalink.
+
 Limits: it does not check the client's decoding of responses; Wireshark
 walks BACnet tags leniently, so a request without listed fields is only
 checked for well-formed tags and the right service; and agreement with
@@ -350,7 +359,8 @@ also run in the cross-peer `TestReadPropertyUnknownObjectError` and
 `TestWritePropertyReadOnlyError`.
 
 BACnet/IPv6 and BACnet/SC are out of scope: go-bacnet is a BACnet/IP (IPv4)
-client.
+client. Of BACnet/SC only an internal BVLC-SC message codec exists, checked
+against Wireshark's dissector (above), not against a peer.
 
 ## bacnet-js
 

@@ -1,5 +1,23 @@
 # go-bacnet Releases
 
+## v0.15.0
+
+**Date:** 2026-11-30
+**Previous release:** v0.14.0
+
+Requires **Go 1.26+**. Interop pin unchanged: [`bacnet-interop` v0.14.0](https://github.com/otfabric/bacnet-interop/releases/tag/v0.14.0). No public API change and no behaviour change: the first piece of BACnet/SC, internal and unused. go-bacnet does not implement BACnet/SC (LIMITATIONS.md).
+
+### Added
+
+- `internal/bvlcsc`: the BVLC-SC message codec of ANSI/ASHRAE 135-2024 Annex AB.2, written from Addendum 135-2016bj (Annex YY) and its errata of 2020-07-06. All thirteen BVLC functions, the control flags, the originating and destination VMACs, destination and data header option lists (Secure Path and Proprietary checked against their formats; other types, such as those of Addendum 135-2020cp, carried uninterpreted), and the payloads of BVLC-Result, Advertisement, Connect-Request, Connect-Accept and Proprietary-Message. A message the codec refuses carries the error class and code of the BVLC-Result NAK that AB.3.1.5 names for it, and the header decoded before the failure. Not exported, and used by nothing: there is no WebSocket or TLS transport, connection state machine, hub function, hub connector or node switch.
+
+### Tests
+
+- The encoding examples of AB.2.17 byte for byte (figures YY-5 to YY-7, the last two as the errata correct them; the uncorrected form is refused), a round trip of every function, every refusal with its NAK code, allocation budgets (one slice per option list, a hostile option list refused at `DecodeLimits.MaxElements` before it is allocated), and `FuzzParseBVLCSC` (an accepted message encodes back to the same octets).
+- `TestDissectorAcceptsBVLCSC` (`make dissector`): one message of each function and the AB.2.17 example dissected by Wireshark's BACnet/SC dissector, without malformed frames or expert warnings and with every field as encoded.
+
+---
+
 ## v0.14.0
 
 **Date:** 2026-11-30

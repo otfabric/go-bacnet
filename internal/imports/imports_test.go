@@ -55,6 +55,12 @@ func TestImportBoundaries(t *testing.T) {
 		"internal/capture": {"github.com/otfabric/go-bacnet/client", "github.com/otfabric/go-bacnet/server",
 			"github.com/otfabric/go-bacnet/server/object", "github.com/otfabric/go-bacnet/bbmd",
 			"github.com/otfabric/go-bacnet/device", "github.com/otfabric/go-bacnet/bip"},
+		// The BVLC-SC wire codec: the root package only, no other layer.
+		"internal/bvlcsc": {"github.com/otfabric/go-bacnet/bvlc", "github.com/otfabric/go-bacnet/npdu",
+			"github.com/otfabric/go-bacnet/apdu", "github.com/otfabric/go-bacnet/service",
+			"github.com/otfabric/go-bacnet/bip", "github.com/otfabric/go-bacnet/client",
+			"github.com/otfabric/go-bacnet/server", "github.com/otfabric/go-bacnet/server/object",
+			"github.com/otfabric/go-bacnet/bbmd", "github.com/otfabric/go-bacnet/device"},
 		"internal/link": {"github.com/otfabric/go-bacnet/apdu", "github.com/otfabric/go-bacnet/service",
 			"github.com/otfabric/go-bacnet/client", "github.com/otfabric/go-bacnet/server",
 			"github.com/otfabric/go-bacnet/server/object", "github.com/otfabric/go-bacnet/bbmd"},
