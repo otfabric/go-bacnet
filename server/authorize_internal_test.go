@@ -545,7 +545,7 @@ func TestAuthorizerRefusesRouterAnnouncement(t *testing.T) {
 func TestFactsOfInputAndLimits(t *testing.T) {
 	var d decisions
 	block, entered := make(chan struct{}), make(chan struct{}, 4)
-	h := newHarness(t, WithWorkers(1, 0), WithCOVLimits(1, 0), WithPassword("secret"), WithObserver(d.observe),
+	h := newHarness(t, WithWorkers(1, 1), WithCOVLimits(1, 0), WithPassword("secret"), WithObserver(d.observe),
 		WithHooks(Hooks{BeforeWrite: func(context.Context, bacnet.ObjectIdentifier, object.Write) error {
 			entered <- struct{}{}
 			<-block
@@ -556,8 +556,17 @@ func TestFactsOfInputAndLimits(t *testing.T) {
 	h.inject([]byte{0x00, 0x0F, 0x07, 0x0C})
 	h.expectReject(bacnet.RejectReasonInvalidTag)
 
+	// The write holds the one worker; a job of the test's own fills the
+	// queue, so the read finds the workers busy.
 	h.confirmed(1, apdu.ServiceWriteProperty, confirmedPayloads(t)[apdu.ServiceWriteProperty])
 	<-entered
+	filled := 0
+	for h.s.submit(func(context.Context) {}) {
+		filled++
+	}
+	if filled != 1 {
+		t.Fatalf("queue took %d jobs, want 1", filled)
+	}
 	h.confirmed(2, apdu.ServiceReadProperty, readPV(t))
 	h.expectAbort(bacnet.AbortReasonOutOfResources)
 	close(block)
