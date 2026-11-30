@@ -51,6 +51,9 @@ func (c *Client) InvokeUnconfirmed(ctx context.Context, target Target, serviceCh
 	if err != nil {
 		return err
 	}
+	if err := c.allowSend(OutboundRequest{Service: serviceChoice, Destination: target.Endpoint, Address: target.Address}); err != nil {
+		return err
+	}
 	apduBytes := apdu.AppendUnconfirmedRequest(nil, apdu.UnconfirmedRequest{ServiceChoice: serviceChoice, Payload: payload})
 	return c.sendAPDU(ctx, target.Endpoint, false, target.Address, false, apduBytes)
 }

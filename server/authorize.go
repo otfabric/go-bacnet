@@ -90,6 +90,17 @@ const (
 	// refusal drops it; the other network layer messages are dropped
 	// whoever sends them.
 	RequestNetwork
+	// RequestRoute is a route the router table would record (Network),
+	// asked only of the decision of WithRouteDecision, never of the
+	// Authorizer. Requester.Endpoint is the router the route would go
+	// through, Requester.Via the datagram's source. Requester.Source is
+	// the SNET/SADR of the NPDU the route was learnt from (clause 6.2.2),
+	// claimed by the router or by whoever sent the datagram; it is the zero
+	// Address for a network an I-Am-Router-To-Network announced, which the
+	// Authorizer decided before as a RequestNetwork when there is one. A
+	// refusal leaves the table as it was; the NPDU is processed as
+	// without the route.
+	RequestRoute
 )
 
 // String returns the kind's name.
@@ -103,6 +114,8 @@ func (k RequestKind) String() string {
 		return "bvlc"
 	case RequestNetwork:
 		return "network"
+	case RequestRoute:
+		return "route"
 	default:
 		return "unknown"
 	}
@@ -128,6 +141,8 @@ type Request struct {
 	// Message is the network layer message type (npdu.NetMsg…) of a
 	// RequestNetwork.
 	Message uint8
+	// Network is the network number of a RequestRoute.
+	Network uint16
 	// Requester is where the request came from. Each field says how it
 	// was established (Requester); none is authenticated.
 	Requester Requester
@@ -155,11 +170,17 @@ var (
 // authorize asks the Authorizer, when there is one, and reports the
 // decision. ctx bounds the decision with the APDU timeout.
 func (s *Server) authorize(ctx context.Context, r Request) error {
-	a := s.cfg.authorizer
+	return s.decide(ctx, "Authorizer", s.cfg.authorizer, r)
+}
+
+// decide asks the decision point a (named name in a diagnostic) about r
+// and reports the decision as a FactDecided. ctx bounds the decision with
+// the APDU timeout.
+func (s *Server) decide(ctx context.Context, name string, a Authorizer, r Request) error {
 	ctx, cancel := clock.ContextWithTimeout(ctx, s.clock, s.cfg.apduTimeout)
 	defer cancel()
 	var err error
-	if !s.call("Authorizer", map[string]any{"kind": r.Kind.String(), "service": r.Service, "function": int(r.Function)}, func() { err = a(ctx, r) }) {
+	if !s.call(name, map[string]any{"kind": r.Kind.String(), "service": r.Service, "function": int(r.Function), "network": r.Network}, func() { err = a(ctx, r) }) {
 		err = ErrDecisionFailed
 	} else if err == nil && (ctx.Err() != nil || s.closed.Load()) {
 		err = ErrLateDecision

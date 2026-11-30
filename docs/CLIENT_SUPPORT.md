@@ -139,6 +139,7 @@ transport the client uses lives in package `bip` from v0.6.0
 | LifeSafetyOperation | Implemented | Multi-peer | |
 | VT-Open / VT-Close / VT-Data | Partial | Codec evidence | BACpypes3 decodes the requests and encodes the VT-Open and VT-Data ACKs, which the client decodes; no session anywhere; inbound VT-Data is not handled |
 | device.ReadSnapshot | Implemented | Multi-peer | All five peers, and bacnet-js |
+| Per-service allow-lists of what the client sends | Implemented | Unit and internal e2e | `WithAllowedConfirmedServices`, `WithAllowedUnconfirmedServices`: refused locally, nothing on the wire, so no peer evidence applies |
 
 ## Explicitly out of scope
 

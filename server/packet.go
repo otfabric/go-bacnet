@@ -122,7 +122,7 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 			return
 		}
 	}
-	s.learnRoutes(n, p.origin)
+	s.learnRoutes(n, p)
 	if n.NetworkMessage {
 		// Not a router: network-layer messages are not served; an
 		// I-Am-Router-To-Network only fills the router table.

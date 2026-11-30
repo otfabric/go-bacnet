@@ -89,6 +89,9 @@ func (c *Client) WriteGroup(ctx context.Context, dest bip.Endpoint, broadcast bo
 }
 
 func (c *Client) sendUnconfirmed(ctx context.Context, dest bip.Endpoint, broadcast bool, choice uint8, payload []byte) error {
+	if err := c.allowSend(OutboundRequest{Service: choice, Destination: dest, Broadcast: broadcast}); err != nil {
+		return err
+	}
 	apduBytes := apdu.AppendUnconfirmedRequest(nil, apdu.UnconfirmedRequest{ServiceChoice: choice, Payload: payload})
 	addr := bacnet.LocalBroadcast()
 	if !broadcast {

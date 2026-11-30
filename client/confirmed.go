@@ -96,6 +96,9 @@ func (c *Client) confirmedRequestOpts(ctx context.Context, target Target, servic
 	if err != nil {
 		return apdu.PDU{}, err
 	}
+	if err := c.allowSend(OutboundRequest{Confirmed: true, Service: serviceChoice, Destination: target.Endpoint, Address: target.Address}); err != nil {
+		return apdu.PDU{}, err
+	}
 	// MaxAPDU in the confirmed-request header advertises *local* receive capacity.
 	localMax, err := c.advertisedMaxAPDU()
 	if err != nil {

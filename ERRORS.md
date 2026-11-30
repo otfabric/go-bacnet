@@ -24,8 +24,10 @@ Defined in package `bacnet`:
 | `ErrDeviceManagementDisabled` | DeviceCommunicationControl / ReinitializeDevice without `WithDeviceManagementEnabled` |
 
 Package `client` adds `ErrNoRoute` (no known router to a remote network),
-`ErrNetworkManagementDisabled` and `ErrMissingServicePolicy`; all three wrap
-`bacnet.ErrUnsupported`.
+`ErrNetworkManagementDisabled`, `ErrMissingServicePolicy` and
+`ErrServiceNotAllowed` (a service `WithAllowedConfirmedServices` or
+`WithAllowedUnconfirmedServices` does not list; nothing was sent); all four
+wrap `bacnet.ErrUnsupported`.
 
 `ErrTransactionCapacity`, `ErrResponseSourceMismatch` and `ErrDeliveryDropped`
 are still exported but deprecated: no code path returns them. A request that

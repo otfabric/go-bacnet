@@ -1,5 +1,36 @@
 # go-bacnet Releases
 
+## v0.14.0
+
+**Date:** 2026-11-30
+**Previous release:** v0.13.0
+
+Requires **Go 1.26+**. Interop pin unchanged: [`bacnet-interop` v0.14.0](https://github.com/otfabric/bacnet-interop/releases/tag/v0.14.0). Two decision points that v0.13.0 listed as missing (policy 1.7, SEC-R02), both opt-in: unset, the client and the server behave as in v0.13.0. All API changes are additive.
+
+### Added
+
+- `client.WithAllowedConfirmedServices(choices ...uint8)` and `client.WithAllowedUnconfirmedServices(choices ...uint8)`: per-service allow-lists of what the client sends, beside the operation classes. A request for a service the list of its kind does not name fails with `client.ErrServiceNotAllowed` (wraps `bacnet.ErrUnsupported`) before an invoke ID is taken or anything is sent, on every path: typed helpers, `InvokeConfirmed`, `InvokeUnconfirmed`, Who-Is, Who-Has, COV renewals and cancellations. An empty list sends nothing of that kind; no option means no table. A listed service still needs its operation class.
+- `client.FactSendRefused` with `client.Fact.Outbound` (`client.OutboundRequest`: confirmed or not, service, destination, address, broadcast): each refusal of the allow-lists, reported to `client.WithObserver` on the goroutine of the call before it returns.
+- `server.WithRouteDecision(server.Authorizer)`: a decision before the router table records a router for a network, whether learnt from the SNET/SADR of a received NPDU or from an I-Am-Router-To-Network. It is asked with a `server.Request` of the new kind `server.RequestRoute` and its new field `Network`; `Requester.Endpoint` is the router and `Requester.Source` the claimed SNET/SADR (zero for an announced network). A refusal, a panic, a `runtime.Goexit` or an allow after the APDU timeout or `Close` leaves the table as it was (`ErrDecisionFailed`, `ErrLateDecision`); each decision is a `FactDecided`. The NPDU is processed either way: a request from a refused network is still answered through the router it came from. The `Authorizer` is never asked about routes.
+- `(*server.Server).ForgetRoute(network)`: the application removes a route from the router table, so that an allowed route is decided again.
+
+### Documentation
+
+- SECURITY.md "A lockout after password failures": the application recipe from `FactPassword` and the `Authorizer`, and why the library has no lockout option (the only keys are a forgeable address or none, so a library default would be evaded or would let anyone lock the operator out). Run by `e2e.TestPasswordLockoutRecipe`.
+- LIMITATIONS.md, API.md, ERRORS.md, OBSERVABILITY.md, docs/CLIENT_SUPPORT.md and docs/SERVER_SUPPORT.md describe the allow-lists and the route decision; docs/api regenerated.
+
+### Tests
+
+- The client's allow-lists: every confirmed choice 0..255 through `InvokeConfirmed`, `WriteProperty` and every unconfirmed helper refused with nothing sent, no invoke ID taken and one fact each; each listed service sent; the class gate still applies; a later option replaces the list; a failing observer changes nothing; no allocation on the allowed and unset paths.
+- The route decision: refuse-all over SNET/SADR and I-Am-Router-To-Network routes with the request still answered; allow, re-hearing and another router; the answered route and its recheck; panic, `runtime.Goexit`, a late allow and an allow after `Close` refuse; unset records every route and never asks the `Authorizer`; a nil decision is invalid; no allocation when unset.
+- e2e over the in-memory network (`internal/virtual`): the allow-list against the server, the route decision with a router forwarding from network 7, and the password lockout recipe.
+
+### CI
+
+- Release workflow: `go-package-release.yml` v3.9.0 (refuses draft release notes).
+
+---
+
 ## v0.13.0
 
 **Date:** 2026-11-30

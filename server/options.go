@@ -45,6 +45,7 @@ type config struct {
 	bbmd           BBMD
 	clock          clock.Clock
 	authorizer     Authorizer
+	routeDecision  Authorizer
 	observer       func(Fact)
 	errs           []string
 }

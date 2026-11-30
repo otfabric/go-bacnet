@@ -44,6 +44,8 @@ type config struct {
 	diagFn                   func(Diagnostic)
 	authorizer               Authorizer
 	observer                 func(Fact)
+	allowedConfirmed         *serviceSet // nil: no per-service table
+	allowedUnconfirmed       *serviceSet
 	// errs collects option values rejected while applying options; New
 	// returns them joined instead of running with a silently altered setup.
 	errs []error
