@@ -210,6 +210,7 @@ func (r *responder) segment(req *apdu.ConfirmedRequest, p peer, key string) {
 		if !r.admitLocked(p) {
 			r.mu.Unlock()
 			s.report(diag.KindTransaction, "segmented request refused: reassembly limits reached", map[string]any{"invoke_id": req.InvokeID, "from": p.origin.String()})
+			s.limitReached(context.Background(), Request{Kind: RequestConfirmed, Service: req.ServiceChoice, InvokeID: req.InvokeID, Requester: p.requester()}, ErrSegmentLimit)
 			s.sendAbort(p, req.InvokeID, bacnet.AbortReasonOutOfResources)
 			return
 		}
@@ -249,6 +250,7 @@ func (r *responder) segment(req *apdu.ConfirmedRequest, p peer, key string) {
 			delete(r.tx, key)
 			r.mu.Unlock()
 			s.report(diag.KindTransaction, "segmented request refused: reassembly octet limit reached", map[string]any{"invoke_id": req.InvokeID, "from": p.origin.String()})
+			s.limitReached(context.Background(), Request{Kind: RequestConfirmed, Service: req.ServiceChoice, InvokeID: req.InvokeID, Requester: p.requester()}, ErrSegmentLimit)
 			s.sendAbort(p, req.InvokeID, bacnet.AbortReasonOutOfResources)
 			return
 		}
@@ -291,16 +293,27 @@ func (r *responder) execute(t *rtx, payload []byte) {
 		// The handler calls the application's hooks and objects. When one
 		// does not return normally the request is answered with Abort
 		// (other), which every service can carry, and the worker goes on.
+		// After runtime.Goexit nothing below the guard runs: the deferred
+		// function answers and ends the transaction, and loop replaces the
+		// worker.
+		answered := false
+		defer func() {
+			if !answered {
+				r.finish(ctx, t, &req, fail(&abortError{bacnet.AbortReasonOther}))
+			}
+		}()
 		if !s.guard("confirmed request handler", map[string]any{"service": req.ServiceChoice, "from": t.peer.origin.String()}, func() {
 			res = s.handleConfirmed(ctx, &req, t.peer)
 		}) {
 			res = fail(&abortError{bacnet.AbortReasonOther})
 		}
+		answered = true
 		r.finish(ctx, t, &req, res)
 	})
 	if !ok {
 		r.done(t)
 		s.report(diag.KindQueueDrop, "confirmed request refused: workers busy", map[string]any{"service": req.ServiceChoice, "from": t.peer.origin.String()})
+		s.limitReached(context.Background(), Request{Kind: RequestConfirmed, Service: req.ServiceChoice, InvokeID: req.InvokeID, Requester: t.peer.requester(), Broadcast: t.peer.broadcast}, ErrWorkersBusy)
 		s.sendAbort(t.peer, req.InvokeID, bacnet.AbortReasonOutOfResources)
 	}
 }
@@ -345,6 +358,7 @@ func (r *responder) finish(ctx context.Context, t *rtx, req *apdu.ConfirmedReque
 	}
 	if !r.admitReply(t) {
 		s.report(diag.KindTransaction, "segmented reply refused: reply limits reached", map[string]any{"invoke_id": req.InvokeID, "from": t.peer.origin.String()})
+		s.limitReached(ctx, Request{Kind: RequestConfirmed, Service: req.ServiceChoice, InvokeID: req.InvokeID, Requester: t.peer.requester()}, ErrSegmentLimit)
 		s.sendAbort(t.peer, req.InvokeID, bacnet.AbortReasonOutOfResources)
 		return
 	}

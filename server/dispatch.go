@@ -70,6 +70,7 @@ func (r result) encode(invokeID, svc uint8) (reply, payload []byte, complex bool
 		var wpm *service.WritePropertyMultipleError
 		var co *createObjectError
 		var cm *covMultipleError
+		var pt *privateTransferError
 		var body []byte
 		var err error
 		switch {
@@ -81,6 +82,8 @@ func (r result) encode(invokeID, svc uint8) (reply, payload []byte, complex bool
 			body, err = service.EncodeWritePropertyMultipleError(*wpm)
 		case errors.As(r.err, &cm):
 			body, err = cm.encode()
+		case errors.As(r.err, &pt):
+			body, err = pt.encode()
 		case errors.As(r.err, &co):
 			body = []byte{0x0E}
 			body, err = bacnet.EncodeBACnetError(body, co.class, co.code)
@@ -221,8 +224,9 @@ func (s *Server) dispatch(pdu apdu.PDU, p peer) {
 		}
 		r := *req
 		r.Payload = append([]byte(nil), req.Payload...)
-		if !s.submit(func(ctx context.Context) { h.h(s, withRequester(ctx, p), &r, p) }) {
+		if !s.submit(func(ctx context.Context) { s.handleUnconfirmed(ctx, h.h, &r, p) }) {
 			s.report(diag.KindQueueDrop, "unconfirmed request dropped: workers busy", map[string]any{"service": req.ServiceChoice})
+			s.limitReached(context.Background(), Request{Kind: RequestUnconfirmed, Service: req.ServiceChoice, Requester: p.requester(), Broadcast: p.broadcast}, ErrWorkersBusy)
 		}
 	case apdu.TypeSegmentACK:
 		s.resp.deliverSegmentACK(pdu.SegmentACK, p)
@@ -243,9 +247,29 @@ func (s *Server) handleConfirmed(ctx context.Context, req *apdu.ConfirmedRequest
 	if !ok || !s.serviceEnabled(true, req.ServiceChoice) {
 		return fail(&rejectError{bacnet.RejectReasonUnrecognizedService})
 	}
-	ctx, cancel := context.WithTimeout(withRequester(ctx, p), s.cfg.apduTimeout)
+	id := s.ids.Add(1)
+	ctx, cancel := context.WithTimeout(withRequester(ctx, p, id), s.cfg.apduTimeout)
 	defer cancel()
+	if s.cfg.authorizer != nil {
+		if err := s.authorize(ctx, confirmedRequest(id, req, p)); err != nil {
+			return s.refusal(req, err)
+		}
+	}
 	return h.h(s, ctx, req, p)
+}
+
+// handleUnconfirmed runs on a worker: the decision, when there is an
+// Authorizer, then the handler.
+func (s *Server) handleUnconfirmed(ctx context.Context, h unconfirmedHandler, req *apdu.UnconfirmedRequest, p peer) {
+	id := s.ids.Add(1)
+	ctx = withRequester(ctx, p, id)
+	if s.cfg.authorizer != nil {
+		r := Request{ID: id, Kind: RequestUnconfirmed, Service: req.ServiceChoice, Requester: p.requester(), Broadcast: p.broadcast, Payload: req.Payload}
+		if s.authorize(ctx, r) != nil {
+			return
+		}
+	}
+	h(s, ctx, req, p)
 }
 
 // runtimeInfo exposes the server's protocol settings to the Device object.

@@ -36,6 +36,7 @@ import (
 	"github.com/otfabric/go-bacnet/internal/clock"
 	"github.com/otfabric/go-bacnet/internal/diag"
 	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/guard"
 	"github.com/otfabric/go-bacnet/server/object"
 )
 
@@ -71,6 +72,8 @@ type Server struct {
 	events *eventEngine
 	routes *routeTable
 	unobs  func()
+	// ids numbers the requests (Request.ID).
+	ids atomic.Uint64
 }
 
 type job struct {
@@ -103,12 +106,12 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 		dev:    dev,
 		tr:     tr,
 		limits: cfg.limits,
-		diag:   newDiagSink(cfg.logger, cfg.diagFn),
 		clock:  cfg.clock,
 		jobs:   make(chan job, cfg.queue),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.gr.byID = make(map[uint64]*share)
+	s.diag = newDiagSink(cfg.logger, cfg.diagFn, s.gr.call)
 	s.resp = newResponder(s)
 	s.req = newRequester(s)
 	s.cov = newCOVEngine(s)
@@ -119,12 +122,12 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 	unEvents := dev.Observe(s.events.changed)
 	s.unobs = func() { unCOV(); unEvents() }
 
-	s.spawn(s.receiveLoop)
+	s.loop("receive loop", s.receiveLoop)
 	for i := 0; i < cfg.workers; i++ {
-		s.spawn(s.worker)
+		s.loop("request worker", s.worker)
 	}
-	s.spawn(s.housekeeping)
-	s.spawn(s.events.run)
+	s.loop("housekeeping", s.housekeeping)
+	s.loop("event engine", s.events.run)
 	s.events.tick() // initial detection
 	return s, nil
 }
@@ -186,6 +189,74 @@ func (g *goroutines) release() {
 	}
 }
 
+// current returns the share of the calling goroutine, nil when it is not
+// one of the counted ones (start never records identifier 0).
+func (g *goroutines) current() *share {
+	id := goid.ID()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.byID[id]
+}
+
+// adopt makes the calling goroutine stand for sh until the returned
+// function is called: Close called on it gives back sh's count.
+func (g *goroutines) adopt(sh *share) (leave func()) {
+	id := goid.ID()
+	if id == 0 || sh == nil {
+		return func() {}
+	}
+	g.mu.Lock()
+	g.byID[id] = sh
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		delete(g.byID, id)
+		g.mu.Unlock()
+	}
+}
+
+// call runs fn, the application's code, on a goroutine of its own
+// (guard.Call) and waits for it. That goroutine stands for the caller's, so
+// that fn may call Server.Close as the caller could.
+func (g *goroutines) call(fn func()) guard.Result {
+	sh := g.current()
+	return guard.Call(func() {
+		defer g.adopt(sh)()
+		fn()
+	})
+}
+
+// call runs the application's code named name on a goroutine of its own
+// and reports whether it returned. When it panics or calls runtime.Goexit,
+// call reports a callback diagnostic and the server's goroutine goes on.
+// The decision points, the event observer and the diagnostic sink are
+// called this way.
+func (s *Server) call(name string, fields map[string]any, fn func()) bool {
+	r := s.gr.call(fn)
+	if !r.Returned {
+		s.diag.Report(callbackEvent(name, r.String(), r.Stack, fields))
+	}
+	return r.Returned
+}
+
+// loop runs fn, one of the server's long-lived goroutines, with spawn.
+// When fn ends without returning, because application code it called ran
+// runtime.Goexit, the goroutine is replaced, unless Close has begun: the
+// server keeps its receive loop, workers, housekeeping and event engine.
+func (s *Server) loop(name string, fn func()) {
+	s.spawn(func() {
+		returned := false
+		defer func() {
+			if !returned && s.ctx.Err() == nil {
+				s.report(diag.KindCallback, "server goroutine replaced: application code ended it", map[string]any{"callback": name, "value": "runtime.Goexit"})
+				s.loop(name, fn)
+			}
+		}()
+		fn()
+		returned = true
+	})
+}
+
 // spawn runs fn on a goroutine that Close waits for. It reports false, and
 // starts nothing, once Close has begun.
 func (s *Server) spawn(fn func()) bool {
@@ -201,15 +272,22 @@ func (s *Server) spawn(fn func()) bool {
 // guard runs fn, which calls the application's code named name (a hook, an
 // object, a BBMD). When that code does not return normally, guard stops it
 // here, reports a diagnostic with what it ended with and its stack, and
-// returns false; the server's goroutine goes on. fn is called with no lock
-// of the server held, and the objects of package object release theirs
-// before guard sees the failure.
+// returns false; the server's goroutine goes on after a panic. After
+// runtime.Goexit the goroutine still ends once the diagnostic is reported:
+// loop replaces it, and the callers that hold a transaction answer it in
+// a deferred function. fn is called with no lock of the server held, and
+// the objects of package object release theirs before guard sees the
+// failure.
 func (s *Server) guard(name string, fields map[string]any, fn func()) (ok bool) {
 	defer func() {
 		if ok {
 			return
 		}
-		s.diag.Report(callbackEvent(name, recover(), fields))
+		how := "runtime.Goexit"
+		if v := recover(); v != nil {
+			how = fmt.Sprint(v)
+		}
+		s.diag.Report(callbackEvent(name, how, debug.Stack(), fields))
 	}()
 	fn()
 	return true
@@ -218,8 +296,8 @@ func (s *Server) guard(name string, fields map[string]any, fn func()) (ok bool) 
 // callbackEvent is the diagnostic for application code that did not return
 // normally. It is built on the goroutine that ran the code, so the stack is
 // the one that code ended on.
-func callbackEvent(name string, value any, fields map[string]any) diag.Event {
-	f := map[string]any{"callback": name, "value": fmt.Sprint(value), "stack": string(debug.Stack())}
+func callbackEvent(name, how string, stack []byte, fields map[string]any) diag.Event {
+	f := map[string]any{"callback": name, "value": how, "stack": string(stack)}
 	for k, v := range fields {
 		f[k] = v
 	}
@@ -382,7 +460,7 @@ func (s *Server) report(kind diag.Kind, msg string, fields map[string]any) {
 	s.diag.Report(diag.Event{Kind: kind, Message: msg, Fields: fields})
 }
 
-func newDiagSink(l *slog.Logger, fn func(Diagnostic)) diag.Sink {
+func newDiagSink(l *slog.Logger, fn func(Diagnostic), call func(func()) guard.Result) diag.Sink {
 	if l == nil && fn == nil {
 		return diag.Discard{}
 	}
@@ -410,33 +488,19 @@ func newDiagSink(l *slog.Logger, fn func(Diagnostic)) diag.Sink {
 		l.LogAttrs(context.Background(), level, e.Message, attrs...)
 	}
 	// The diagnostic function and the logger's handler are the
-	// application's code too. One that does not return normally is stopped
-	// here: the function's failure goes to the logger, the handler's to
-	// nobody, and the server goes on either way.
+	// application's code too. Each runs on a goroutine of its own (call),
+	// so one that panics or calls runtime.Goexit is stopped there: the
+	// function's failure goes to the logger, the handler's to nobody, and
+	// the server's goroutine goes on either way.
 	return diag.Func(func(e diag.Event) {
 		if fn != nil {
-			failed := callSink(func() { fn(Diagnostic{Kind: string(e.Kind), Message: e.Message, Fields: e.Fields}) }, "diagnostic function")
-			if failed != nil && l != nil {
-				_ = callSink(func() { log(*failed) }, "logger")
+			if r := call(func() { fn(Diagnostic{Kind: string(e.Kind), Message: e.Message, Fields: e.Fields}) }); !r.Returned && l != nil {
+				failed := callbackEvent("diagnostic function", r.String(), r.Stack, nil)
+				_ = call(func() { log(failed) })
 			}
 		}
 		if l != nil {
-			_ = callSink(func() { log(e) }, "logger")
+			_ = call(func() { log(e) })
 		}
 	})
-}
-
-// callSink calls a diagnostic sink of the application. It returns nil when
-// the sink returned normally, else the diagnostic that reports it.
-func callSink(call func(), name string) (failed *diag.Event) {
-	done := false
-	defer func() {
-		if !done {
-			e := callbackEvent(name, recover(), nil)
-			failed = &e
-		}
-	}()
-	call()
-	done = true
-	return nil
 }

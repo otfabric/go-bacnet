@@ -440,12 +440,27 @@ answered with Reject `unrecognized-service`, a segmented one with Abort
 `segmentation-not-supported`, so the sender's transaction ends instead of
 retrying. Requests in transit to another BACnet network are ignored.
 
+`WithAuthorizer(client.Authorizer)` decides what the client acts on
+unasked (SEC-R02), on the receive loop, before any effect: the confirmed
+notifications above (`IndicationConfirmed`; a refusal is answered with the
+Reject, Abort or Error the error selects, by default Error
+services/service-request-denied), the I-Am, I-Have, unconfirmed COV, event
+and audit notifications and Who-Am-I it acts on (`IndicationUnconfirmed`;
+a refusal drops it, so an I-Am is not recorded), and the network layer
+messages that change its router table (`IndicationNetwork`). Answers to the
+client's own requests are matched to them and not asked. A decision that
+panics, calls `runtime.Goexit` or allows after its deadline or `Close`
+refuses. `Indication.Address` and `Origin` are claimed by the sender or a
+BBMD, `Immediate` is the datagram's source; `WithObserver` receives each
+decision as a `client.Fact`.
+
 A Who-Am-I (an unconfirmed request from a device that has no identity yet)
 reaches the handler of `WithWhoAmIHandler` / `SetWhoAmIHandler` with the
 device's vendor, model name and serial number and the path it came on;
 without a handler it is ignored. The handler runs on the receive path, as the
-event notification handler does, and a panic in it is recovered and reported
-as an `unexpected_apdu` diagnostic. `WhoAmIDelivery.Target()` addresses the
+event notification handler does, on a goroutine of its own while the receive
+loop waits: a panic or `runtime.Goexit` in it is reported as an
+`unexpected_apdu` diagnostic and the loop goes on. `WhoAmIDelivery.Target()` addresses the
 device over that path as `DeviceObservation.Target()` does: through the router
 for a device on another network, and at the device's own B/IP address for one
 whose Who-Am-I a BBMD forwarded. A You-Are for it goes to that Target with
@@ -672,7 +687,65 @@ methods of an application `object.Object` (and of `Poller`, `FileAccessor`,
 | Blocking | A hook or object that waits holds its goroutine and nothing else. On a worker that is one of `WithWorkers` workers: with all of them held, requests wait in the queue and then get Abort out-of-resources. On the housekeeping goroutine it delays COV and DeviceCommunicationControl expiry, reassembly expiry, polling and time delays of events; on the receive loop (diagnostic function, logger, BBMD) it delays every frame. The request's context ends at the APDU timeout and at `Close`: return when it is done. |
 | Calling back | The code may call `Server.IAm`, `Device` and `Local`, and any method of the Device and its objects, with one exception: a `Property.Get` or `Set` function runs with its object's lock held and must not call that object, nor `Device.Remove` or `Rename` for it. |
 | `Close` | Allowed. `Close` then waits for every goroutine of the server but the one it was called on, and returns. That goroutine finishes what it was doing when the code returns (the request is completed without an answer on the network, the transport being closed) and starts nothing new. Not from a `Property.Get` or `Set` function: the object's lock is held there, and the goroutines `Close` waits for may need it. |
-| Not returning normally | Code that ends another way than by returning (an index out of range, a nil map, `runtime.Goexit`) is stopped at the server. A confirmed request it was serving is answered with Abort (other); an unconfirmed one, a poll, an event evaluation or a COV notification is dropped. A diagnostic of kind `callback`, logged at Error level, carries the name of the call, what the code ended with and its stack ([OBSERVABILITY.md](OBSERVABILITY.md#server)). The server goes on with the next request; `object.Base` has released the object's lock. To end the process instead, do so in the code itself. |
+| Not returning normally | Code that ends another way than by returning (an index out of range, a nil map, `runtime.Goexit`) is stopped at the server. A confirmed request it was serving is answered with Abort (other); an unconfirmed one, a poll, an event evaluation or a COV notification is dropped. After `runtime.Goexit` the goroutine that called the code still ends, and the server starts a new receive loop, worker, housekeeping or event goroutine in its place; the `Authorizer`, the observer of `WithObserver`, the diagnostic function and the logger's handler run on a goroutine of their own, so the server's goroutine does not end at all. A diagnostic of kind `callback`, logged at Error level, carries the name of the call, what the code ended with and its stack ([OBSERVABILITY.md](OBSERVABILITY.md#server)). The server goes on with the next request; `object.Base` has released the object's lock. To end the process instead, do so in the code itself. |
+
+### Decision points
+
+`WithAuthorizer(server.Authorizer)` is the application's decision point
+for what the server carries out (SEC-R02). It is asked with a
+`server.Request` before any effect and returns nil to allow or an error to
+refuse:
+
+| `Request.Kind` | Asked for | On | A refusal |
+|---|---|---|---|
+| `RequestConfirmed` | every confirmed service the server serves, once the request is complete and before it is decoded | a request worker | the answer the error selects ([ERRORS.md](ERRORS.md#server-refusals)) |
+| `RequestUnconfirmed` | every unconfirmed service it serves (Who-Is, Who-Has, I-Am, the time synchronizations, private transfer, text message, WriteGroup) | a request worker | the request is dropped |
+| `RequestBVLC` | with a BBMD (`WithBBMD`): Register-Foreign-Device, Delete-Foreign-Device-Table-Entry, Read- and Write-Broadcast-Distribution-Table, Read-Foreign-Device-Table, Distribute-Broadcast-To-Network, and the Original-Broadcast-NPDU and Forwarded-NPDU it would distribute | the receive loop | the function's BVLC-Result NAK; a broadcast is neither distributed nor delivered |
+| `RequestNetwork` | I-Am-Router-To-Network, which fills the router table | the receive loop | the message is dropped |
+
+It is supplemental: it runs after the checks the standard and the
+configuration make (the service is served, DeviceCommunicationControl
+lets the request through, the limits admit it) and can only refuse what
+they allow. The password of DeviceCommunicationControl and
+ReinitializeDevice and `Hooks.BeforeWrite` and `BeforeDelete` still apply
+after an allow. Not asked, because the answer is the same whoever asks: a
+confirmed service the server does not serve (Reject unrecognized-service),
+a segment of a request being reassembled, the BVLC functions without a BBMD
+(the server answers each with its NAK), the network layer messages other
+than I-Am-Router-To-Network (dropped), and the routes the server learns
+from the SNET of a received NPDU (docs/SERVER_SUPPORT.md).
+
+A decision that panics or calls `runtime.Goexit` refuses
+(`ErrDecisionFailed`), one that allows after its context ended (the APDU
+timeout) or after `Close` refuses (`ErrLateDecision`); while it has not
+returned nothing is carried out, and it holds the goroutine in the table.
+The `Request.Payload` is borrowed for the call; `package service` decodes
+it. `Request.Requester` says how each address was established: `Via` is
+the datagram's source (a network address), `Endpoint` the
+Forwarded-NPDU's origin as a BBMD claims it, `Source` the SNET/SADR a
+router claims. BACnet/IP authenticates none of them.
+
+A decision grants one request. What a request starts that lasts is decided
+when it is asked for or renewed and ends as the standard says; the
+application ends one itself with `Server.CancelSubscriptions` (COV
+subscriptions of the subscribers it names), `Server.EnableCommunication`
+(a DeviceCommunicationControl period) and `bbmd.BBMD.DeleteForeignDevice`
+(a registration).
+
+### Facts
+
+`WithObserver(func(server.Fact))` receives the security-relevant facts the
+server detects (OBS-R02): `FactDecided` (each decision, before the request
+is carried out), `FactPassword` (each password check while `WithPassword`
+is set; never the password), `FactMalformed` (a datagram whose BVLC, NPDU
+or APDU header did not decode) and `FactLimit` (`ErrWorkersBusy`,
+`ErrSegmentLimit`, `ErrCOVLimit`). `Fact.Request.ID` joins the decision,
+the password check and the hooks of one request: `server.RequestIDOf(ctx)`
+returns it in a hook or an object. The observer runs synchronously, on a
+goroutine of its own while the server's waits, and changes nothing the
+server does ([OBSERVABILITY.md](OBSERVABILITY.md#security-relevant-facts)).
+With neither an `Authorizer` nor an observer the request path allocates
+nothing more (`TestUnsetPathAllocations`).
 
 ### Requests and answers
 
@@ -694,8 +767,12 @@ methods of an application `object.Object` (and of `Poller`, `FileAccessor`,
 
 ### BBMD
 
-`bbmd.New(bbmd.Config{Self, BDT, MaxForeignDevices, RejectRegistrations})`
+`bbmd.New(bbmd.Config{Self, BDT, MaxForeignDevices, RejectRegistrations, Observe})`
 returns a BBMD to pass to `server.WithBBMD`. `BDT()` and `FDT()` return the
 tables; expired foreign devices are dropped after their TTL plus
 `bbmd.GracePeriod`. Write-Broadcast-Distribution-Table is refused with a NAK.
+`Config.Observe` receives the admission facts (`bbmd.Fact`: registered,
+registration refused with the reason, deleted, expired, Distribute-Broadcast
+refused), and `DeleteForeignDevice` ends a registration. Which BVLC
+functions reach the BBMD at all is the server's `Authorizer` to decide.
 

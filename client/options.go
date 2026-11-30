@@ -42,6 +42,8 @@ type config struct {
 	eventDispatcher          *EventDispatcherConfig
 	logger                   *slog.Logger
 	diagFn                   func(Diagnostic)
+	authorizer               Authorizer
+	observer                 func(Fact)
 	// errs collects option values rejected while applying options; New
 	// returns them joined instead of running with a silently altered setup.
 	errs []error

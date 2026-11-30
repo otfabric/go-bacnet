@@ -124,6 +124,11 @@ func (c *Client) handleUnconfirmed(req *apdu.UnconfirmedRequest, src packetSourc
 	if req == nil {
 		return
 	}
+	if c.cfg.authorizer != nil && servedUnconfirmed(req.ServiceChoice) {
+		if c.authorize(indication(IndicationUnconfirmed, req.ServiceChoice, 0, req.Payload, src)) != nil {
+			return
+		}
+	}
 	switch req.ServiceChoice {
 	case apdu.ServiceIAm:
 		iam, err := service.DecodeIAm(req.Payload, c.limits)

@@ -17,12 +17,62 @@ The application's code (Hooks, objects, the diagnostic function) runs on the ser
 ## Variables
 
 ```go
+var (
+	// ErrDecisionFailed is the refusal of a decision that panicked or
+	// called runtime.Goexit.
+	ErrDecisionFailed = errors.New("server: the decision did not return")
+	// ErrLateDecision is the refusal of a decision that allowed after its
+	// context ended or after Close.
+	ErrLateDecision = errors.New("server: the decision allowed too late")
+)
+```
+
+Errors of a decision that did not return an answer the server can use.
+
+```go
+var (
+	ErrWorkersBusy     = errors.New("server: every worker busy and the queue full")
+	ErrSegmentLimit    = errors.New("server: segmented transaction limits reached")
+	ErrCOVLimit        = errors.New("server: COV subscription limits reached")
+	ErrPasswordFailure = errors.New("server: password failure")
+)
+```
+
+Errors of FactLimit and FactPassword.
+
+```go
 var ErrInvalidConfig = bacnet.ErrInvalidConfig
 ```
 
 ErrInvalidConfig wraps option errors returned by New.
 
+## Functions
+
+### func RequestIDOf
+
+```go
+func RequestIDOf(ctx context.Context) (id uint64, ok bool)
+```
+
+RequestIDOf returns the ID (Request.ID) of the request whose context ctx is, as RequesterOf does: it joins what Hooks and objects see of a request with the Authorizer's decision and the Facts about it. ok is false for any other context.
+
 ## Types
+
+### type Authorizer
+
+```go
+type Authorizer func(ctx context.Context, r Request) error
+```
+
+Authorizer is the application's decision point for what the server carries out (WithAuthorizer). It returns nil to allow the request and an error to refuse it. It is supplemental: the server asks it after the checks the standard and its own configuration make (the service is served, DeviceCommunicationControl lets the request through, the limits admit it) and before any effect, and it can only refuse what they allow. The password of DeviceCommunicationControl and ReinitializeDevice is checked after the decision, by the handler.
+
+A decision grants one request: one confirmed or unconfirmed service, one BVLC function, one network layer message. Nothing is remembered between two. What a request starts that lasts (a COV subscription, a foreign-device registration, a DeviceCommunicationControl period, a route) is decided once, when it is asked for or renewed, and ends as the standard says (its lifetime, a cancellation, a Delete-Foreign-Device-Table-Entry, Close); a COV notification the subscription causes is not asked again. The application ends such a grant itself with Server.CancelSubscriptions, Server.EnableCommunication and bbmd.BBMD.DeleteForeignDevice.
+
+The context carries the deadline the server gives the decision (the APDU timeout of WithTransactionOptions) and ends at Close. A decision that returns nil after its context ended or after Close refuses (ErrLateDecision). One that panics or calls runtime.Goexit refuses (ErrDecisionFailed); it runs on a goroutine of its own, so the server's goroutine goes on. While it has not returned nothing is carried out.
+
+The goroutine that waits for it: a request worker for a confirmed or unconfirmed request, so a blocking decision holds that worker (and with every worker held, requests wait in the queue and then get Abort out-of-resources); the receive loop for a BVLC function or a network layer message, so a blocking decision there holds every datagram.
+
+The Request is the caller's: its Payload is borrowed for the call and must not be kept or changed.
 
 ### type BBMD
 
@@ -53,6 +103,66 @@ type Diagnostic struct {
 ```
 
 Diagnostic is a non-fatal event of the server (a malformed frame, a dropped request, a failed send).
+
+### type Fact
+
+```go
+type Fact struct {
+	Kind FactKind
+	// Request is the request the fact is about. Its ID joins a decision,
+	// the password check and the hooks of one request (RequestIDOf); its
+	// Payload is nil.
+	Request Request
+	// Err is the fact's outcome (see the kinds).
+	Err error
+}
+```
+
+Fact is a security-relevant fact the server detected (WithObserver).
+
+### type FactKind
+
+```go
+type FactKind uint8
+```
+
+FactKind is the class of a Fact.
+
+```go
+const (
+	// FactDecided is a decision of the Authorizer: Err is nil when it
+	// allowed the request, else the refusal (ErrDecisionFailed and
+	// ErrLateDecision included). It is reported before the request is
+	// carried out or answered: it says what was decided, not what was done
+	// or sent.
+	FactDecided FactKind = iota + 1
+	// FactPassword is the check of a DeviceCommunicationControl or
+	// ReinitializeDevice password (WithPassword): Err is nil when the
+	// password matched, else ErrPasswordFailure. Reported only when a
+	// password is configured, before the answer is sent. The password is
+	// never in it.
+	FactPassword
+	// FactMalformed is a datagram whose BVLC, NPDU or APDU header did not
+	// decode; it was dropped, or answered with Reject invalid-tag when the
+	// header of a confirmed request was readable. Err is the decode
+	// error; Request holds the Requester (Endpoint and Via are the
+	// sender) and, when they were read, Kind, Service and InvokeID.
+	FactMalformed
+	// FactLimit is input a limit refused: ErrWorkersBusy (the workers and
+	// their queue, WithWorkers), ErrSegmentLimit (WithSegmentLimits) or
+	// ErrCOVLimit (WithCOVLimits, WithCOVReferenceLimit). It is reported
+	// when the server refuses, before the Abort or Error is sent.
+	FactLimit
+)
+```
+
+#### func (FactKind) String
+
+```go
+func (k FactKind) String() string
+```
+
+String returns the kind's name.
 
 ### type Hooks
 
@@ -112,6 +222,14 @@ type Option func(*config)
 ```
 
 Option configures a Server.
+
+#### func WithAuthorizer
+
+```go
+func WithAuthorizer(a Authorizer) Option
+```
+
+WithAuthorizer installs the application's decision point (see Authorizer). Without it the server carries out every request the standard and its configuration admit. A nil Authorizer is invalid.
 
 #### func WithBBMD
 
@@ -192,6 +310,14 @@ func WithMaxAPDU(size uint16) Option
 ```
 
 WithMaxAPDU sets Max\_APDU\_Length\_Accepted (50..1476, default 1476).
+
+#### func WithObserver
+
+```go
+func WithObserver(fn func(Fact)) Option
+```
+
+WithObserver receives the server's security-relevant facts (Fact). It is called synchronously on the goroutine that detected the fact (the receive loop, a request worker, housekeeping), on a goroutine of its own while that one waits: it must return at once, and what it delays is what that goroutine serves (every datagram for the receive loop). Nothing it does changes what the server does next: its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument are ignored. Facts are not queued, so none is dropped. A nil function is invalid.
 
 #### func WithPassword
 
@@ -285,6 +411,90 @@ type RecipientLimits struct {
 
 RecipientLimits bound what the server keeps and holds for the recipients of its notifications. A zero field keeps its default.
 
+### type Request
+
+```go
+type Request struct {
+	// ID is the server's number for the request, given when it is asked
+	// for and never given twice while the server runs; the key of Fact
+	// and of RequestIDOf. Zero in a Fact about input that is not yet a
+	// request (FactMalformed, and FactLimit before execution).
+	ID uint64
+	// Kind says which of the fields below are set.
+	Kind RequestKind
+	// Service is the service choice (apdu.Service…) of a confirmed or
+	// unconfirmed request.
+	Service uint8
+	// InvokeID is the invoke ID of a confirmed request. The requester
+	// chooses it and reuses it; it is not a key.
+	InvokeID uint8
+	// Function is the BVLC function of a RequestBVLC.
+	Function bvlc.Function
+	// Message is the network layer message type (npdu.NetMsg…) of a
+	// RequestNetwork.
+	Message uint8
+	// Requester is where the request came from. Each field says how it
+	// was established (Requester); none is authenticated.
+	Requester Requester
+	// Broadcast is true for a request that came as a broadcast.
+	Broadcast bool
+	// Payload is the service request (confirmed, unconfirmed), the BVLC
+	// payload (the NPDU of a broadcast, the BDT entries of a
+	// Write-Broadcast-Distribution-Table, the address of a
+	// Delete-Foreign-Device-Table-Entry; empty for the others) or the
+	// network layer message's data, undecoded: package service decodes a
+	// service request. It is borrowed for the call.
+	Payload []byte
+}
+```
+
+Request is one operation a peer asks the server to carry out.
+
+### type RequestKind
+
+```go
+type RequestKind uint8
+```
+
+RequestKind is the class of a Request.
+
+```go
+const (
+	// RequestConfirmed is a confirmed service request (Service and
+	// InvokeID), asked once it is complete (after the reassembly of a
+	// segmented one) and before it is decoded. A refusal is answered as
+	// the error Authorizer returns selects (ERRORS.md, "Server
+	// refusals").
+	RequestConfirmed RequestKind = iota + 1
+	// RequestUnconfirmed is an unconfirmed service request (Service),
+	// I-Am, Who-Is and Who-Has included. A refusal is silence: the
+	// request is dropped.
+	RequestUnconfirmed
+	// RequestBVLC is a BVLC function that a BBMD acts on (Function), asked
+	// only when the server has one (WithBBMD), before it is handed to the
+	// BBMD: Register-Foreign-Device, Delete-Foreign-Device-Table-Entry,
+	// Read- and Write-Broadcast-Distribution-Table, Read-Foreign-Device-
+	// Table, Distribute-Broadcast-To-Network, and the Original-Broadcast-
+	// NPDU and Forwarded-NPDU that it distributes. A refused function
+	// that has a NAK (Annex J.2.1) is answered with its BVLC-Result NAK;
+	// a refused broadcast is neither distributed nor delivered.
+	RequestBVLC
+	// RequestNetwork is a network layer message the server acts on
+	// (Message): I-Am-Router-To-Network, which fills the router table. A
+	// refusal drops it; the other network layer messages are dropped
+	// whoever sends them.
+	RequestNetwork
+)
+```
+
+#### func (RequestKind) String
+
+```go
+func (k RequestKind) String() string
+```
+
+String returns the kind's name.
+
 ### type Requester
 
 ```go
@@ -292,19 +502,24 @@ type Requester struct {
 	// Endpoint is the B/IP node that originated the request: the
 	// Forwarded-NPDU's originating address for a broadcast a BBMD
 	// forwarded, else the node that sent the datagram. For a station on
-	// another network that is its router; the station is Source.
+	// another network that is its router; the station is Source. For a
+	// forwarded broadcast it is claimed by the BBMD that forwarded it;
+	// otherwise it is Via.
 	Endpoint bip.Endpoint
 	// Via is the B/IP node the datagram came from: a router or a BBMD for
-	// remote and forwarded traffic, else Endpoint.
+	// remote and forwarded traffic, else Endpoint. It is a network
+	// address: the source of the UDP datagram, which the sender can
+	// forge.
 	Via bip.Endpoint
 	// Source is the NPDU source (SNET/SADR) of a station on another
 	// network, reached through the router at Via; the zero Address for a
-	// local station.
+	// local station. It is claimed by the router, or by whoever sent the
+	// datagram.
 	Source bacnet.Address
 }
 ```
 
-Requester is where a request the server is executing came from.
+Requester is where a request the server is executing came from. BACnet/IP authenticates nobody (SECURITY.md): each field says how it was established, and none identifies a peer beyond that.
 
 #### func RequesterOf
 
@@ -346,6 +561,8 @@ type Server struct {
 	// which stops new goroutines once Close has begun, so that none is
 	// added while Close waits.
 
+	// ids numbers the requests (Request.ID).
+
 }
 ```
 
@@ -358,6 +575,14 @@ func New(dev *object.Device, opts ...Option) (*Server, error)
 ```
 
 New starts a server for dev. It opens a UDP socket unless WithTransport is given, and starts the receive loop and the workers.
+
+#### func (Server) CancelSubscriptions
+
+```go
+func (s *Server) CancelSubscriptions(match func(Requester) bool) int
+```
+
+CancelSubscriptions ends every COV subscription whose subscriber match reports true for, as a cancellation from the subscriber would, and returns how many it ended: the way the application takes back the grant it gave a SubscribeCOV, SubscribeCOVProperty or SubscribeCOVPropertyMultiple. match runs on the caller's goroutine with no lock of the server held. The subscriber may subscribe again.
 
 #### func (Server) Close
 
@@ -376,6 +601,14 @@ func (s *Server) Device() *object.Device
 ```
 
 Device returns the served Device.
+
+#### func (Server) EnableCommunication
+
+```go
+func (s *Server) EnableCommunication()
+```
+
+EnableCommunication ends a DeviceCommunicationControl period that disabled communication or initiation, as an ENABLE request would: the way the application takes back the grant it gave such a request.
 
 #### func (Server) IAm
 

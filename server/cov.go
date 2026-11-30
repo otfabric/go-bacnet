@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -178,6 +179,36 @@ func (e *covEngine) cancel(key string) {
 		e.dropLocked(key, sub)
 	}
 	e.mu.Unlock()
+}
+
+// CancelSubscriptions ends every COV subscription whose subscriber match
+// reports true for, as a cancellation from the subscriber would, and
+// returns how many it ended: the way the application takes back the grant
+// it gave a SubscribeCOV, SubscribeCOVProperty or
+// SubscribeCOVPropertyMultiple. match runs on the caller's goroutine with
+// no lock of the server held. The subscriber may subscribe again.
+func (s *Server) CancelSubscriptions(match func(Requester) bool) int {
+	e := s.cov
+	e.mu.Lock()
+	subs := make(map[string]Requester, len(e.subs))
+	for k, sub := range e.subs {
+		subs[k] = sub.recipient.requester()
+	}
+	e.mu.Unlock()
+	n := 0
+	for k, r := range subs {
+		if !match(r) {
+			continue
+		}
+		e.mu.Lock()
+		if sub, ok := e.subs[k]; ok {
+			sub.end()
+			e.dropLocked(k, sub)
+			n++
+		}
+		e.mu.Unlock()
+	}
+	return n
 }
 
 func (e *covEngine) expire(now time.Time) {
@@ -539,7 +570,7 @@ func ctxObjectID(tag uint8, id bacnet.ObjectIdentifier) bacnet.Element {
 }
 
 // subscribeCOV serves SubscribeCOV (clause 13.14).
-func (s *Server) subscribeCOV(_ context.Context, req *apdu.ConfirmedRequest, p peer) result {
+func (s *Server) subscribeCOV(ctx context.Context, req *apdu.ConfirmedRequest, p peer) result {
 	r, err := service.DecodeSubscribeCOV(req.Payload, s.limits)
 	if err != nil {
 		return rejectFor(err)
@@ -565,12 +596,15 @@ func (s *Server) subscribeCOV(_ context.Context, req *apdu.ConfirmedRequest, p p
 			{prop: bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}},
 		}}},
 	}
-	return s.startSubscription(sub)
+	return s.startSubscription(ctx, req, sub)
 }
 
-func (s *Server) startSubscription(sub *covSub) result {
+func (s *Server) startSubscription(ctx context.Context, req *apdu.ConfirmedRequest, sub *covSub) result {
 	sub, err := s.cov.upsert(sub)
 	if err != nil {
+		if errors.Is(err, errCOVNoSpace) {
+			s.limitReached(ctx, Request{Kind: RequestConfirmed, Service: req.ServiceChoice, InvokeID: req.InvokeID}, ErrCOVLimit)
+		}
 		return fail(err)
 	}
 	res := ack()
@@ -613,7 +647,7 @@ func (s *Server) subscribeCOVProperty(ctx context.Context, req *apdu.ConfirmedRe
 		confirmed: r.IssueConfirmed, lifetime: r.Lifetime,
 		targets: []*covTarget{{obj: id, refs: refs}},
 	}
-	return s.startSubscription(sub)
+	return s.startSubscription(ctx, req, sub)
 }
 
 // subscribeCOVPropertyMultiple serves SubscribeCOVPropertyMultiple
@@ -646,6 +680,7 @@ func (s *Server) subscribeCOVPropertyMultiple(ctx context.Context, req *apdu.Con
 		for _, ref := range spec.Properties {
 			if refs++; refs > perSub {
 				// The notification of every reference must fit one APDU.
+				s.limitReached(ctx, Request{Kind: RequestConfirmed, Service: req.ServiceChoice, InvokeID: req.InvokeID}, ErrCOVLimit)
 				return fail(&covMultipleError{err: object.AsError(errCOVNoSpace), obj: spec.Object, prop: ref.Property})
 			}
 			if _, err := o.ReadProperty(ctx, ref.Property); err != nil {
@@ -660,7 +695,7 @@ func (s *Server) subscribeCOVPropertyMultiple(ctx context.Context, req *apdu.Con
 		}
 		sub.targets = append(sub.targets, t)
 	}
-	return s.startSubscription(sub)
+	return s.startSubscription(ctx, req, sub)
 }
 
 // covRefsPerSubscription bounds the references of one

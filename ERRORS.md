@@ -310,7 +310,46 @@ SubscribeCOVPropertyMultiple as an error naming the first failed
 subscription. A subscription beyond `WithCOVLimits` or
 `WithCOVReferenceLimit` gets resources / no-space-to-add-list-element; one
 SubscribeCOVPropertyMultiple with more references than fit one notification
-gets the error naming the first reference over that cap.
+gets the error naming the first reference over that cap. An error of the
+`PrivateTransfer` hook is sent as a ConfirmedPrivateTransfer-Error with the
+request's vendor and service number (clause 21); before v0.13.0 it was a
+bare Error.
+
+### Server refusals
+
+A confirmed request the `Authorizer` (`server.WithAuthorizer`) refuses is
+answered as the returned error selects, found with `errors.As`:
+
+| Returned error | Answer |
+|---|---|
+| `*bacnet.RejectError` | Reject with its `Reason` |
+| `*bacnet.AbortError` | Abort (server) with its `Reason`, for example abort-reason security-error |
+| `*bacnet.ErrorResponse`, as `object.Err(class, code)` makes it | Error with its class and code |
+| any other error, `server.ErrDecisionFailed` and `server.ErrLateDecision` included | Error services / service-request-denied |
+
+The Error takes the form of the service (clause 21): a
+WritePropertyMultiple-Error naming the request's first write, a
+CreateObject-Error or ChangeList-Error with first-failed-element-number 0,
+a SubscribeCOVPropertyMultiple-Error naming the first subscription and a
+ConfirmedPrivateTransfer-Error with the request's vendor and service
+number. A request of those four services that does not decode is answered
+with the Reject it would have had without a decision. The error's text is
+never sent. An unconfirmed request, a network layer message and a
+broadcast BVLC function that is refused is dropped; a refused BVLC
+function with a result code gets its NAK.
+
+`server.ErrDecisionFailed` (the decision panicked or called
+`runtime.Goexit`), `server.ErrLateDecision` (it allowed after its context
+ended or after `Close`), and the `Fact.Err` values `server.ErrWorkersBusy`,
+`ErrSegmentLimit`, `ErrCOVLimit` and `ErrPasswordFailure` are sentinels
+for `errors.Is`; they reach the application in a `server.Fact`, never the
+network as text. `bbmd.ErrRegistrationsRejected`, `ErrPeerRegistration`,
+`ErrTableFull`, `ErrNotRegistered` and `ErrConfirmedBroadcast` are the
+reasons of a `bbmd.Fact`.
+
+The client's `Authorizer` (`client.WithAuthorizer`) selects the answer to a
+refused confirmed notification the same way, as a bare Error by default;
+`client.ErrDecisionFailed` and `client.ErrLateDecision` are its sentinels.
 
 ### Rejects and Aborts
 

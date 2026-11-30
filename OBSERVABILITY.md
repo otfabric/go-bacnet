@@ -45,6 +45,7 @@ type Diagnostic struct {
 | `cov` | Debug | The SimpleACK for a confirmed COV notification could not be sent |
 | `event` | Debug | The SimpleACK for a confirmed event or audit notification could not be sent |
 | `transaction` | Debug | A retransmission could not be sent |
+| `callback` | Error | The `Authorizer`, the observer (`WithObserver`) or the diagnostic function did not return normally (logged through the logger). Fields: `callback`, `value` (the panic value or `runtime.Goexit`), `stack` |
 
 `Kind` values are stable within a major version and safe to use as a metric
 label. `Message` and `Fields` are for humans and may change; do not parse
@@ -86,10 +87,16 @@ goroutine that noticed the condition**, in most cases the receive loop:
 
 - return promptly: a slow callback delays every response the client is waiting for;
 - do not call methods of the same `Client` from the callback;
-- do not panic;
 - expect concurrent calls, since timers and request goroutines also report.
 
-The same rules hold for `WithEventNotificationHandler`. For event handling
+Each runs on a goroutine of its own while the goroutine that noticed the
+condition waits, so a callback that panics or calls `runtime.Goexit` ends
+neither that goroutine nor the process: the diagnostic function's failure
+is logged as a `callback` diagnostic, the logger handler's is dropped.
+
+The same rules hold for `WithEventNotificationHandler`, the Who-Am-I
+handler and the handler of `WithEventDispatcher` (whose worker goes on); a
+failure of theirs is an `unexpected_apdu` diagnostic. For event handling
 that takes time use `WithEventDispatcher` (bounded worker pool) or
 `OpenEventStream` (bounded channel); see [API.md](API.md#event-delivery).
 
@@ -122,7 +129,7 @@ diagnostics report what no answer shows.
 | `event` | Debug | An event was not reported (no Notification Class; recipient not bound, with or without a new Who-Is; no router known for a remote-station recipient of a confirmed notification; confirmed notification to a broadcast recipient) or a confirmed notification failed, which includes one dropped because its destination already has eight (`WithRecipientLimits`) confirmed requests of the server waiting for an answer |
 | `wrong_service` | Debug | An ACK or Error for another service than the pending request of that invoke ID was dropped |
 | `registry_eviction` | Warn | The address of an event recipient, or the route to a network, was dropped for a newer one because the table was full |
-| `callback` | Error | Application code that the server called (a hook, an object, a BBMD, the diagnostic function) did not return normally. Fields: `callback` (which call), `value` (what the code ended with), `stack` (the stack it ended on), and where known `service`, `from`, `object` or `to` |
+| `callback` | Error | Application code that the server called (a hook, an object, a BBMD, the `Authorizer`, the observer, the diagnostic function) did not return normally, or ended one of the server's goroutines with `runtime.Goexit`, which the server then replaced ("server goroutine replaced"). Fields: `callback` (which call), `value` (what the code ended with: the panic value or `runtime.Goexit`), `stack` (the stack it ended on), and where known `service`, `from`, `object`, `to`, `kind` or `fact` |
 
 Diagnostics run on the receive loop, a worker, the housekeeping goroutine
 or the COV and event engines. The callback rules above apply, with the
@@ -134,3 +141,53 @@ dropped. Fields carry addresses, invoke IDs, service choices, object
 identifiers and error texts, never property values, file data or passwords.
 The `value` and `stack` of a `callback` diagnostic come from the
 application's own code and hold what that code put in them.
+
+## Security-relevant facts
+
+Diagnostics are for people; the facts below are typed values for an
+application that builds audit records, monitoring or detection (policy 1.7,
+OBS-R02). Each is opt-in, and with none configured the request path
+allocates nothing more (`server.TestUnsetPathAllocations`, measured with
+go1.27.4 at the same counts as v0.12.0).
+
+| Where | Option | Facts | Key | Goroutine |
+|---|---|---|---|---|
+| server | `server.WithObserver(func(server.Fact))` | `FactDecided` (a decision of the `Authorizer`, with its error), `FactPassword` (a DeviceCommunicationControl or ReinitializeDevice password check, `ErrPasswordFailure` or nil), `FactMalformed` (a BVLC, NPDU or APDU header that did not decode), `FactLimit` (`ErrWorkersBusy`, `ErrSegmentLimit`, `ErrCOVLimit`) | `Request.ID`, and `Request.Requester` | the receive loop, a worker or housekeeping, whichever detected it |
+| client | `client.WithObserver(func(client.Fact))` | `FactDecided` (a decision of the client's `Authorizer`) | `Indication.ID`, and its addresses | the receive loop |
+| bbmd | `bbmd.Config.Observe` | `FactRegistered`, `FactRegistrationRefused` (with the reason), `FactDeleted` (by a peer's Delete-Foreign-Device-Table-Entry or `DeleteForeignDevice`), `FactExpired`, `FactDistributeRefused` (with the reason) | the foreign device's address (`Entry`) and the sender (`From`) | the server's receive loop, or the caller of `FDT` or `DeleteForeignDevice` |
+
+- **Keys.** `server.Request.ID` is a number the server gives each request
+  it asks about or executes, never twice while that `Server` runs; it
+  joins the decision, the password check and the hooks and objects of the
+  request (`server.RequestIDOf(ctx)`). A fact about input that is not yet
+  a request (`FactMalformed`, a `FactLimit` before execution) has ID 0 and
+  the addresses known. The invoke ID is the requester's and is reused, so
+  it is no key. BACnet/IP has no connection or session: the addresses are
+  the relationship there is, and none is authenticated (`Via` and
+  `Immediate` are the datagram's source; `Endpoint`, `Source`, `Origin`
+  and `Address` are claimed). `client.Indication.ID` is the client's
+  number, never reused while the client runs. Do not use an ID or an
+  address as a metric label.
+- **Stages.** `FactDecided` is reported when the decision is made, before
+  the request is carried out or answered: it is not "executed" and not
+  "answered". `FactPassword` and `FactLimit` are reported when the server
+  refuses or checks, before the answer is sent; a fact never says that the
+  peer received the answer. A bbmd fact is reported after the table
+  changed and before the BVLC-Result is sent. The library reports no
+  fact of an answer written to the network: a failed send is a
+  `transport` diagnostic.
+- **Delivery.** Synchronous: each observer is called on the goroutine
+  that detected the fact, on a goroutine of its own while that one waits,
+  so facts of one goroutine keep their order and none is queued or
+  dropped. It must return at once: on the receive loop it delays every
+  datagram. An application that forwards facts elsewhere owns the queue,
+  its bound and what it drops.
+- **It changes nothing.** The observer's return, a panic or
+  `runtime.Goexit` in it (a `callback` diagnostic) and a change to its
+  argument leave what the library does next as it was. A `Fact` holds no
+  payload.
+- **Configured means active.** The observers are explicit options or
+  fields; a nil `server.WithObserver`, `client.WithObserver`,
+  `server.WithAuthorizer` or `client.WithAuthorizer` is a configuration
+  error, not a silent no-op. There are no optional interfaces found by type
+  assertion.

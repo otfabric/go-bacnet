@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-bacnet"
@@ -32,6 +33,9 @@ type Client struct {
 	clock  clock.Clock
 	diag   diag.Sink
 	limits bacnet.DecodeLimits
+
+	// indications numbers what the Authorizer is asked (Indication.ID).
+	indications atomic.Uint64
 
 	mu      sync.Mutex
 	closed  bool
@@ -148,7 +152,8 @@ func New(opts ...Option) (*Client, error) {
 // on the devices (they lapse with their lifetime); close each Subscription
 // first to cancel it. A foreign-device registration is left to expire with
 // its TTL. Close waits for the client's goroutines, so it must not be called
-// from an EventNotification handler or a diagnostic callback.
+// from an EventNotification handler, a diagnostic callback, the Authorizer
+// or the observer.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -341,6 +346,13 @@ func (c *Client) handlePacket(pkt InboundPacket) {
 		src.bacnetAddress = addr
 	}
 	if n.NetworkMessage {
+		if routerMessage(n.NetMsgType) && c.cfg.authorizer != nil {
+			ind := indication(IndicationNetwork, 0, 0, n.NetMsgData, src)
+			ind.Message = n.NetMsgType
+			if c.authorize(ind) != nil {
+				return
+			}
+		}
 		c.handleNetworkMessage(n, src)
 		return
 	}

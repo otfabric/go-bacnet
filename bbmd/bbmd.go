@@ -34,6 +34,7 @@ import (
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/bip"
 	"github.com/otfabric/go-bacnet/bvlc"
+	"github.com/otfabric/go-bacnet/internal/guard"
 )
 
 // GracePeriod is added to a foreign device's Time-to-Live (Annex J.5.2.3).
@@ -58,6 +59,19 @@ type Config struct {
 	RejectRegistrations bool
 	// Now returns the current time; nil means time.Now.
 	Now func() time.Time
+	// Observe receives the BBMD's admission facts (Fact): registrations
+	// made, refused and ended, and Distribute-Broadcast-To-Network refused.
+	// It is called synchronously on the goroutine that handed the message
+	// to the BBMD (the server's receive loop) or called FDT or
+	// DeleteForeignDevice, on a goroutine of its own while that one waits:
+	// it must return at once. Its return, a panic or runtime.Goexit in it
+	// change nothing the BBMD does. Facts are not queued. nil reports
+	// nothing.
+	//
+	// The decisions about these messages are the server's
+	// (server.WithAuthorizer, RequestBVLC): the BBMD sees only what the
+	// server admitted.
+	Observe func(Fact)
 }
 
 // BBMD implements server.BBMD.
@@ -67,10 +81,67 @@ type BBMD struct {
 	max    int
 	reject bool
 
+	observe func(Fact)
+
 	mu  sync.Mutex
 	bdt []bvlc.BDTEntry
 	fdt map[bip.Endpoint]foreign
+	// gone holds the registrations fdtLocked found expired, until report
+	// passes them to Observe outside the lock.
+	gone []Fact
 }
+
+// FactKind is the class of a Fact.
+type FactKind uint8
+
+const (
+	// FactRegistered: Register-Foreign-Device was answered with success;
+	// Entry is the foreign device (the sender), TTL its Time-to-Live.
+	FactRegistered FactKind = iota + 1
+	// FactRegistrationRefused: Register-Foreign-Device was answered with
+	// a NAK; Err says why (ErrRegistrationsRejected, ErrPeerRegistration,
+	// ErrTableFull).
+	FactRegistrationRefused
+	// FactDeleted: a registration ended before its time. From is the node
+	// whose Delete-Foreign-Device-Table-Entry removed it, or the zero
+	// Endpoint for DeleteForeignDevice.
+	FactDeleted
+	// FactExpired: a registration ended at its Time-to-Live plus the
+	// grace period. It is reported when the BBMD next reads its FDT (a
+	// broadcast to distribute, a registration, a Read-Foreign-Device-Table
+	// or FDT).
+	FactExpired
+	// FactDistributeRefused: Distribute-Broadcast-To-Network was answered
+	// with a NAK: the sender is not a registered foreign device
+	// (ErrNotRegistered) or the message is a confirmed request
+	// (ErrConfirmedBroadcast).
+	FactDistributeRefused
+)
+
+// Fact is an admission fact of the BBMD (Config.Observe). Every address in
+// it is a network address: BACnet/IP authenticates nobody.
+type Fact struct {
+	Kind FactKind
+	// From is the node that sent the message (zero for FactExpired and for
+	// DeleteForeignDevice).
+	From bip.Endpoint
+	// Entry is the FDT entry concerned.
+	Entry bip.Endpoint
+	// TTL is the Time-to-Live the foreign device asked for (FactRegistered,
+	// FactRegistrationRefused, FactExpired).
+	TTL uint16
+	// Err is the reason of a refusal.
+	Err error
+}
+
+// Reasons of a refusal (Fact.Err).
+var (
+	ErrRegistrationsRejected = errors.New("bbmd: registrations rejected (RejectRegistrations)")
+	ErrPeerRegistration      = errors.New("bbmd: a BDT peer or the BBMD itself cannot register")
+	ErrTableFull             = errors.New("bbmd: foreign device table full")
+	ErrNotRegistered         = errors.New("bbmd: not a registered foreign device")
+	ErrConfirmedBroadcast    = errors.New("bbmd: a confirmed request is not distributed")
+)
 
 type foreign struct {
 	ttl     uint16
@@ -97,7 +168,7 @@ func New(cfg Config) (*BBMD, error) {
 		cfg.Now = time.Now
 	}
 	return &BBMD{
-		self: cfg.Self, now: cfg.Now, max: cfg.MaxForeignDevices, reject: cfg.RejectRegistrations,
+		self: cfg.Self, now: cfg.Now, max: cfg.MaxForeignDevices, reject: cfg.RejectRegistrations, observe: cfg.Observe,
 		bdt: append([]bvlc.BDTEntry(nil), cfg.BDT...), fdt: make(map[bip.Endpoint]foreign),
 	}, nil
 }
@@ -113,8 +184,44 @@ func (b *BBMD) BDT() []bvlc.BDTEntry {
 // remaining time of each entry in seconds.
 func (b *BBMD) FDT() []bvlc.FDTEntry {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.fdtLocked(b.now())
+	out := b.fdtLocked(b.now())
+	b.mu.Unlock()
+	b.report()
+	return out
+}
+
+// DeleteForeignDevice ends the registration of ep, as a
+// Delete-Foreign-Device-Table-Entry would, and reports whether there was
+// one: the way the application takes back an admission. The device may
+// register again unless the server's Authorizer refuses it.
+func (b *BBMD) DeleteForeignDevice(ep bip.Endpoint) bool {
+	if !b.delete(ep) {
+		return false
+	}
+	b.emit(Fact{Kind: FactDeleted, Entry: ep})
+	return true
+}
+
+// emit passes f to Observe, on a goroutine of its own.
+func (b *BBMD) emit(f Fact) {
+	if b.observe != nil {
+		_ = guard.Call(func() { b.observe(f) })
+	}
+}
+
+// report passes the expiries fdtLocked found to Observe. The caller does
+// not hold b.mu.
+func (b *BBMD) report() {
+	if b.observe == nil {
+		return
+	}
+	b.mu.Lock()
+	gone := b.gone
+	b.gone = nil
+	b.mu.Unlock()
+	for _, f := range gone {
+		b.emit(f)
+	}
 }
 
 func (b *BBMD) fdtLocked(now time.Time) []bvlc.FDTEntry {
@@ -123,6 +230,9 @@ func (b *BBMD) fdtLocked(now time.Time) []bvlc.FDTEntry {
 		left := f.expires.Sub(now)
 		if left <= 0 {
 			delete(b.fdt, ep)
+			if b.observe != nil {
+				b.gone = append(b.gone, Fact{Kind: FactExpired, Entry: ep, TTL: f.ttl})
+			}
 			continue
 		}
 		secs := (left + time.Second - 1) / time.Second
@@ -186,6 +296,7 @@ func (b *BBMD) distribute(ctx context.Context, origin, from bip.Endpoint, npdu [
 		dests = append(dests, f.Address)
 	}
 	b.mu.Unlock()
+	b.report()
 	var errs []error
 	for _, to := range dests {
 		if err := send(ctx, bip.OutboundPacket{Data: frame, Destination: to}); err != nil {
@@ -312,7 +423,12 @@ func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 	case bvlc.FunctionDistributeBroadcastToNetwork:
 		// Annex J.4.5: from a foreign device; an unregistered sender gets a
 		// NAK.
-		if !b.registered(from) || confirmedRequest(msg.Payload) {
+		if registered := b.registered(from); !registered || confirmedRequest(msg.Payload) {
+			reason := ErrNotRegistered
+			if registered {
+				reason = ErrConfirmedBroadcast
+			}
+			b.emit(Fact{Kind: FactDistributeRefused, From: from, Entry: from, Err: reason})
 			result(ctx, from, bvlc.ResultDistributeBroadcastToNetworkNAK, send)
 			return false, bip.Endpoint{}
 		}
@@ -325,7 +441,16 @@ func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 		_ = b.distribute(ctx, from, from, msg.Payload, true, send)
 		return true, from
 	case bvlc.FunctionRegisterForeignDevice:
-		result(ctx, from, b.register(from, msg.TTL), send)
+		err := b.admit(from, msg.TTL)
+		b.report()
+		code := bvlc.ResultSuccessfulCompletion
+		if err != nil {
+			code = bvlc.ResultRegisterForeignDeviceNAK
+			b.emit(Fact{Kind: FactRegistrationRefused, From: from, Entry: from, TTL: msg.TTL, Err: err})
+		} else {
+			b.emit(Fact{Kind: FactRegistered, From: from, Entry: from, TTL: msg.TTL})
+		}
+		result(ctx, from, code, send)
 	case bvlc.FunctionReadBroadcastDistributionTable:
 		body, err := bvlc.EncodeBDTEntries(nil, b.BDT())
 		if err != nil {
@@ -357,6 +482,7 @@ func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 		code := bvlc.ResultDeleteForeignDeviceTableEntryNAK
 		if err == nil && b.delete(ep) {
 			code = bvlc.ResultSuccessfulCompletion
+			b.emit(Fact{Kind: FactDeleted, From: from, Entry: ep})
 		}
 		result(ctx, from, code, send)
 	default:
@@ -366,9 +492,10 @@ func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 	return false, bip.Endpoint{}
 }
 
-func (b *BBMD) register(ep bip.Endpoint, ttl uint16) uint16 {
+// admit registers ep, or says why it does not.
+func (b *BBMD) admit(ep bip.Endpoint, ttl uint16) error {
 	if b.reject {
-		return bvlc.ResultRegisterForeignDeviceNAK
+		return ErrRegistrationsRejected
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -376,15 +503,15 @@ func (b *BBMD) register(ep bip.Endpoint, ttl uint16) uint16 {
 	// foreign device too it would receive them twice and could send them
 	// back.
 	if ep.Equal(b.self) || b.isPeerLocked(ep) {
-		return bvlc.ResultRegisterForeignDeviceNAK
+		return ErrPeerRegistration
 	}
 	now := b.now()
 	b.fdtLocked(now) // drop expired entries first
 	if _, known := b.fdt[ep]; !known && len(b.fdt) >= b.max {
-		return bvlc.ResultRegisterForeignDeviceNAK
+		return ErrTableFull
 	}
 	b.fdt[ep] = foreign{ttl: ttl, expires: now.Add(time.Duration(ttl)*time.Second + GracePeriod)}
-	return bvlc.ResultSuccessfulCompletion
+	return nil
 }
 
 func (b *BBMD) delete(ep bip.Endpoint) bool {
