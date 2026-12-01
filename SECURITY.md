@@ -186,9 +186,41 @@ queue drops the message and reports a `FactLimit`), writes are bounded by
 heartbeat timeouts. The private key never leaves the `tls.Config`; the
 library logs nothing.
 
+The hub function (`sc.Hub`) applies the same `sc.TLSConfig` to its
+listener and checks every accepted connection again: TLS 1.3, a client
+certificate signed directly by a configured CA, the subprotocol
+`hub.bsc.bacnet.org`. What it authenticates is the node's certificate;
+the VMAC and Device UUID in the node's Connect-Request are the node's
+claims, used only for the duplicate rules of AB.6.2.3. Any node with a
+certificate of a configured CA can connect: `HubConfig.Admit` is where the
+application refuses one (by its certificate, its claimed identity or its
+address; `sc.ErrRefused`), and the hub asks it before the duplicate rules,
+so that a refused node cannot displace the connection of a device whose
+Device UUID it claims. A node the decision admits can claim another
+device's Device UUID and so replace that device's connection
+(`sc.ErrReplaced`): AB.6.2.3 asks for this, since a device that
+reconnects leaves a stale connection behind, and the certificate is the
+only thing that tells two devices apart. The hub puts the sender's VMAC
+in every message it forwards, so a node cannot pose as another node
+towards the rest.
+
+The hub bounds what nodes can make it hold: at most `MaxConnections`
+connections, those waiting for their Connect-Request included (one more
+is closed at once); the TLS handshake and the upgrade request bounded by
+the listener; the Connect-Request and the admission decision bounded by
+`ConnectWait`;
+messages longer than `MaxBVLCLength` end the connection; a bounded send
+queue per connection, whose overflow drops the forwarded message rather
+than slowing the sender or the other nodes; writes bounded by
+`WriteTimeout`; and a connection silent for `IdleTimeout` closed. A
+broadcast is encoded once for all receivers.
+
 The WebSocket transport is the module `github.com/otfabric/go-bacnet/scws`,
 over `github.com/coder/websocket`: binary messages only, no compression,
-no redirects, no proxy, a bounded closing handshake.
+no redirects, no proxy, a bounded closing handshake. Its listener, which
+the hub needs, is part of `scws/v0.2.0`. A TLS handshake that fails in a
+listener (another CA, no client certificate, below TLS 1.3) never reaches
+the hub and is not reported to the hub's observer.
 
 ## A lockout after password failures
 
@@ -284,6 +316,9 @@ In scope:
 - Panics from malformed BVLC / BVLC-SC / NPDU / APDU / service payloads
 - A BACnet/SC connection accepted, or kept, with a peer certificate that
   AB.7.4 refuses, or below TLS 1.3
+- A BACnet/SC hub function that forwards a message with an originating
+  VMAC other than the sender's, admits a connection its admission decision
+  refused, or forwards to a node other than the destination
 - Memory exhaustion via peer-controlled lengths or nesting
 - Data races detectable with the race detector
 - Defects that let a remote peer crash or deadlock the process

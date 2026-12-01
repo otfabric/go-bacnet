@@ -29,7 +29,7 @@ Standards edition: [STANDARD_BASELINE.md](STANDARD_BASELINE.md).
 | BBMD BDT/FDT client management | Supported (Write-BDT opt-in; peer-dependent) |
 | BBMD server | Not part of the client; package `bbmd` ([SERVER_SUPPORT.md](SERVER_SUPPORT.md)) |
 | BACnet/IPv6 | Not supported |
-| BACnet/SC | Node with hub connector (`sc`, `scws`); no hub function or direct connections; no independent peer tested yet |
+| BACnet/SC | Node with hub connector, and hub function (`sc`, `scws`); no direct connections; no independent peer tested yet |
 | MS/TP | Not supported |
 
 ## Segmentation
@@ -67,5 +67,5 @@ For per-service implementation and evidence, see [CLIENT_SUPPORT.md](CLIENT_SUPP
 
 - BACnet server / BBMD server product roles
 - Native MS/TP, BACnet/IPv6
-- The BACnet/SC hub function and direct connections
+- BACnet/SC direct connections
 - BTL listing or formal PICS submission

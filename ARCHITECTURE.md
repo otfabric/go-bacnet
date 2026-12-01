@@ -19,7 +19,8 @@ go-bacnet/
 │   └── object/          Device and standard objects served by a server
 ├── bbmd/                optional BBMD (BDT, FDT, forwarding) for a server
 ├── sc/                  BACnet/SC node and hub connector (Annex AB): a
-│                        bip.Transport for the client and the server
+│                        bip.Transport for the client and the server;
+│                        and the hub function
 ├── scws/                nested module: sc's WebSocket transport over
 │                        github.com/coder/websocket (docs/adr/0001)
 ├── e2e/                 client ↔ server and client ↔ device end-to-end tests

@@ -818,7 +818,7 @@ functions reach the BBMD at all is the server's `Authorizer` to decide.
 Package `sc` is a BACnet/SC node with its hub connector (Annex AB.5.2), and
 a `bip.Transport`: pass it to `client.WithTransport` or
 `server.WithTransport` and the client or the server runs over BACnet/SC
-unchanged. What is not implemented is in
+unchanged. It is also a hub function (AB.5.3, `sc.Hub`, below). What is not implemented is in
 [LIMITATIONS.md](LIMITATIONS.md#bacnetsc); the design is
 [docs/adr/0001](docs/adr/0001-bacnet-sc-transport-and-security.md).
 
@@ -886,3 +886,70 @@ message, a read limit of `DialRequest.MaxMessage`, the negotiated
 subprotocol and the TLS state. The node checks both itself. `scws.Dialer`
 is the implementation; a test or another WebSocket library can provide its
 own.
+
+### Hub function
+
+`sc.NewHub(sc.HubConfig{...})` starts a hub function: it validates the
+configuration, starts listening through `HubConfig.Listener` (for example
+`scws.Listener{Address: ":4443"}` from `scws/v0.2.0`) and accepts
+connections until `Close`.
+Required: `DeviceUUID` (the hosting device's), `TLS` (the hub's
+operational certificate and key, and the CA certificates; `sc.TLSConfig`
+is applied as for a node) and `Listener`. `VMAC` is the hosting device's
+VMAC, sent in each Connect-Accept with `DeviceUUID`; zero chooses a
+Random-48 one. The hub function itself has no VMAC and delivers nothing:
+the hosting device runs an `sc.Node` that connects to it as any other node
+does.
+
+For each connection the hub checks the TLS state and the subprotocol
+(`hub.bsc.bacnet.org`) as a node does, waits `ConnectWait` for a
+Connect-Request, asks `HubConfig.Admit` (below), and then applies the
+duplicate rules of AB.6.2.3:
+
+- a Device UUID it already has a connection for: the new connection is
+  accepted and the old one disconnected (Disconnect-Request, then closed;
+  `FactClosed` with `sc.ErrReplaced`);
+- a VMAC that another device's connection uses: BVLC-Result NAK
+  NODE_DUPLICATE_VMAC, and the connection is closed;
+- a reserved VMAC (zero or the broadcast VMAC): NAK
+  PARAMETER_OUT_OF_RANGE.
+
+Connected, a message with a destination VMAC is forwarded with the
+sender's VMAC as its originating VMAC, whatever the sender put there:
+unicast to the node with that VMAC, its destination removed, and discarded
+when there is none; broadcast to every other node, its destination kept.
+Never back to the sender. Heartbeat-Request and Disconnect-Request are
+answered; Address-Resolution (there are no direct connections) and
+Proprietary-Message are answered with a NAK, as is a destination option
+that must be understood. A connection on which nothing arrives for
+`IdleTimeout` (default `DefaultIdleTimeout`, 600 s) is closed with
+`sc.ErrHeartbeat`. At most `MaxConnections` (default
+`DefaultMaxConnections`) connections exist at once, those still waiting
+for their Connect-Request included; one more is closed at once with a
+`FactLimit` `sc.ErrTooManyConnections`. Each connection has a send queue of
+`SendQueue` messages; a message forwarded to a full queue is dropped
+(`FactLimit`, `sc.ErrQueueFull`): a slow node does not hold up the others.
+
+`Connections()` lists the connected nodes (`sc.ConnInfo`: the verified
+certificate, the claimed VMAC and Device UUID, the remote address). `Close`
+stops accepting, sends each node a Disconnect-Request, waits for its
+Disconnect-ACK or the disconnect wait timeout and returns when every
+goroutine of the hub has ended.
+
+`sc.Listener` and `sc.Acceptor` are the accepting side of the transport:
+`Listen(sc.ListenRequest)` gets the TLS configuration, the subprotocol and
+the read limit, and `Accept` returns `sc.Conn`s. `scws.Listener` (module
+`scws`, from `scws/v0.2.0`) is the implementation.
+
+### Admission decision
+
+`HubConfig.Admit func(ctx, sc.ConnInfo) error` is the hub's decision point
+(SEC-R02): asked once per connection, after the TLS state passed and the
+Connect-Request arrived, with the verified peer certificate and the
+claimed VMAC and Device UUID, before the duplicate rules. Nil admits;
+an error refuses: the connection is closed without a Connect-Accept and
+`FactRefused` carries `sc.ErrRefused` wrapping the error. A panic or
+`runtime.Goexit` in the decision, or an answer after `ctx` ended (the
+connect wait timeout, `Close`) also refuses. Each answer is reported as a
+`FactDecided`. A nil `Admit` admits every connection that passed TLS.
+

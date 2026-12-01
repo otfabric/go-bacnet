@@ -1,5 +1,30 @@
 # go-bacnet Releases
 
+## v0.17.0
+
+**Date:** 2026-12-01
+**Previous release:** v0.16.0
+
+Requires **Go 1.26+**. Interop pin unchanged: [`bacnet-interop` v0.14.0](https://github.com/otfabric/bacnet-interop/releases/tag/v0.14.0). The BACnet/SC hub function: `sc.Hub` accepts nodes and forwards among them. All API changes are additive; the node, the client and the server behave as in v0.16.0. Its WebSocket listener is in the module `scws` ([`scws/v0.2.0`](scws/RELEASE.md), tagged after this release). Not yet run against an independent BACnet/SC implementation.
+
+### Added
+
+- `sc.NewHub(sc.HubConfig)`: a hub function (AB.5.3). It accepts hub connections through an `sc.Listener`, checks each one's TLS state and subprotocol as the node does, waits `ConnectWait` for its Connect-Request and answers with a Connect-Accept carrying the hosting device's VMAC and Device UUID. The duplicate rules of AB.6.2.3: a Device UUID already connected replaces its stale connection (`sc.ErrReplaced`), a VMAC of another device's connection gets NAK NODE_DUPLICATE_VMAC, a reserved VMAC NAK PARAMETER_OUT_OF_RANGE. Forwarding with the sender's VMAC as the originating VMAC, whatever the sender claimed: unicast to the node with the destination VMAC (destination removed; discarded when there is none), broadcast to every other node (destination kept), never back to the sender. Heartbeat-Request and Disconnect-Request answered; Address-Resolution, Proprietary-Message and a destination option that must be understood answered with their NAKs. `Addr`, `VMAC`, `Connections`, `Close` (a Disconnect-Request to every node).
+- The hub's admission decision (policy 1.7, SEC-R02): `HubConfig.Admit func(ctx, sc.ConnInfo) error`, asked once per connection with the verified certificate and the claimed VMAC and Device UUID, before the duplicate rules. An error, a panic, `runtime.Goexit` or a late answer refuses (`sc.ErrRefused`).
+- Bounds: `MaxConnections` (`sc.DefaultMaxConnections`, 1024; one more is closed at once, `sc.ErrTooManyConnections`), a send queue per connection whose overflow drops the forwarded message (`ErrQueueFull`), `WriteTimeout`, `MaxBVLCLength`, and `IdleTimeout` (`sc.DefaultIdleTimeout`, 600 s; `ErrHeartbeat`).
+- Security-relevant facts (OBS-R02) to `sc.HubConfig.Observer`: `sc.FactDecided` (new, the answer of `Admit`), and `FactAdmitted`, `FactRefused`, `FactClosed`, `FactNAKReceived`, `FactNAKSent`, `FactMalformed`, `FactLimit` as for the node, with `sc.ConnInfo` (accepted connection ID, remote address, the node's verified certificate, its claimed VMAC and Device UUID).
+- `sc.Listener`, `sc.Acceptor` and `sc.ListenRequest`: the accepting side of the transport interface, implemented by `scws.Listener` from `scws/v0.2.0`.
+
+### Documentation
+
+- API.md "Hub function" and "Admission decision", SECURITY.md (what the hub authenticates, what a node can claim, its bounds), ERRORS.md, OBSERVABILITY.md (hub row), LIMITATIONS.md (hub function; no direct connections or Network Port object; idle timeout instead of per-node heartbeat tracking), TESTING.md, INTEROP.md, README.md, PROTOCOL.md, ARCHITECTURE.md, docs/SERVER_SUPPORT.md, docs/CLIENT_SUPPORT.md and docs/CLIENT_PROFILE.md; docs/api regenerated.
+
+### Tests
+
+- `sc` at 100% statement coverage: the hub against scripted nodes over in-memory TLS 1.3 pipes and against `sc.Node`s, in `testing/synctest` bubbles: forwarding (origin replaced, unicast, broadcast, unknown destination, never back), the duplicate rules, the admission decision (refusal, panic, late answer), TLS and subprotocol refusals, the idle timeout, connection and queue limits, `Close`. `FuzzHubHandle` in `make fuzz`; `TestHubAllocations` (one buffer per forwarded message, and the receiver list for a broadcast).
+
+---
+
 ## v0.16.0
 
 **Date:** 2026-12-01

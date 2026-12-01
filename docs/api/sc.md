@@ -6,7 +6,7 @@
 import "github.com/otfabric/go-bacnet/sc"
 ```
 
-Package sc is the BACnet Secure Connect datalink of ANSI/ASHRAE 135-2024 Annex AB: a node with its hub connector (AB.5.2), usable as the datalink of package client and package server.
+Package sc is the BACnet Secure Connect datalink of ANSI/ASHRAE 135-2024 Annex AB: a node with its hub connector (AB.5.2), usable as the datalink of package client and package server, and a hub function (AB.5.3).
 
 A Node keeps one hub connection, to the primary hub function when it can and to the failover hub function while it cannot (AB.5.2), with the heartbeat (AB.6.3), the local and remote disconnection (AB.6.2) and the reconnect timeout doubling up to MaxReconnect (AB.6.1). It implements bip.Transport: Send takes the Annex J frames the client and the server write (Original-Unicast-NPDU to a VMAC endpoint, Original-Broadcast-NPDU) and sends Encapsulated-NPDUs; Recv returns those received as Annex J frames from the endpoint of the originating VMAC (VMAC.Endpoint). The network layer above is unchanged.
 
@@ -14,9 +14,11 @@ Identity: the application supplies the Device UUID (AB.1.5.3), which must persis
 
 Security: every connection is TLS 1.3 with mutual authentication; a peer's operational certificate must be directly signed by a configured CA certificate, with no other check unless the application adds one (AB.7.4). TLSConfig builds such a configuration from the application's credentials and enforces it; the node applies it to the configuration it is given and verifies the connection state again before any BACnet/SC message. Security-relevant facts (admission, refusal, close, VMAC change, NAKs, malformed messages, limits) go to NodeConfig.Observer.
 
-The WebSocket transport is an interface (Dialer, Conn): this package uses the standard library only. The module github.com/otfabric/go-bacnet/scws implements it over github.com/coder/websocket (docs/adr/0001).
+A Hub is a hub function: it accepts hub connections (AB.6.2.3), asks HubConfig.Admit whether to admit each node (the application's admission decision), applies the duplicate VMAC and Device UUID rules, and forwards each message with a destination VMAC: unicast to the node with that VMAC, broadcast to every other node, always with the sender's VMAC as the originating VMAC. Its facts go to HubConfig.Observer.
 
-Not implemented: the hub function, direct connections (AB.4), address resolution (a node answers it with a NAK), header options other than those the codec checks (a destination option that must be understood is answered with HEADER\_NOT\_UNDERSTOOD; data options are not passed up).
+The WebSocket transport is an interface (Dialer, Listener, Conn): this package uses the standard library only. The module github.com/otfabric/go-bacnet/scws implements it over github.com/coder/websocket (docs/adr/0001).
+
+Not implemented: direct connections (AB.4), address resolution (a node and a hub answer it with a NAK), header options other than those the codec checks (a destination option that must be understood is answered with HEADER\_NOT\_UNDERSTOOD; data options are not passed up).
 
 ## Constants
 
@@ -37,6 +39,19 @@ const (
 ```
 
 Error codes that BACnet/SC uses (clause 18; 143 to 151 added by Addendum 135-2016bj).
+
+```go
+const (
+	// DefaultMaxConnections bounds the hub connections of a hub function.
+	DefaultMaxConnections = 1024
+	// DefaultIdleTimeout ends a hub connection on which nothing was
+	// received for this long: twice the longest heartbeat timeout a node
+	// may use (AB.6.3).
+	DefaultIdleTimeout = 600 * time.Second
+)
+```
+
+Defaults of a HubConfig.
 
 ```go
 const (
@@ -102,6 +117,14 @@ var (
 	// ErrDisconnected is a connection the peer ended with a
 	// Disconnect-Request.
 	ErrDisconnected = errors.New("sc: disconnected by peer")
+	// ErrRefused is a connection the hub's admission decision refused, or
+	// one whose decision failed (HubConfig.Admit).
+	ErrRefused = errors.New("sc: connection refused")
+	// ErrTooManyConnections is a connection over HubConfig.MaxConnections.
+	ErrTooManyConnections = errors.New("sc: too many connections")
+	// ErrReplaced is a hub connection ended because the same device
+	// connected again (AB.6.2.3).
+	ErrReplaced = errors.New("sc: replaced by a new connection of the device")
 	// ErrTooLong is an NPDU longer than the node's Max-NPDU-Length.
 	ErrTooLong = errors.New("sc: NPDU longer than Max-NPDU-Length")
 	// ErrUnsupportedFunction is an Annex J frame a node cannot send as a
@@ -110,7 +133,7 @@ var (
 )
 ```
 
-Errors a node returns or reports in a Fact.
+Errors a node or hub returns or reports in a Fact.
 
 ```go
 var (
@@ -166,6 +189,23 @@ VerifyState verifies an established TLS connection as AB.7.4 asks: TLS 1.3, and 
 
 ## Types
 
+### type Acceptor
+
+```go
+type Acceptor interface {
+	// Accept returns the next connection whose WebSocket handshake
+	// completed. It returns an error once ctx ends or the acceptor is
+	// closed.
+	Accept(ctx context.Context) (Conn, error)
+	// Close stops accepting; connections already returned stay open.
+	Close() error
+	// Addr returns the address connections are accepted on, as text.
+	Addr() string
+}
+```
+
+Acceptor returns the connections a Listener accepted.
+
 ### type Conn
 
 ```go
@@ -204,9 +244,9 @@ ReadMessage is called by one goroutine at a time, and so is WriteMessage. Close 
 
 ```go
 type ConnInfo struct {
-	// ID identifies the connection among those of one node, from
+	// ID identifies the connection among those of one node or hub, from
 	// the WebSocket connection to its close. It keys every fact about the
-	// connection. IDs are not reused while the node exists.
+	// connection. IDs are not reused while the node or hub exists.
 	ID uint64
 	// Role is the local side of the connection.
 	Role Role
@@ -297,7 +337,7 @@ type Fact struct {
 }
 ```
 
-Fact is a security-relevant fact a node detected.
+Fact is a security-relevant fact a node or hub detected.
 
 ### type FactKind
 
@@ -311,16 +351,18 @@ FactKind is the class of a Fact.
 const (
 	// FactAdmitted is a connection that became a BACnet/SC connection
 	// (CONNECTED): Connect-Accept received by the initiating peer, or
-	// written to the transport by the accepting peer.
+	// queued for the transport by the accepting peer.
 	FactAdmitted FactKind = iota + 1
 	// FactRefused is a connection that ended before it was admitted. Err
 	// says why: the transport failed, the TLS state failed VerifyState
 	// (ErrPeerCertificate, ErrTLSVersion), the subprotocol was wrong
 	// (ErrSubprotocol), a BVLC-Result NAK (*NAKError, sent or received),
-	// or the connect wait timeout (ErrConnectWait).
+	// the connect wait timeout (ErrConnectWait), or the hub's admission
+	// decision (ErrRefused).
 	FactRefused
 	// FactClosed is an admitted connection that ended. Err says why: nil
-	// for a local disconnection, ErrDisconnected, ErrHeartbeat, or the
+	// for a local disconnection, ErrDisconnected, ErrHeartbeat (for a hub,
+	// nothing received for HubConfig.IdleTimeout), ErrReplaced, or the
 	// transport's error.
 	FactClosed
 	// FactVMAC is a change of the node's VMAC after a BVLC-Result NAK
@@ -330,7 +372,7 @@ const (
 	// FactNAKReceived is a BVLC-Result NAK received on an admitted
 	// connection; Err is the *NAKError.
 	FactNAKReceived
-	// FactNAKSent is a BVLC-Result NAK the node decided to send
+	// FactNAKSent is a BVLC-Result NAK the node or hub decided to send
 	// for a message it discarded (AB.3.1.4, AB.3.1.5); Err is the
 	// *NAKError. It is reported before the NAK is queued for the
 	// transport, not when it is written.
@@ -339,9 +381,15 @@ const (
 	// rules and was discarded. Err is the decoding error. A NAK sent for
 	// it is a separate FactNAKSent.
 	FactMalformed
-	// FactLimit is a message a limit refused: Err is ErrQueueFull (a send
-	// or receive queue was full) or ErrTooLong.
+	// FactLimit is a message or connection a limit refused: Err is
+	// ErrQueueFull (a send or receive queue was full), ErrTooLong, or
+	// ErrTooManyConnections (a hub's connection limit).
 	FactLimit
+	// FactDecided is the result of the hub's admission decision
+	// (HubConfig.Admit): Err is nil when it admitted the connection, else
+	// ErrRefused (with the decision's error, a panic or a late answer).
+	// Reported before the Connect-Accept or the close.
+	FactDecided
 )
 ```
 
@@ -352,6 +400,121 @@ func (k FactKind) String() string
 ```
 
 String returns the kind's name.
+
+### type Hub
+
+```go
+type Hub struct {
+	// contains filtered or unexported fields
+}
+```
+
+Hub is a BACnet/SC hub function (AB.5.3): it accepts hub connections from nodes and forwards the messages among them, unicast to the node with the destination VMAC and broadcast to every other node. It does not deliver messages itself: a device with a hub function runs a Node that connects to it, as any other node does.
+
+#### func NewHub
+
+```go
+func NewHub(cfg HubConfig) (*Hub, error)
+```
+
+NewHub starts a hub function: it validates cfg, starts listening and accepts connections until Close.
+
+#### func (Hub) Addr
+
+```go
+func (h *Hub) Addr() string
+```
+
+Addr returns the address the hub function accepts connections on.
+
+#### func (Hub) Close
+
+```go
+func (h *Hub) Close() error
+```
+
+Close stops accepting, disconnects every node (Disconnect-Request, then the Disconnect-ACK or the disconnect wait timeout) and returns when every goroutine of the hub has ended.
+
+#### func (Hub) Connections
+
+```go
+func (h *Hub) Connections() []ConnInfo
+```
+
+Connections returns the hub connections in the CONNECTED state.
+
+#### func (Hub) VMAC
+
+```go
+func (h *Hub) VMAC() VMAC
+```
+
+VMAC returns the VMAC the hub sends in its Connect-Accepts.
+
+### type HubConfig
+
+```go
+type HubConfig struct {
+	// DeviceUUID and VMAC are those of the BACnet/SC node of the device
+	// that hosts the hub function, sent in each Connect-Accept (AB.5.3.1).
+	// DeviceUUID is required; a zero VMAC is a Random-48 VMAC chosen by
+	// NewHub.
+	DeviceUUID DeviceUUID
+	VMAC       VMAC
+	// TLS holds the hub's operational credentials; see TLSConfig, which the
+	// hub applies to it. Required.
+	TLS *tls.Config
+	// Listener accepts the WebSocket connections, for example
+	// github.com/otfabric/go-bacnet/scws. Required.
+	Listener Listener
+
+	// Admit is the admission decision (policy 1.7, SEC-R02): asked for
+	// every connection whose TLS state passed and whose Connect-Request
+	// arrived, before the duplicate checks of AB.6.2.3. A non-nil error,
+	// a panic or runtime.Goexit, or an answer after ctx ended (the connect
+	// wait timeout, Close) refuses the connection: it is closed without a
+	// Connect-Accept (ErrRefused). Nil admits every such connection.
+	Admit func(ctx context.Context, peer ConnInfo) error
+
+	// ConnectWait bounds the wait for the Connect-Request, and the
+	// admission decision (AB.6.2.3). Default DefaultConnectWait.
+	ConnectWait time.Duration
+	// DisconnectWait bounds the wait for a Disconnect-ACK. Default
+	// DefaultDisconnectWait.
+	DisconnectWait time.Duration
+	// IdleTimeout ends a connection on which nothing was received for
+	// this long (ErrHeartbeat). Default DefaultIdleTimeout.
+	IdleTimeout time.Duration
+	// WriteTimeout bounds one write to the transport. Default
+	// DefaultWriteTimeout.
+	WriteTimeout time.Duration
+
+	// MaxBVLCLength and MaxNPDULength are the limits sent in the
+	// Connect-Accept. A longer message received ends the connection.
+	// Defaults DefaultMaxBVLCLength and DefaultMaxNPDULength, which carry
+	// an NPDU of 1497 octets with 4192 octets of header options
+	// (AB.5.1).
+	MaxBVLCLength, MaxNPDULength int
+	// MaxConnections bounds the hub connections, those awaiting their
+	// Connect-Request included; one more is closed at once (FactLimit,
+	// ErrTooManyConnections). Default DefaultMaxConnections.
+	MaxConnections int
+	// SendQueue bounds the messages waiting for each connection's
+	// transport; a message forwarded to a full queue is dropped
+	// (FactLimit, ErrQueueFull). Default DefaultQueue.
+	SendQueue int
+
+	// Observer receives the hub's security-relevant facts, as
+	// NodeConfig.Observer does.
+	Observer func(Fact)
+
+	// Rand is the source of a Random-48 VMAC; crypto/rand.Reader when
+	// nil.
+	Rand io.Reader
+}
+```
+
+HubConfig configures a hub function (AB.5.3).
 
 ### type HubStatus
 
@@ -376,6 +539,34 @@ Hub connection states (AB.2.8.1).
 ```go
 func (s HubStatus) String() string
 ```
+
+### type ListenRequest
+
+```go
+type ListenRequest struct {
+	// TLS is the result of TLSConfig, used as it is.
+	TLS *tls.Config
+	// Subprotocol is the only subprotocol to accept (AB.7.1): a
+	// WebSocket handshake that does not offer it is refused.
+	Subprotocol string
+	// MaxMessage is the longest message a connection accepts, in octets:
+	// the hub's Max-BVLC-Length.
+	MaxMessage int
+}
+```
+
+ListenRequest is what a hub function asks a Listener to accept.
+
+### type Listener
+
+```go
+type Listener interface {
+	// Listen starts accepting the connections r describes.
+	Listen(r ListenRequest) (Acceptor, error)
+}
+```
+
+Listener starts accepting secure WebSocket connections (AB.7.5.2).
 
 ### type NAKError
 

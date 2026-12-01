@@ -2,7 +2,8 @@
 
 // Package sc is the BACnet Secure Connect datalink of ANSI/ASHRAE 135-2024
 // Annex AB: a node with its hub connector (AB.5.2), usable as the
-// datalink of package client and package server.
+// datalink of package client and package server, and a hub function
+// (AB.5.3).
 //
 // A Node keeps one hub connection, to the primary hub function when it can
 // and to the failover hub function while it cannot (AB.5.2), with the
@@ -29,13 +30,20 @@
 // message. Security-relevant facts (admission, refusal, close, VMAC
 // change, NAKs, malformed messages, limits) go to NodeConfig.Observer.
 //
-// The WebSocket transport is an interface (Dialer, Conn): this package
-// uses the standard library only. The module
+// A Hub is a hub function: it accepts hub connections (AB.6.2.3), asks
+// HubConfig.Admit whether to admit each node (the application's admission
+// decision), applies the duplicate VMAC and Device UUID rules, and
+// forwards each message with a destination VMAC: unicast to the node with
+// that VMAC, broadcast to every other node, always with the sender's VMAC
+// as the originating VMAC. Its facts go to HubConfig.Observer.
+//
+// The WebSocket transport is an interface (Dialer, Listener, Conn): this
+// package uses the standard library only. The module
 // github.com/otfabric/go-bacnet/scws implements it over
 // github.com/coder/websocket (docs/adr/0001).
 //
-// Not implemented: the hub function, direct connections (AB.4), address
-// resolution (a node answers it with a NAK), header options other than
+// Not implemented: direct connections (AB.4), address resolution (a node
+// and a hub answer it with a NAK), header options other than
 // those the codec checks (a destination option that must be understood is
 // answered with HEADER_NOT_UNDERSTOOD; data options are not passed up).
 package sc

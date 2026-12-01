@@ -55,7 +55,11 @@ internal BVLC-SC codec (`internal/bvlcsc`): every accepted message encodes
 back to the same octets, and every refusal names the BVLC-Result NAK error
 code. `FuzzNodeHandle` feeds arbitrary messages from a hub to a connected
 BACnet/SC node (`sc`): no panic, every answer is a well-formed BVLC-SC
-message, and every delivery an Annex J frame from a VMAC.
+message, and every delivery an Annex J frame from a VMAC. `FuzzHubHandle`
+feeds arbitrary messages from a node to the hub function: no panic, every
+answer and every forwarded message is a well-formed BVLC-SC message, and
+what reaches another node carries the sender's VMAC as its origin and a
+destination only when it is a broadcast.
 
 The BACnet/SC node is tested in `testing/synctest` bubbles against scripted
 hub functions over in-memory TLS 1.3 pipes (`internal/sctest`): connection
@@ -65,10 +69,14 @@ may send, the TLS refusals (other CA, expired, self-signed, no client
 certificate, TLS 1.2, a transport that ignores the configuration), queue
 limits and allocation budgets (`TestAllocations`). `TestNodeAsDatalink`
 runs the client and the server over two nodes of one scripted hub. The
-module `scws` has tests of its own (`make test-scws`): real TLS and
-WebSocket on loopback, text and oversized messages, refused subprotocols
-and certificates, a dial bounded by its context, a bounded closing
-handshake, and a node connected through it. `TestBACnetStackClientAgainstServer` (`make interop`)
+hub function is tested the same way against scripted nodes and against
+`sc.Node`s: forwarding, the duplicate VMAC and Device UUID rules, the
+admission decision (refusal, panic, late answer), the TLS refusals, the
+idle timeout, connection and queue limits, `Close`, and an allocation
+budget (`TestHubAllocations`). The module `scws` has tests of its own
+(`make test-scws`): real TLS and WebSocket on loopback, text and oversized
+messages, refused subprotocols and certificates, a dial bounded by its
+context, a bounded closing handshake, and a node connected through it. `TestBACnetStackClientAgainstServer` (`make interop`)
 runs a bacnet-interop image in client mode against the server in a Go
 container on the image's network; it skips when the image has no client
 mode, as the pinned release does today.

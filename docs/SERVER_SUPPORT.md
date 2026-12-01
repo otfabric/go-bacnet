@@ -200,9 +200,10 @@ Without a BBMD the server answers every BBMD function with its NAK.
 
 | Capability | Clause | Support | Evidence | Notes |
 |---|---|---|---|---|
-| Node with hub connector as the server's transport | AB.5.2, AB.6 | Partial | Internal e2e, Unit | `server.WithTransport(node)`; primary and failover hub, heartbeat, disconnect, VMAC collision. Against scripted hubs only: no independent BACnet/SC implementation tested yet |
-| Hub function, direct connections, node switch | AB.4, AB.5.3 | Not implemented | — | |
-| Network Port object of a BACnet/SC port | 12.56 | Not implemented | — | The node is configured in code only |
+| Node with hub connector as the server's transport | AB.5.2, AB.6 | Partial | Internal e2e, Unit | `server.WithTransport(node)`; primary and failover hub, heartbeat, disconnect, VMAC collision. Against scripted hubs and `sc.Hub` only: no independent BACnet/SC implementation tested yet |
+| Hub function | AB.5.3, AB.6.2 | Partial | Internal e2e, Unit, Fuzz | `sc.Hub` over an `sc.Listener` (`scws.Listener` from `scws/v0.2.0`): forwarding unicast and broadcast, duplicate VMAC and Device UUID rules, admission decision (`HubConfig.Admit`), idle timeout, connection and queue limits, against scripted nodes and `sc.Node`s. No independent BACnet/SC implementation tested yet |
+| Direct connections, node switch | AB.4 | Not implemented | — | |
+| Network Port object of a BACnet/SC port | 12.56 | Not implemented | — | The node and the hub are configured in code only |
 
 ## Verification
 
