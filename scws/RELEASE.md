@@ -1,5 +1,22 @@
 # go-bacnet/scws Releases
 
+## v0.2.0
+
+**Date:** 2026-12-01
+**Previous release:** v0.1.0
+
+Requires **Go 1.26+**, [go-bacnet v0.17.0](../RELEASE.md#v0170) and `github.com/coder/websocket` v1.8.15. Adds the accepting side, for `sc.Hub`; the `Dialer` is unchanged.
+
+### Added
+
+- `scws.Listener`, an `sc.Listener`: TLS on a TCP address with the configuration the hub built, without ALPN (a client's protocol list is accepted whatever it holds: libwebsockets clients offer the single entry `h2;http/1.1`, which a listener negotiating `http/1.1` would refuse in the handshake), then the WebSocket upgrade on any path. An upgrade that does not offer the subprotocol is answered with HTTP 400 (AB.7.1), anything else that is not an upgrade with an error status, and every answer but a 101 closes the TCP connection. The TLS handshake and the upgrade request are bounded by `HandshakeTimeout` (`scws.DefaultHandshakeTimeout`, 10 s); at most `AcceptQueue` connections (`scws.DefaultAcceptQueue`, 16) wait for the hub, one more is closed with status 1013; binary messages only, a read limit of the hub's Max-BVLC-Length, no compression, a closing handshake bounded by `CloseTimeout`. `Close` stops accepting and aborts the connections still waiting; `Accept` then returns `scws.ErrListenerClosed`.
+
+### Tests
+
+- On loopback: an `sc.Hub` on a `Listener` with two `sc.Node`s on `Dialer`s, and the go-bacnet client and server over them (`TestHubOverWebSocket`); clients offering unknown ALPN protocols; the 400 without the subprotocol, a request that is not an upgrade, the 1013 of a full accept queue, the handshake timeout, `Close` with connections waiting. 100% statement coverage, `-race`.
+
+---
+
 ## v0.1.0
 
 **Date:** 2026-12-01

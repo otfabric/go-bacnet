@@ -891,8 +891,7 @@ own.
 
 `sc.NewHub(sc.HubConfig{...})` starts a hub function: it validates the
 configuration, starts listening through `HubConfig.Listener` (for example
-`scws.Listener{Address: ":4443"}` from `scws/v0.2.0`) and accepts
-connections until `Close`.
+`scws.Listener{Address: ":4443"}`) and accepts connections until `Close`.
 Required: `DeviceUUID` (the hosting device's), `TLS` (the hub's
 operational certificate and key, and the CA certificates; `sc.TLSConfig`
 is applied as for a node) and `Listener`. `VMAC` is the hosting device's
@@ -938,8 +937,8 @@ goroutine of the hub has ended.
 
 `sc.Listener` and `sc.Acceptor` are the accepting side of the transport:
 `Listen(sc.ListenRequest)` gets the TLS configuration, the subprotocol and
-the read limit, and `Accept` returns `sc.Conn`s. `scws.Listener` (module
-`scws`, from `scws/v0.2.0`) is the implementation.
+the read limit, and `Accept` returns `sc.Conn`s. `scws.Listener` is the
+implementation.
 
 ### Admission decision
 

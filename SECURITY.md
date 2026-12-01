@@ -207,8 +207,9 @@ towards the rest.
 The hub bounds what nodes can make it hold: at most `MaxConnections`
 connections, those waiting for their Connect-Request included (one more
 is closed at once); the TLS handshake and the upgrade request bounded by
-the listener; the Connect-Request and the admission decision bounded by
-`ConnectWait`;
+`scws.Listener.HandshakeTimeout`, and at most `AcceptQueue` connections
+waiting for the hub (one more is closed with status 1013); the
+Connect-Request and the admission decision bounded by `ConnectWait`;
 messages longer than `MaxBVLCLength` end the connection; a bounded send
 queue per connection, whose overflow drops the forwarded message rather
 than slowing the sender or the other nodes; writes bounded by
@@ -217,10 +218,12 @@ broadcast is encoded once for all receivers.
 
 The WebSocket transport is the module `github.com/otfabric/go-bacnet/scws`,
 over `github.com/coder/websocket`: binary messages only, no compression,
-no redirects, no proxy, a bounded closing handshake. Its listener, which
-the hub needs, is part of `scws/v0.2.0`. A TLS handshake that fails in a
-listener (another CA, no client certificate, below TLS 1.3) never reaches
-the hub and is not reported to the hub's observer.
+no redirects, no proxy, a bounded closing handshake. Its `Listener`
+accepts TLS on any path without negotiating ALPN, answers an upgrade
+that does not offer the subprotocol with HTTP 400, and closes the TCP
+connection after every answer but a 101. A TLS handshake that fails there
+(another CA, no client certificate, below TLS 1.3) is not reported to the
+hub's observer.
 
 ## A lockout after password failures
 

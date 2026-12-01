@@ -361,8 +361,8 @@ BACnet/IPv6 is out of scope. The BACnet/SC node and hub function (package
 `sc`, module `scws`) have **no interoperability evidence yet**: their tests
 run them against scripted peers written from the standard (in-memory TLS
 pipes in `sc`, real TLS and WebSocket on loopback in `scws`) and against
-each other, and run the client and the server over two nodes of one
-scripted hub (`sc.TestNodeAsDatalink`). The
+each other, and run the client and the server over two nodes of one hub
+(`sc.TestNodeAsDatalink`, `scws.TestHubOverWebSocket`). The
 BVLC-SC codec is checked against Wireshark's dissector (above). No
 independent BACnet/SC implementation has been run against it.
 

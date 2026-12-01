@@ -399,6 +399,6 @@ Package `sc` returns these from `NewNode`, `NewHub`, `Send`, `Recv` and
 `NewNode` and `NewHub` return a plain error naming the field for any other
 invalid configuration; `NewHub` also returns the listener's error. The
 module `scws` adds `scws.ErrTextMessage` (a text message received; the
-connection is closed with status 1003) and, from `scws/v0.2.0`,
-`scws.ErrListenerClosed` (`Accept` after `Close`); its other errors wrap those of
+connection is closed with status 1003) and `scws.ErrListenerClosed`
+(`Accept` after `Close`); its other errors wrap those of
 `github.com/coder/websocket`, `crypto/tls` and `net`.

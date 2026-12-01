@@ -76,7 +76,11 @@ idle timeout, connection and queue limits, `Close`, and an allocation
 budget (`TestHubAllocations`). The module `scws` has tests of its own
 (`make test-scws`): real TLS and WebSocket on loopback, text and oversized
 messages, refused subprotocols and certificates, a dial bounded by its
-context, a bounded closing handshake, and a node connected through it. `TestBACnetStackClientAgainstServer` (`make interop`)
+context, a bounded closing handshake, and a node connected through it; for
+the `Listener`, the HTTP 400 for an upgrade without the subprotocol, the
+1013 for a full accept queue, the handshake timeout and `Close`, and
+`TestHubOverWebSocket`: the client discovers and reads the server over two
+`sc.Node`s of an `sc.Hub`, all over TLS and WebSocket on loopback. `TestBACnetStackClientAgainstServer` (`make interop`)
 runs a bacnet-interop image in client mode against the server in a Go
 container on the image's network; it skips when the image has no client
 mode, as the pinned release does today.
