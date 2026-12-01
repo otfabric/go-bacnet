@@ -29,7 +29,7 @@ Standards edition: [STANDARD_BASELINE.md](STANDARD_BASELINE.md).
 | BBMD BDT/FDT client management | Supported (Write-BDT opt-in; peer-dependent) |
 | BBMD server | Not part of the client; package `bbmd` ([SERVER_SUPPORT.md](SERVER_SUPPORT.md)) |
 | BACnet/IPv6 | Not supported |
-| BACnet/SC | Node with hub connector, and hub function (`sc`, `scws`); no direct connections; no independent peer tested yet |
+| BACnet/SC | Node with hub connector, and hub function (`sc`, `scws`); no direct connections; one independent peer: bacnet-stack 1.7.0 as hub function and as node ([INTEROP.md](../INTEROP.md#bacnetsc)) |
 | MS/TP | Not supported |
 
 ## Segmentation

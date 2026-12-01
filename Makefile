@@ -9,7 +9,7 @@ PKGS     := ./...
 DOCSYNC_VERSION := v0.4.0
 FUZZTIME ?= 5s
 
-.PHONY: help test test-scws test-race chaos vet lint lint-ci fmt tidy vuln coverage coverage-check coverage-pkg-check e2e check fuzz fuzz-list bench cross imports interop interop-required interop-pinned dissector clean docs-check captures-fetch captures-extended captures-generate captures-report
+.PHONY: help test test-scws test-race chaos vet lint lint-ci fmt tidy vuln coverage coverage-check coverage-pkg-check e2e check fuzz fuzz-list bench cross imports interop interop-required interop-pinned interop-sc interop-sc-pinned dissector clean docs-check captures-fetch captures-extended captures-generate captures-report
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_.-]+:.*## / {printf "%-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -86,9 +86,10 @@ coverage-pkg-check: coverage ## Fail when a package is below COVER_PKG_MIN
 # not part of ./... : it has a go.mod, dependencies and tests of its own. It
 # requires a published go-bacnet release (no replace directive), so its tests
 # run against that release, not against the working tree.
-test-scws: ## Vet, lint, scan and test the scws module (with -race)
+test-scws: ## Vet, lint (its interop suite included), scan and test the scws module (with -race)
 	@echo "Testing the scws module..."
-	@cd scws && go vet ./... && staticcheck ./... && golangci-lint run --config ../.golangci.yml ./... && \
+	@cd scws && go vet ./... && go vet -tags=interop ./... && staticcheck -tags=interop ./... && \
+	  golangci-lint run --config ../.golangci.yml --build-tags=interop ./... && \
 	  govulncheck ./... && go test -count=1 -race -cover ./...
 
 e2e: ## End-to-end suite: the client against a device over loopback UDP
@@ -173,6 +174,30 @@ interop-pinned: ## Pull the pinned peer images and run interop against them (nee
 	done; \
 	echo "Interop against bacnet-interop $$(jq -r .ref $(INTEROP_PIN))"; \
 	BACNET_INTEROP_REQUIRED=1 go test $(INTEROP_FLAGS) ./interop/...
+
+# BACnet/SC interop (scws/interop, build tag interop): go-bacnet's node and hub
+# function over scws against the bacnet-stack BACnet/SC image of
+# bacnet-interop. The suite is in the scws module (the core module has no
+# WebSocket); a temporary go.work builds it against this working tree of both
+# modules, not against the go-bacnet release scws requires. The image comes
+# from BACNET_STACK_SC_IMAGE (default: the :local build); `interop-sc-pinned`
+# takes the digest from the pin file and fails instead of skipping.
+INTEROP_SC_PIN := scws/interop/bacnet-interop-sc-pin.json
+
+interop-sc: ## BACnet/SC peer assertions (Docker); image from BACNET_STACK_SC_IMAGE or the :local build
+	@set -euo pipefail; work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; \
+	(cd "$$work" && go work init "$(CURDIR)" "$(CURDIR)/scws"); \
+	echo "Interop (BACnet/SC): go test $(INTEROP_FLAGS) ./interop/... in scws, against the working tree"; \
+	cd scws && GOWORK="$$work/go.work" go test $(INTEROP_FLAGS) ./interop/...
+
+interop-sc-pinned: ## Pull the pinned BACnet/SC image and run interop-sc against it (needs jq)
+	@command -v jq >/dev/null || { echo "interop-sc-pinned: jq is required"; exit 1; }
+	@set -euo pipefail; \
+	img="$$(jq -er '.images["bacnet-stack-sc"]' $(INTEROP_SC_PIN))"; \
+	docker image inspect "$$img" >/dev/null 2>&1 || docker pull "$$img"; \
+	echo "BACnet/SC interop against bacnet-interop $$(jq -r .ref $(INTEROP_SC_PIN))"; \
+	BACNET_STACK_SC_IMAGE="$$img" BACNET_INTEROP_REF="$$(jq -r .ref $(INTEROP_SC_PIN))" \
+	  BACNET_INTEROP_REQUIRED=1 $(MAKE) --no-print-directory interop-sc
 
 dissector: ## Check every client request and server reply against Wireshark's dissector (needs tshark)
 	@echo "Dissector oracle: go test -tags=dissector ./interop/"

@@ -82,6 +82,10 @@ Each test and the reason of each skip:
 | bacnet-stack-router | bacnet-stack 1.6.1 `apps/router` | C | Native BACnet/IP router |
 | bip-router | — | Python | Topology aid written for the tests; not evidence about a stack |
 
+BACnet/SC has a peer and a pin of its own: bacnet-interop v0.17.0's
+`bacnet-stack-sc` (bacnet-stack 1.7.0, C, hub function and node;
+[below](#bacnetsc)).
+
 Columns below: **stack** = bacnet-stack, **BP3** = BACpypes3, **4J** =
 BACnet4J, **Wy** = Worldiety, **SIO** = System.IO.BACnet.
 
@@ -181,6 +185,97 @@ BACnet4J, **Wy** = Worldiety, **SIO** = System.IO.BACnet.
 | Write-BDT | ⚠ | ⚠ | ✅ | — | — | bacnet-stack and BACpypes3 answer NAK, which is asserted |
 
 An empty cell means the scenario is not run against that peer.
+
+## BACnet/SC
+
+`scws/interop` (build tag `interop`) runs go-bacnet's node and hub function
+(package `sc` over the `scws` transport) against bacnet-interop's
+`bacnet-stack-sc` image: upstream bacnet-stack 1.7.0 (`03acade`)
+`apps/sc-hub` and `apps/server`, built unpatched for the BACnet/SC datalink
+and linked with libwebsockets v4.3.10, an implementation independent of
+go-bacnet. The suite is in the `scws` module because the core module has
+no WebSocket ([docs/adr/0001](docs/adr/0001-bacnet-sc-transport-and-security.md));
+`make interop-sc` builds it against this working tree of both modules (a
+temporary `go.work`), not against the release `scws` requires.
+
+Pin: [`bacnet-interop` v0.17.0](https://github.com/otfabric/bacnet-interop/releases/tag/v0.17.0),
+the image by digest in `scws/interop/bacnet-interop-sc-pin.json`, apart from
+the BACnet/IP pin (still v0.14.0). The fixture is bacnet-interop
+`fixtures/topology/topology-sc-v1.json`. CI runs it in the job "BACnet/SC
+pinned release peer" of `interop.yml`, and in the bacnet-interop `main`
+lane against the image built from source.
+
+```bash
+make interop-sc-pinned   # pull the pinned image, run every scenario, fail on anything missing
+make interop-sc          # against BACNET_STACK_SC_IMAGE (default: the :local build)
+```
+
+Each test issues its own throwaway PKI (P-256) and starts its own
+containers; they publish their port on 127.0.0.1 and reach a go-bacnet hub
+function at `host.docker.internal`, so the suite needs no re-execution
+inside Docker. Every go-bacnet connection is recorded message by message
+(decoded by `internal/bvlcsc`), and the assertions are on those messages
+and on the `sc.Fact`s the node and the hub report.
+
+Last run: `make interop-sc-pinned` on RUNDATE (go-bacnet `RUNSHA`, RUNPLATFORM,
+Docker 29.9.3): RUNSUMMARY. Each scenario with its outcome:
+[`scws/interop/results/pinned-v0.17.0.json`](scws/interop/results/pinned-v0.17.0.json)
+(interop-result-v1).
+
+| Scenario | Hub | Nodes | Result | What is asserted |
+|---|---|---|:---:|---|
+| `sc.node-to-peer-hub.connect` | bacnet-stack | two go-bacnet nodes | ✅ | Connect-Request, Connect-Accept with a valid hub VMAC; the hub's certificate verified (AB.7.4) |
+| `sc.node-to-peer-hub.read-peer-device` | bacnet-stack | go-bacnet client, bacnet-stack device | ✅ | Who-Is broadcast, I-Am, ReadProperty Object_Name (`SimpleServer`): Encapsulated-NPDU both ways |
+| `sc.node-to-peer-hub.node-to-node` | bacnet-stack | go-bacnet client and server | ✅ | The peer's hub forwards broadcast and unicast between two go-bacnet nodes |
+| `sc.node-to-peer-hub.heartbeat` | bacnet-stack | go-bacnet | ✅ | Heartbeat-Request every second, each answered with Heartbeat-ACK (AB.6.3) |
+| `sc.node-to-peer-hub.disconnect` | bacnet-stack | go-bacnet | ✅ | `Node.Close`: Disconnect-Request, Disconnect-ACK, closed without error (AB.6.2.2) |
+| `sc.node-to-peer-hub.failover` | bacnet-stack (failover) | go-bacnet | ✅ | Primary unreachable: the node connects to the peer as its failover hub and reads the device (AB.5.2) |
+| `sc.node-to-peer-hub.recovery` | bacnet-stack | go-bacnet | ✅ | The peer's hub restarts: the connection ends and the node connects again |
+| `sc.header-options.none-exchanged` | bacnet-stack | go-bacnet | ✅ | No header option either way, no NAK, no malformed message (go-bacnet sends none; neither does the peer) |
+| `sc.peer-device-to-consumer-hub.connect` | go-bacnet | bacnet-stack device | ✅ | The peer's node connects: TLS 1.3, its certificate verified, Connect-Request, Connect-Accept |
+| `sc.peer-device-to-consumer-hub.read` | go-bacnet | go-bacnet client, bacnet-stack device | ✅ | Discovery and ReadProperty forwarded by the go-bacnet hub function |
+| `sc.peer-device-to-consumer-hub.heartbeat` | go-bacnet | bacnet-stack device | ✅ | The peer's Heartbeat-Request (after its 60 s heartbeat timeout) answered with Heartbeat-ACK |
+| `sc.peer-device-to-consumer-hub.disconnect` | go-bacnet | bacnet-stack device | ✅ | `Hub.Close`: Disconnect-Request, the peer's Disconnect-ACK (AB.6.2.3) |
+| `sc.peer-device-to-consumer-hub.recovery` | go-bacnet | bacnet-stack device | ✅ | A hub function restarted on the same port: the peer's node connects again |
+| `sc.tls-negative.peer-hub-refuses-other-ca` | bacnet-stack | go-bacnet | ✅ | A node certificate of another CA: refused, never admitted (AB.7.4 (d)) |
+| `sc.tls-negative.peer-hub-refuses-expired` | bacnet-stack | go-bacnet | ✅ | An expired node certificate: refused (AB.7.4 (b)) |
+| `sc.tls-negative.peer-hub-refuses-no-certificate` | bacnet-stack | raw TLS client | ✅ | No client certificate: refused (mutual authentication) |
+| `sc.tls-negative.consumer-node-refuses-peer-hub-other-ca` | bacnet-stack | go-bacnet | ✅ | A hub certificate of another CA: the node refuses with `sc.ErrPeerCertificate` |
+| `sc.tls-negative.consumer-hub-refuses-peer-other-ca` | go-bacnet | bacnet-stack device | ✅ | A device certificate of another CA: never admitted, the device never connects |
+| `sc.tls-negative.consumer-hub-refuses-peer-expired` | go-bacnet | bacnet-stack device | ✅ | An expired device certificate: never admitted |
+| `sc.tls.peer-hub-tls13` | bacnet-stack | raw TLS client | ✅ | TLS 1.3 negotiated; Connect-Request answered with Connect-Accept |
+| `sc.tls.peer-hub-tls12-capability` | bacnet-stack | raw TLS client | ✅ | Capability record: TLS 1.2 negotiated as well (below) |
+| `sc.direct-connect` | — | — | — | Not covered: go-bacnet has no direct connections or node switch (AB.4); bacnet-stack 1.7.0 has them |
+| `sc.regression.node-to-own-hub` | go-bacnet | go-bacnet client and server | regression | go-bacnet against itself: a regression test, not interoperability evidence |
+
+### Capability differences
+
+- **TLS versions.** Addendum 135-2020cd, AB.7.4 (printed p. 2), requires
+  TLS 1.3 and makes other versions a local matter, listed in the PICS.
+  go-bacnet negotiates TLS 1.3 only (`sc.TLSConfig`). The bacnet-stack
+  1.7.0 hub negotiates TLS 1.2 as well and completes a BACnet/SC
+  connection over it (`sc.tls.peer-hub-tls12-capability`); its
+  configuration has no TLS version setting (the `BACNET_SC_*` variables of
+  `src/bacnet/datalink/dlenv.c`, and `ports/linux/websocket-cli.c` and
+  `websocket-srv.c`, which leave the versions to libwebsockets and OpenSSL
+  3), so an installation cannot restrict it to TLS 1.3 there. Between the
+  two, every connection is TLS 1.3: go-bacnet verifies the version of each.
+- **Host name of the hub.** The bacnet-stack node checks that the hub's
+  certificate names the host of the hub URI (a Subject Alternative Name);
+  AB.7.4 (135-2020cd printed p. 2; 135-2020cp printed p. 18) lists name
+  checks among the additional checks performed only when the installation
+  enables them, and go-bacnet makes none. The suite issues hub
+  certificates with the names the peer connects to.
+- **ALPN.** The bacnet-stack client offers the ALPN list as one entry,
+  `"h2;http/1.1"`; the `scws` listener negotiates no ALPN and accepts it.
+- **Heartbeat timeout.** The peer's is 60 s, not configurable through its
+  environment; the hub-side heartbeat scenario waits for it.
+
+Not covered: direct connections and address resolution (go-bacnet has
+none), header options other than none (neither side sends one), the
+Network Port object (go-bacnet has none), Advertisement and
+Advertisement-Solicitation (the peer sends neither to a hub connection in
+these topologies).
 
 ## Dissector oracle
 
@@ -357,14 +452,8 @@ the adapter's reason, then skips. Unknown-object and write-access-denied
 also run in the cross-peer `TestReadPropertyUnknownObjectError` and
 `TestWritePropertyReadOnlyError`.
 
-BACnet/IPv6 is out of scope. The BACnet/SC node and hub function (package
-`sc`, module `scws`) have **no interoperability evidence yet**: their tests
-run them against scripted peers written from the standard (in-memory TLS
-pipes in `sc`, real TLS and WebSocket on loopback in `scws`) and against
-each other, and run the client and the server over two nodes of one hub
-(`sc.TestNodeAsDatalink`, `scws.TestHubOverWebSocket`). The
-BVLC-SC codec is checked against Wireshark's dissector (above). No
-independent BACnet/SC implementation has been run against it.
+BACnet/IPv6 is out of scope. BACnet/SC has a section of its own
+([below](#bacnetsc)).
 
 ## bacnet-js
 
