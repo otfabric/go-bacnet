@@ -58,8 +58,14 @@ func TestNodeToPeerHub(t *testing.T) {
 			if !ok || !f.Conn.PeerVMAC.Valid() || f.Conn.PeerCertificate == nil || f.Conn.PeerCertificate.Subject.CommonName != "hub" {
 				s.Fatalf("admitted fact %+v", f)
 			}
+			// The peer sends no Hello header option (AB.2.3.1.2): its
+			// capabilities are unknown, and that is no malformed message.
+			if f.Conn.PeerCapabilities != (sc.Capabilities{}) || n.facts.count(sc.FactMalformed) != 0 {
+				s.Fatalf("peer capabilities %+v, %d malformed", f.Conn.PeerCapabilities, n.facts.count(sc.FactMalformed))
+			}
 		}
-		s.observe("hub VMAC in Connect-Accept %s", mustAdmitted(s, a).Conn.PeerVMAC)
+		s.observe("hub VMAC in Connect-Accept %s; no Hello option, capabilities %+v",
+			mustAdmitted(s, a).Conn.PeerVMAC, mustAdmitted(s, a).Conn.PeerCapabilities)
 	})
 
 	scenario{id: "sc.node-to-peer-hub.read-peer-device", feature: "encapsulated-npdu",
@@ -215,7 +221,19 @@ func TestPeerDeviceToConsumerHub(t *testing.T) {
 		if h.wire.count(false, bvlcsc.FunctionConnectRequest) == 0 || h.wire.count(true, bvlcsc.FunctionConnectAccept) == 0 {
 			s.Fatalf("no Connect-Request/Connect-Accept: %s", h.wire.summary())
 		}
-		s.observe("device VMAC %s, Device UUID %s (claimed); the hub verified TLS 1.3 and the certificate", f.Conn.PeerVMAC, f.Conn.PeerUUID)
+		// The device sends no Hello header option (AB.2.3.1.2): unknown
+		// capabilities, in the fact and in the hub's connection list.
+		listed, found := sc.Capabilities{}, false
+		for _, ci := range h.Connections() {
+			if ci.ID == f.Conn.ID {
+				listed, found = ci.PeerCapabilities, true
+			}
+		}
+		if f.Conn.PeerCapabilities != (sc.Capabilities{}) || !found || listed != (sc.Capabilities{}) || h.facts.count(sc.FactMalformed) != 0 {
+			s.Fatalf("peer capabilities %+v, listed %v %+v, %d malformed", f.Conn.PeerCapabilities, found, listed, h.facts.count(sc.FactMalformed))
+		}
+		s.observe("device VMAC %s, Device UUID %s (claimed); the hub verified TLS 1.3 and the certificate; no Hello option, capabilities %+v",
+			f.Conn.PeerVMAC, f.Conn.PeerUUID, f.Conn.PeerCapabilities)
 	})
 
 	scenario{id: "sc.peer-device-to-consumer-hub.read", feature: "hub-forwarding",
