@@ -115,8 +115,12 @@ carries the client's and the server's NPDUs; the hub function (`sc.Hub`)
 accepts nodes and forwards among them. Tested against scripted hub
 functions and scripted nodes over an in-memory TLS 1.3 pipe and over
 `scws` on loopback, and with the client and the server end to end through
-`sc.Hub` over `scws`; **no independent BACnet/SC implementation has been
-run against either yet** (INTEROP.md). Within the node and the hub:
+`sc.Hub` over `scws`; and against one independent implementation,
+bacnet-stack 1.7.0 as hub function and as node (INTEROP.md "BACnet/SC":
+connection, forwarding, heartbeat, disconnect, failover, recovery and
+certificate refusals in both directions). No other independent
+implementation, and no device, has been run against them. Within the node
+and the hub:
 
 - The normative text the node was written from is Addendum 135-2016bj
   (Annex YY), its errata of 2020-07-06, and Addendum 135-2020cp; not yet
@@ -147,6 +151,10 @@ run against either yet** (INTEROP.md). Within the node and the hub:
   the `tls.Config` it passes (`VerifyConnection`).
 - The WebSocket transport is the separate module `scws`; the core module
   has no dependency outside the standard library.
+- TLS 1.3 only. Addendum 135-2020cd, AB.7.4 (printed p. 2), makes other
+  versions a local matter; a peer that offers TLS 1.2 only cannot connect.
+  bacnet-stack 1.7.0 negotiates TLS 1.3 with go-bacnet (it also accepts
+  TLS 1.2: a capability difference, INTEROP.md).
 
 ## Decision points and facts
 

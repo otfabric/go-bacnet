@@ -49,6 +49,7 @@ only: of `server-baseline-v1` it passes `who-is.global`,
 | Internal e2e | The go-bacnet client against the server over UDP loopback (`e2e/server*_test.go`) |
 | Unit | Encoded requests against the server on the in-memory transport (`server/*_internal_test.go`), or tests of the object or BBMD package |
 | Independent client | An independent stack drives the server through a bacnet-interop client-mode image and the scenario's expectation holds; the stack is named |
+| Independent peer (SC) | BACnet/SC only: an independent implementation is the hub function or the node of the scenario (`scws/interop`, INTEROP.md "BACnet/SC"); the stack is named |
 
 `e2e/server_objects_test.go` reads every property of one object of each
 built-in type with ReadPropertyMultiple ALL, which is the internal e2e
@@ -200,8 +201,8 @@ Without a BBMD the server answers every BBMD function with its NAK.
 
 | Capability | Clause | Support | Evidence | Notes |
 |---|---|---|---|---|
-| Node with hub connector as the server's transport | AB.5.2, AB.6 | Partial | Internal e2e, Unit | `server.WithTransport(node)`; primary and failover hub, heartbeat, disconnect, VMAC collision. Against scripted hubs and `sc.Hub` only: no independent BACnet/SC implementation tested yet |
-| Hub function | AB.5.3, AB.6.2 | Partial | Internal e2e, Unit, Fuzz | `sc.Hub` over `scws.Listener`: forwarding unicast and broadcast, duplicate VMAC and Device UUID rules, admission decision (`HubConfig.Admit`), idle timeout, connection and queue limits. The client and the server run through it in `scws.TestHubOverWebSocket`. No independent BACnet/SC implementation tested yet |
+| Node with hub connector as the server's transport | AB.5.2, AB.6 | Partial | Independent peer (SC), Internal e2e, Unit | `server.WithTransport(node)`; primary and failover hub, heartbeat, disconnect, VMAC collision. The server is read by a go-bacnet client through bacnet-stack 1.7.0's hub function (`sc.node-to-peer-hub.node-to-node`, [INTEROP.md](../INTEROP.md#bacnetsc)); no independent BACnet/SC client has read it |
+| Hub function | AB.5.3, AB.6.2 | Partial | Independent peer (SC), Internal e2e, Unit, Fuzz | `sc.Hub` over `scws.Listener`: forwarding unicast and broadcast, duplicate VMAC and Device UUID rules, admission decision (`HubConfig.Admit`), idle timeout, connection and queue limits. bacnet-stack 1.7.0's node connects to it, is read through it, and its heartbeat, disconnect, reconnection and certificate refusals are asserted ([INTEROP.md](../INTEROP.md#bacnetsc)) |
 | Direct connections, node switch | AB.4 | Not implemented | — | |
 | Network Port object of a BACnet/SC port | 12.56 | Not implemented | — | The node and the hub are configured in code only |
 

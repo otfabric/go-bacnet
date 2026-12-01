@@ -19,6 +19,7 @@ capability in [docs/CLIENT_SUPPORT.md](docs/CLIENT_SUPPORT.md).
 | Cross-compile | `make cross` | none | not run in CI |
 | 32-bit | `GOARCH=386 go test -count=1 ./...` | a host that executes `386` binaries (linux/amd64) | `fuzz-nightly.yml`, job `test-386` |
 | Interop | `make interop-pinned`, or `make interop` | Docker, a `bacnet-interop` checkout; `make interop-pinned` also needs `jq` | `interop.yml` |
+| Interop, BACnet/SC | `make interop-sc-pinned`, or `make interop-sc` | Docker, a `bacnet-interop` checkout (the fixture), `jq` for the pinned target | `interop.yml`, job BACnet/SC pinned release peer |
 | Dissector oracle | `make dissector` | `tshark` | `interop.yml` |
 | Recorded traffic, golden | part of `make test` | none | part of the unit tier |
 | Recorded traffic, the two captures over 50 MB | `make captures-extended` | network (kargs.net), 161 MB | not run in CI |
@@ -178,6 +179,8 @@ Left with sleeps as synchronisation, to be converted the same way:
 | `BACNET_INTEROP_ROOT` | `bacnet-interop` checkout; default is a sibling directory |
 | `BACNET_INTEROP_REQUIRED` | A missing image, fixture or Docker fails instead of skipping. Set by `make interop-required`, `make interop-pinned` and CI |
 | `BACNET_INTEROP_SKIP` | Skips all peer tests |
+| `BACNET_STACK_SC_IMAGE` | The BACnet/SC peer image of `scws/interop`; default `bacnet-interop-bacnet-stack-sc:local`, `none` skips |
+| `BACNET_SC_INTEROP_RESULTS` | `scws/interop` writes its results (interop-result-v1) to this file |
 | `BACNET_DISSECTOR_REQUIRED` | A missing `tshark` fails instead of skipping. Set by `make dissector` |
 | `BACNET_SERVER_FRAMES_DIR` | The server e2e tests write every datagram the server sends to this directory, one hex file per test. Set by the server dissector test |
 | `BACNET_CHAOS_SEED`, `BACNET_CHAOS_SCALE` | Pin the chaos seed and set its load |

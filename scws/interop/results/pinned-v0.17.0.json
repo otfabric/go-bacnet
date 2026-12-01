@@ -1,0 +1,358 @@
+{
+  "schemaVersion": "1.0",
+  "repository": "otfabric/go-bacnet",
+  "interopVersion": "v0.17.0",
+  "contractVersion": "1.2",
+  "gitSha": "41357a5df198b728c0b2bab575bd5d06332f5b3a",
+  "startedAt": "2026-12-01T11:49:30Z",
+  "finishedAt": "2026-12-01T11:51:18Z",
+  "gate": "go-bacnet",
+  "host": {
+    "arch": "arm64",
+    "os": "darwin"
+  },
+  "implementations": [
+    {
+      "name": "go-bacnet",
+      "upstream": "github.com/otfabric/go-bacnet (sc) and github.com/otfabric/go-bacnet/scws",
+      "version": "working tree",
+      "revision": "41357a5df198b728c0b2bab575bd5d06332f5b3a",
+      "license": "MIT",
+      "independent": false
+    },
+    {
+      "name": "bacnet-stack-sc",
+      "upstream": "bacnet-stack 1.7.0 apps/sc-hub and apps/server (BACDL=bsc), libwebsockets v4.3.10",
+      "version": "1.7.0",
+      "revision": "adapter v0.17.0",
+      "image": "ghcr.io/otfabric/bacnet-interop-bacnet-stack-sc@sha256:f667f8f8af224bd731cf9a88fb9a22f2032b85c9bb029ab7adde317035e968a1",
+      "license": "GPL-2.0-or-later WITH GCC-exception-2.0",
+      "independent": true
+    }
+  ],
+  "summary": {
+    "fail": 0,
+    "infra-error": 0,
+    "known-difference": 0,
+    "not-tested": 0,
+    "pass": 22,
+    "unsupported": 1
+  },
+  "reproduce": "make interop-sc-pinned",
+  "results": [
+    {
+      "id": "sc.direct-connect",
+      "title": "direct connection between two nodes (AB.4), with address resolution",
+      "suite": "independent",
+      "feature": "direct-connection",
+      "roles": {
+        "accepting": "bacnet-stack-sc",
+        "initiating": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "unsupported",
+      "durationMs": 0,
+      "reason": "go-bacnet implements no direct connection and no node switch (AB.4); bacnet-stack 1.7.0 has them (BACNET_SC_DIRECT_CONNECT_*)"
+    },
+    {
+      "id": "sc.header-options.none-exchanged",
+      "title": "header options on the connections to the peer's hub",
+      "suite": "independent",
+      "feature": "header-options",
+      "roles": {
+        "hub": "bacnet-stack-sc",
+        "node": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 0,
+      "reason": "no header option in either direction; no NAK and no malformed message"
+    },
+    {
+      "id": "sc.node-to-peer-hub.connect",
+      "title": "go-bacnet nodes connect to the peer's hub function (Connect-Request, Connect-Accept over TLS 1.3)",
+      "suite": "independent",
+      "feature": "hub-connector",
+      "roles": {
+        "hub": "bacnet-stack-sc",
+        "node": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 7,
+      "reason": "hub VMAC in Connect-Accept 025f20564224"
+    },
+    {
+      "id": "sc.node-to-peer-hub.disconnect",
+      "title": "the node's Close sends Disconnect-Request; the peer's hub answers Disconnect-ACK (AB.6.2.2)",
+      "suite": "independent",
+      "feature": "disconnect",
+      "roles": {
+        "hub": "bacnet-stack-sc",
+        "node": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 12,
+      "reason": "Disconnect-ACK after 1ms"
+    },
+    {
+      "id": "sc.node-to-peer-hub.failover",
+      "title": "a node whose primary hub is unreachable connects to the peer as its failover hub (AB.5.2)",
+      "suite": "independent",
+      "feature": "hub-connector",
+      "roles": {
+        "hub": "bacnet-stack-sc",
+        "node": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 34
+    },
+    {
+      "id": "sc.node-to-peer-hub.heartbeat",
+      "title": "the peer's hub answers the node's Heartbeat-Requests (AB.6.3); the connection stays up",
+      "suite": "independent",
+      "feature": "heartbeat",
+      "roles": {
+        "hub": "bacnet-stack-sc",
+        "node": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 4508,
+      "reason": "4 Heartbeat-Requests, 4 Heartbeat-ACKs in 4.5 s"
+    },
+    {
+      "id": "sc.node-to-peer-hub.node-to-node",
+      "title": "a go-bacnet client reads a go-bacnet server on another node, forwarded by the peer's hub (unicast and broadcast)",
+      "suite": "independent",
+      "feature": "hub-forwarding",
+      "roles": {
+        "client": "go-bacnet",
+        "hub": "bacnet-stack-sc",
+        "server": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 29
+    },
+    {
+      "id": "sc.node-to-peer-hub.read-peer-device",
+      "title": "a go-bacnet client discovers (Who-Is broadcast, I-Am) and reads the peer device through the peer's hub",
+      "suite": "independent",
+      "feature": "encapsulated-npdu",
+      "roles": {
+        "client": "go-bacnet",
+        "hub": "bacnet-stack-sc",
+        "server": "bacnet-stack-sc"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 22
+    },
+    {
+      "id": "sc.node-to-peer-hub.recovery",
+      "title": "the node reconnects after the peer's hub function restarts",
+      "suite": "independent",
+      "feature": "reconnect",
+      "roles": {
+        "hub": "bacnet-stack-sc",
+        "node": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 1055,
+      "reason": "reconnected: [admitted conn 1] [closed conn 1: scws: failed to get reader: failed to read frame header: EOF] [admitted conn 2] "
+    },
+    {
+      "id": "sc.peer-device-to-consumer-hub.connect",
+      "title": "the peer's node connects to the go-bacnet hub function (TLS 1.3, Connect-Request, Connect-Accept)",
+      "suite": "independent",
+      "feature": "hub-function",
+      "roles": {
+        "hub": "go-bacnet",
+        "node": "bacnet-stack-sc"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 0,
+      "reason": "device VMAC 92776c03fd9e, Device UUID f098d221-b404-20e2-fd6b-d246765ca0c7 (claimed); the hub verified TLS 1.3 and the certificate"
+    },
+    {
+      "id": "sc.peer-device-to-consumer-hub.disconnect",
+      "title": "the go-bacnet hub function's Close sends Disconnect-Request; the peer node answers Disconnect-ACK (AB.6.2.3)",
+      "suite": "independent",
+      "feature": "disconnect",
+      "roles": {
+        "hub": "go-bacnet",
+        "node": "bacnet-stack-sc"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 1
+    },
+    {
+      "id": "sc.peer-device-to-consumer-hub.heartbeat",
+      "title": "the go-bacnet hub function answers the peer node's Heartbeat-Request (AB.6.3; the peer's heartbeat timeout is 60 s)",
+      "suite": "independent",
+      "feature": "heartbeat",
+      "roles": {
+        "hub": "go-bacnet",
+        "node": "bacnet-stack-sc"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 60683
+    },
+    {
+      "id": "sc.peer-device-to-consumer-hub.read",
+      "title": "a go-bacnet client discovers and reads the peer device through the go-bacnet hub function",
+      "suite": "independent",
+      "feature": "hub-forwarding",
+      "roles": {
+        "client": "go-bacnet",
+        "hub": "go-bacnet",
+        "server": "bacnet-stack-sc"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 25
+    },
+    {
+      "id": "sc.peer-device-to-consumer-hub.recovery",
+      "title": "the peer node reconnects to a go-bacnet hub function restarted on the same port",
+      "suite": "independent",
+      "feature": "reconnect",
+      "roles": {
+        "hub": "go-bacnet",
+        "node": "bacnet-stack-sc"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 64
+    },
+    {
+      "id": "sc.regression.node-to-own-hub",
+      "title": "go-bacnet client and server on two go-bacnet nodes through a go-bacnet hub function (regression)",
+      "suite": "regression",
+      "feature": "hub-forwarding",
+      "roles": {
+        "client": "go-bacnet",
+        "hub": "go-bacnet",
+        "server": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 26
+    },
+    {
+      "id": "sc.tls-negative.consumer-hub-refuses-peer-expired",
+      "title": "the go-bacnet hub function refuses the peer's node whose certificate has expired (AB.7.4 (b))",
+      "suite": "independent",
+      "feature": "certificate-validation",
+      "roles": {
+        "hub": "go-bacnet",
+        "node": "bacnet-stack-sc"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 15166
+    },
+    {
+      "id": "sc.tls-negative.consumer-hub-refuses-peer-other-ca",
+      "title": "the go-bacnet hub function refuses the peer's node whose certificate another CA signed (AB.7.4 (d))",
+      "suite": "independent",
+      "feature": "certificate-validation",
+      "roles": {
+        "hub": "go-bacnet",
+        "node": "bacnet-stack-sc"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 15377
+    },
+    {
+      "id": "sc.tls-negative.consumer-node-refuses-peer-hub-other-ca",
+      "title": "a go-bacnet node refuses the peer's hub whose certificate another CA signed (AB.7.4 (d))",
+      "suite": "independent",
+      "feature": "certificate-validation",
+      "roles": {
+        "hub": "bacnet-stack-sc",
+        "node": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 467
+    },
+    {
+      "id": "sc.tls-negative.peer-hub-refuses-expired",
+      "title": "the peer's hub refuses a go-bacnet node whose certificate has expired (AB.7.4 (b))",
+      "suite": "independent",
+      "feature": "certificate-validation",
+      "roles": {
+        "hub": "bacnet-stack-sc",
+        "node": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 2025,
+      "reason": "node refused: scws: dial wss://127.0.0.1:60630/: failed to WebSocket dial: failed to send handshake request: Get \"https://127.0.0.1:60630/\": remote error: tls: expired certificate"
+    },
+    {
+      "id": "sc.tls-negative.peer-hub-refuses-no-certificate",
+      "title": "the peer's hub refuses a client that presents no certificate (mutual authentication, AB.7.4)",
+      "suite": "independent",
+      "feature": "mutual-authentication",
+      "roles": {
+        "hub": "bacnet-stack-sc",
+        "node": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 13,
+      "reason": "refused: scws: dial wss://127.0.0.1:60630/: failed to WebSocket dial: failed to send handshake request: Get \"https://127.0.0.1:60630/\": remote error: tls: certificate required"
+    },
+    {
+      "id": "sc.tls-negative.peer-hub-refuses-other-ca",
+      "title": "the peer's hub refuses a go-bacnet node whose certificate another CA signed (AB.7.4 (d))",
+      "suite": "independent",
+      "feature": "certificate-validation",
+      "roles": {
+        "hub": "bacnet-stack-sc",
+        "node": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 2025,
+      "reason": "node refused: scws: dial wss://127.0.0.1:60630/: failed to WebSocket dial: failed to send handshake request: Get \"https://127.0.0.1:60630/\": remote error: tls: unknown certificate authority"
+    },
+    {
+      "id": "sc.tls.peer-hub-tls12-capability",
+      "title": "capability record: the TLS versions other than 1.3 the peer's hub accepts (a local matter, AB.7.4)",
+      "suite": "independent",
+      "feature": "tls-version",
+      "roles": {
+        "hub": "bacnet-stack-sc",
+        "node": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 3,
+      "reason": "the peer's hub accepts BACnet/SC over TLS 1.2 as well as 1.3; go-bacnet negotiates TLS 1.3 only"
+    },
+    {
+      "id": "sc.tls.peer-hub-tls13",
+      "title": "the peer's hub negotiates TLS 1.3 and answers Connect-Request with Connect-Accept",
+      "suite": "independent",
+      "feature": "tls-version",
+      "roles": {
+        "hub": "bacnet-stack-sc",
+        "node": "go-bacnet"
+      },
+      "platform": "darwin/arm64",
+      "outcome": "pass",
+      "durationMs": 4
+    }
+  ]
+}

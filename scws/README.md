@@ -79,6 +79,11 @@ golangci-lint, govulncheck, `go test -race`). The module requires a published
 go-bacnet release (`go.mod`, no `replace`), so the tests run against that
 release, not against the repository's working tree.
 
+Interop: `scws/interop` (build tag `interop`) runs the node and the hub
+function against bacnet-stack 1.7.0's BACnet/SC hub and node
+(`make interop-sc-pinned`; INTEROP.md "BACnet/SC"). It builds against the
+working tree of both modules through a temporary `go.work`.
+
 Releases: tagged `scws/vX.Y.Z` by the repository's release workflow
 (module `scws`), after the go-bacnet release this module requires. Notes in
 [RELEASE.md](RELEASE.md).
