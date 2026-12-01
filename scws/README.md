@@ -44,7 +44,9 @@ The node verifies the TLS state and the subprotocol of every connection
 again, whatever a transport did.
 
 Tests: `make test-scws` in the repository root (vet, staticcheck,
-golangci-lint, govulncheck, `go test -race`).
+golangci-lint, govulncheck, `go test -race`). The module requires a published
+go-bacnet release (`go.mod`, no `replace`), so the tests run against that
+release, not against the repository's working tree.
 
 Releases: tagged `scws/vX.Y.Z` by the repository's release workflow
 (module `scws`), after the go-bacnet release this module requires. Notes in
