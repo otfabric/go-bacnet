@@ -9,7 +9,7 @@ PKGS     := ./...
 DOCSYNC_VERSION := v0.4.0
 FUZZTIME ?= 5s
 
-.PHONY: help test test-race chaos vet lint lint-ci fmt tidy vuln coverage coverage-check coverage-pkg-check e2e check fuzz fuzz-list bench cross imports interop interop-required interop-pinned dissector clean docs-check captures-fetch captures-extended captures-generate captures-report
+.PHONY: help test test-scws test-race chaos vet lint lint-ci fmt tidy vuln coverage coverage-check coverage-pkg-check e2e check fuzz fuzz-list bench cross imports interop interop-required interop-pinned dissector clean docs-check captures-fetch captures-extended captures-generate captures-report
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_.-]+:.*## / {printf "%-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -46,9 +46,10 @@ fmt: ## Format Go sources
 	@gofmt -w .
 	@go fmt $(PKGS)
 
-tidy: ## Tidy go.mod / go.sum
+tidy: ## Tidy go.mod / go.sum (and those of the scws module)
 	@echo "Running go mod tidy..."
 	@go mod tidy
+	@cd scws && go mod tidy
 
 vuln: ## Run govulncheck
 	@echo "Running govulncheck..."
@@ -58,9 +59,10 @@ vuln: ## Run govulncheck
 # The percentage gate also excludes internal/fixtures: corpus tests still run
 # (and cover codecs/client via fixtures_test), but the loader's Root() walk is
 # environment-sensitive (BACNET_INTEROP_ROOT short-circuits) and pulled CI
-# below 90% while local sibling checkouts measured ~90.2%.
+# below 90% while local sibling checkouts measured ~90.2%. internal/sctest is
+# test infrastructure of sc (certificates, an in-memory TLS pipe).
 COVER_TEST_PKGS := $(shell go list ./... | grep -v '/examples/' | grep -v '/interop$$')
-COVER_GATE_PKGS := $(shell go list ./... | grep -v '/examples/' | grep -v '/interop$$' | grep -v '/e2e$$' | grep -v '/internal/fixtures$$' | grep -v '/internal/leak$$')
+COVER_GATE_PKGS := $(shell go list ./... | grep -v '/examples/' | grep -v '/interop$$' | grep -v '/e2e$$' | grep -v '/internal/fixtures$$' | grep -v '/internal/leak$$' | grep -v '/internal/sctest$$')
 COVERAGE_MIN ?= 90
 # Per-package floor (TEST-012); needs the -coverpkg coverage.out of `make coverage`.
 COVER_PKG_MIN := 85
@@ -80,6 +82,13 @@ coverage-pkg-check: coverage ## Fail when a package is below COVER_PKG_MIN
 	END { for (k in n) { p = k; sub(/\/[^\/]*$$/, "", p); s[p] += n[k]; if (k in h) c[p] += n[k] } \
 	for (p in s) { v = 100 * c[p] / s[p]; if (v < m) { printf "%s: %.1f%% < %s%%\n", p, v, m; bad = 1 } } exit bad }' coverage.out
 
+# The nested module scws (BACnet/SC over coder/websocket, docs/adr/0001) is
+# not part of ./... : it has a go.mod, dependencies and tests of its own.
+test-scws: ## Vet, lint, scan and test the scws module (with -race)
+	@echo "Testing the scws module..."
+	@cd scws && go vet ./... && staticcheck ./... && golangci-lint run --config ../.golangci.yml ./... && \
+	  govulncheck ./... && go test -count=1 -race -cover ./...
+
 e2e: ## End-to-end suite: the client against a device over loopback UDP
 	@go test -count=1 -race ./e2e
 
@@ -90,7 +99,7 @@ imports: ## Enforce package import boundaries
 # Packages that own native fuzz targets. Discovery avoids hand-maintained name
 # lists and always uses ^Name$ so -fuzz never matches a longer sibling
 # (e.g. FuzzDecodeWritePropertyMultiple vs …Error).
-FUZZ_PKGS ?= . ./bvlc ./apdu ./npdu ./service ./client ./server ./bbmd ./internal/bvlcsc
+FUZZ_PKGS ?= . ./bvlc ./apdu ./npdu ./service ./client ./server ./bbmd ./internal/bvlcsc ./sc
 
 fuzz: ## Run short fuzz targets (override FUZZTIME; nightly uses 5m)
 	@echo "Fuzzing (FUZZTIME=$(FUZZTIME))..."
@@ -185,7 +194,7 @@ captures-report: ## Rewrite testdata/captures/report/*.json from the golden suit
 docs-check: ## Check that the documents agree with the code (docsync)
 	@go run github.com/otfabric/docsync@$(DOCSYNC_VERSION) check .
 
-check: fmt tidy vet lint lint-ci vuln test test-race coverage coverage-pkg-check imports docs-check ## Aggregate local release checks (includes CI linters)
+check: fmt tidy vet lint lint-ci vuln test test-race coverage coverage-pkg-check imports test-scws docs-check ## Aggregate local release checks (includes CI linters)
 	@echo "check: ok"
 
 clean: ## Remove coverage artifacts and test cache

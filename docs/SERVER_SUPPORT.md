@@ -196,6 +196,14 @@ Limits:
 
 Without a BBMD the server answers every BBMD function with its NAK.
 
+## BACnet/SC (`sc`)
+
+| Capability | Clause | Support | Evidence | Notes |
+|---|---|---|---|---|
+| Node with hub connector as the server's transport | AB.5.2, AB.6 | Partial | Internal e2e, Unit | `server.WithTransport(node)`; primary and failover hub, heartbeat, disconnect, VMAC collision. Against scripted hubs only: no independent BACnet/SC implementation tested yet |
+| Hub function, direct connections, node switch | AB.4, AB.5.3 | Not implemented | — | |
+| Network Port object of a BACnet/SC port | 12.56 | Not implemented | — | The node is configured in code only |
+
 ## Verification
 
 | Check | Scope |

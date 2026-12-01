@@ -22,9 +22,10 @@ jobs:
       # Attribute coverage across packages, as `make coverage` does: the
       # server's objects are exercised by the server and e2e tests. Same
       # list as COVER_GATE_PKGS in the Makefile (examples, interop, e2e and
-      # the test helpers internal/fixtures and internal/leak are excluded).
+      # the test helpers internal/fixtures, internal/leak and internal/sctest
+      # are excluded).
       coverpkg: >-
-        github.com/otfabric/go-bacnet,github.com/otfabric/go-bacnet/apdu,github.com/otfabric/go-bacnet/bbmd,github.com/otfabric/go-bacnet/bip,github.com/otfabric/go-bacnet/bvlc,github.com/otfabric/go-bacnet/client,github.com/otfabric/go-bacnet/device,github.com/otfabric/go-bacnet/internal/bvlcsc,github.com/otfabric/go-bacnet/internal/clock,github.com/otfabric/go-bacnet/internal/diag,github.com/otfabric/go-bacnet/internal/faulty,github.com/otfabric/go-bacnet/internal/imports,github.com/otfabric/go-bacnet/internal/link,github.com/otfabric/go-bacnet/internal/segment,github.com/otfabric/go-bacnet/internal/virtual,github.com/otfabric/go-bacnet/npdu,github.com/otfabric/go-bacnet/server,github.com/otfabric/go-bacnet/server/object,github.com/otfabric/go-bacnet/service
+        github.com/otfabric/go-bacnet,github.com/otfabric/go-bacnet/apdu,github.com/otfabric/go-bacnet/bbmd,github.com/otfabric/go-bacnet/bip,github.com/otfabric/go-bacnet/bvlc,github.com/otfabric/go-bacnet/client,github.com/otfabric/go-bacnet/device,github.com/otfabric/go-bacnet/internal/bvlcsc,github.com/otfabric/go-bacnet/internal/clock,github.com/otfabric/go-bacnet/internal/diag,github.com/otfabric/go-bacnet/internal/faulty,github.com/otfabric/go-bacnet/internal/imports,github.com/otfabric/go-bacnet/internal/link,github.com/otfabric/go-bacnet/internal/segment,github.com/otfabric/go-bacnet/internal/virtual,github.com/otfabric/go-bacnet/npdu,github.com/otfabric/go-bacnet/sc,github.com/otfabric/go-bacnet/server,github.com/otfabric/go-bacnet/server/object,github.com/otfabric/go-bacnet/service
       fuzz-time: 10s
       codecov-name: go-bacnet
       go-versions: '["1.26", "1.27"]'
@@ -75,3 +76,25 @@ jobs:
             coverage.txt
           retention-days: 30
           if-no-files-found: ignore
+
+  # The nested module scws: the BACnet/SC WebSocket transport over
+  # github.com/coder/websocket, with a go.mod of its own (docs/adr/0001).
+  scws:
+    name: scws (BACnet/SC WebSocket transport)
+    runs-on: ubuntu-latest
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: scws/go.mod
+          check-latest: true
+          cache-dependency-path: scws/go.sum
+      - name: Install linters
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/v2.15.0/install.sh | sh -s -- -b "$(go env GOPATH)/bin" v2.15.0
+      - name: Vet, lint, scan and test
+        run: make test-scws

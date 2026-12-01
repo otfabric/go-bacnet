@@ -1,5 +1,36 @@
 # go-bacnet Releases
 
+## v0.16.0
+
+**Date:** 2026-12-01
+**Previous release:** v0.15.0
+
+Requires **Go 1.26+**. Interop pin unchanged: [`bacnet-interop` v0.14.0](https://github.com/otfabric/bacnet-interop/releases/tag/v0.14.0). The first BACnet/SC datalink: a node with its hub connector, usable as the transport of the client and the server. All API changes are additive; the BACnet/IP client and server behave as in v0.15.0. Its WebSocket transport is the new nested module `github.com/otfabric/go-bacnet/scws` (its own [RELEASE.md](scws/RELEASE.md), tagged `scws/v0.1.0` after this release); this module keeps no dependency ([docs/adr/0001](docs/adr/0001-bacnet-sc-transport-and-security.md)). Not yet run against an independent BACnet/SC implementation.
+
+### Added
+
+- Package `sc`, a BACnet/SC node (ANSI/ASHRAE 135-2024 Annex AB, written from Addendum 135-2016bj, its errata of 2020-07-06 and Addendum 135-2020cp). `sc.NewNode(sc.NodeConfig)` keeps one hub connection, to the primary hub function when it can and to the failover one while it cannot, retrying the primary meanwhile (AB.5.2); the connect wait, disconnect wait and heartbeat timers and the reconnect timeout doubling up to `sc.MaxReconnect` (AB.6); local and remote disconnection; a new Random-48 VMAC after a NODE_DUPLICATE_VMAC NAK. The application supplies the Device UUID; the node owns the VMAC.
+- `*sc.Node` implements `bip.Transport`: `client.WithTransport(node)` and `server.WithTransport(node)` run the client and the server over BACnet/SC. Original-Unicast-NPDU and Original-Broadcast-NPDU go out as Encapsulated-NPDUs; received NPDUs come back as Annex J frames from the originating VMAC, carried in a `bip.Endpoint` (`sc.VMAC.Endpoint`, `sc.VMACOf`). Bounded send and receive queues, a write timeout, `sc.ErrNotConnected`, `sc.ErrQueueFull`, `sc.ErrTooLong`, `sc.ErrUnsupportedFunction`.
+- `sc.TLSConfig(*tls.Config)`: a BACnet/SC configuration from the application's credentials, enforcing AB.7.4 (TLS 1.3 only, mutual authentication, the peer's certificate signed directly by a configured CA, no host name check); the application's own `VerifyPeerCertificate` and `VerifyConnection` run after it and cannot weaken it. `sc.VerifyState` checks a connection state; the node checks every connection again, and its subprotocol, before any BVLC message.
+- Answers as AB.3 asks: BVLC-Result NAKs for messages the codec refuses, HEADER_NOT_UNDERSTOOD for a destination option that must be understood, OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED for Address-Resolution, BVLC_PROPRIETARY_FUNCTION_UNKNOWN for a Proprietary-Message, Advertisements, Heartbeat-ACKs, Disconnect-ACKs; a unicast from the hub for another VMAC is dropped (AB.5.4).
+- Security-relevant facts (policy 1.7, OBS-R02) to `sc.NodeConfig.Observer`: `sc.FactAdmitted`, `FactRefused`, `FactClosed`, `FactVMAC`, `FactNAKReceived`, `FactNAKSent`, `FactMalformed`, `FactLimit`, each with `sc.ConnInfo` (connection ID, URI, the verified hub certificate, the hub's claimed VMAC and Device UUID). The node's one decision point (SEC-R02) is the application's check of the hub certificate in its `tls.Config`.
+- `sc.Dialer` and `sc.Conn`: the WebSocket transport interface the node uses, implemented by `scws.Dialer`.
+
+### Fixed
+
+- `internal/bvlcsc`: a BVLC-Result NAK may name a BVLC function the codec does not know: it is the NAK BVLC_FUNCTION_UNKNOWN answers such a message with (AB.3.1.5). The codec refused to encode or parse one; an ACK for an unknown function is still refused.
+
+### Documentation
+
+- LIMITATIONS.md "BACnet/SC" (no hub function, direct connections or Network Port object; no header option understood; not yet checked against the 135-2024 text itself or against an independent implementation), SECURITY.md "BACnet/SC", API.md "BACnet/SC", ERRORS.md "BACnet/SC errors", OBSERVABILITY.md, ARCHITECTURE.md, TESTING.md, INTEROP.md, README.md, docs/CLIENT_SUPPORT.md, docs/CLIENT_PROFILE.md and docs/SERVER_SUPPORT.md; docs/api regenerated.
+
+### Tests
+
+- `sc` at 100% statement coverage in `testing/synctest` bubbles against scripted hub functions over in-memory TLS 1.3 pipes (`internal/sctest`): connection, VMAC collision, refusals, heartbeat, both disconnections, failover and the primary's return, reconnect back-off, every message a hub may send, TLS refusals (other CA, expired, self-signed, no client certificate, TLS 1.2, a transport that ignores the configuration), queue limits and allocation budgets (one buffer per message each way). `TestNodeAsDatalink`: the client discovers and reads the server over two nodes of one hub. `FuzzNodeHandle` in `make fuzz`. Import boundaries for `sc` and `internal/sctest`.
+- CI: a job for the `scws` module (`make test-scws`); `sc` in the coverage list. The release workflow takes a `module` input (`go-bacnet` or `scws`).
+
+---
+
 ## v0.15.0
 
 **Date:** 2026-11-30

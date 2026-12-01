@@ -1,0 +1,806 @@
+// SPDX-License-Identifier: MIT
+
+package sc
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/otfabric/go-bacnet"
+	"github.com/otfabric/go-bacnet/bip"
+	"github.com/otfabric/go-bacnet/bvlc"
+	"github.com/otfabric/go-bacnet/internal/bvlcsc"
+)
+
+// Defaults of NodeConfig.
+const (
+	// DefaultConnectWait is the recommended connect wait timeout (AB.6.2).
+	DefaultConnectWait = 10 * time.Second
+	// DefaultDisconnectWait is the disconnect wait timeout, a local matter
+	// (AB.6.2).
+	DefaultDisconnectWait = 10 * time.Second
+	// DefaultHeartbeat is the heartbeat timeout (AB.6.3).
+	DefaultHeartbeat = 60 * time.Second
+	// DefaultReconnect is the minimum reconnect timeout (AB.6.1).
+	DefaultReconnect = 10 * time.Second
+	// MaxReconnect is the bound of the increasing reconnect timeout
+	// (AB.6.1).
+	MaxReconnect = 600 * time.Second
+	// DefaultMaxNPDULength is the NPDU size every hub function forwards
+	// (AB.5.1).
+	DefaultMaxNPDULength = 1497
+	// DefaultMaxBVLCLength is a message with a DefaultMaxNPDULength NPDU,
+	// both virtual addresses and the 4192 octets of header options a hub
+	// function forwards (AB.5.1): 4 + 6 + 6 + 4192 + 1497.
+	DefaultMaxBVLCLength = 5705
+	// DefaultQueue is the length of the send and receive queues.
+	DefaultQueue = 128
+	// DefaultWriteTimeout bounds one write to the transport.
+	DefaultWriteTimeout = 10 * time.Second
+)
+
+// NodeConfig configures a Node.
+type NodeConfig struct {
+	// DeviceUUID is the device's Device UUID (AB.1.5.3), generated before
+	// the first deployment and stored by the application. Required.
+	DeviceUUID DeviceUUID
+	// PrimaryHubURI is the "wss" URI of the primary hub function
+	// (AB.5.4). Required.
+	PrimaryHubURI string
+	// FailoverHubURI is the "wss" URI of the failover hub function, empty
+	// when there is none (AB.5.4).
+	FailoverHubURI string
+	// TLS holds the operational credentials; see TLSConfig, which the node
+	// applies to it. Required.
+	TLS *tls.Config
+	// Dialer opens the WebSocket connections, for example
+	// github.com/otfabric/go-bacnet/scws. Required.
+	Dialer Dialer
+
+	// ConnectWait is the connect wait timeout (AB.6.2), also the bound of
+	// opening the WebSocket connection. Default DefaultConnectWait.
+	ConnectWait time.Duration
+	// DisconnectWait is the disconnect wait timeout (AB.6.2). Default
+	// DefaultDisconnectWait.
+	DisconnectWait time.Duration
+	// Heartbeat is the heartbeat timeout (AB.6.3): a Heartbeat-Request is
+	// sent when nothing was received for this long, and the connection is
+	// closed as failed when nothing arrives for this long after it.
+	// Default DefaultHeartbeat.
+	Heartbeat time.Duration
+	// Reconnect is the minimum reconnect timeout (AB.6.1); it doubles
+	// after each unsuccessful attempt up to MaxReconnect. Default
+	// DefaultReconnect.
+	Reconnect time.Duration
+	// WriteTimeout bounds one write to the transport; a write that takes
+	// longer ends the connection. Default DefaultWriteTimeout.
+	WriteTimeout time.Duration
+
+	// MaxBVLCLength and MaxNPDULength are the node's limits, sent in its
+	// Connect-Request and Advertisements (AB.2.8.1, AB.2.10.1). A longer
+	// message received ends the connection (the transport's read limit);
+	// a longer NPDU is not sent (ErrTooLong). Defaults
+	// DefaultMaxBVLCLength and DefaultMaxNPDULength.
+	MaxBVLCLength, MaxNPDULength int
+
+	// SendQueue and ReceiveQueue bound the messages waiting for the
+	// transport and for Recv. A full queue refuses a message (FactLimit).
+	// Default DefaultQueue.
+	SendQueue, ReceiveQueue int
+
+	// Observer receives the node's security-relevant facts (Fact),
+	// synchronously, on the goroutine that detected the fact: the hub
+	// connector (connection facts), the connection's reader (NAKs,
+	// malformed messages, receive limits) or the caller of Send (send
+	// limits). It must return at once; what it delays is that goroutine.
+	// Its return, a panic or runtime.Goexit in it, and a change to its
+	// argument change nothing the node does. Facts are not queued.
+	Observer func(Fact)
+
+	// Rand is the source of Random-48 VMACs; crypto/rand.Reader when nil.
+	Rand io.Reader
+}
+
+func (c *NodeConfig) normalize() (*tls.Config, error) {
+	if c.DeviceUUID.IsZero() {
+		return nil, errors.New("sc: NodeConfig.DeviceUUID is zero")
+	}
+	if err := checkHubURI(c.PrimaryHubURI); err != nil {
+		return nil, fmt.Errorf("sc: NodeConfig.PrimaryHubURI: %w", err)
+	}
+	if c.FailoverHubURI != "" {
+		if err := checkHubURI(c.FailoverHubURI); err != nil {
+			return nil, fmt.Errorf("sc: NodeConfig.FailoverHubURI: %w", err)
+		}
+	}
+	if c.Dialer == nil {
+		return nil, errors.New("sc: NodeConfig.Dialer is nil")
+	}
+	cfg, err := TLSConfig(c.TLS)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range []*time.Duration{&c.ConnectWait, &c.DisconnectWait, &c.Heartbeat, &c.Reconnect, &c.WriteTimeout} {
+		if *d < 0 {
+			return nil, errors.New("sc: NodeConfig: negative timeout")
+		}
+	}
+	def(&c.ConnectWait, DefaultConnectWait)
+	def(&c.DisconnectWait, DefaultDisconnectWait)
+	def(&c.Heartbeat, DefaultHeartbeat)
+	def(&c.Reconnect, DefaultReconnect)
+	def(&c.WriteTimeout, DefaultWriteTimeout)
+	if c.Reconnect > MaxReconnect {
+		c.Reconnect = MaxReconnect
+	}
+	for _, n := range []*int{&c.MaxBVLCLength, &c.MaxNPDULength, &c.SendQueue, &c.ReceiveQueue} {
+		if *n < 0 {
+			return nil, errors.New("sc: NodeConfig: negative limit")
+		}
+	}
+	defInt(&c.MaxBVLCLength, DefaultMaxBVLCLength)
+	defInt(&c.MaxNPDULength, DefaultMaxNPDULength)
+	defInt(&c.SendQueue, DefaultQueue)
+	defInt(&c.ReceiveQueue, DefaultQueue)
+	if c.MaxBVLCLength > 0xFFFF || c.MaxNPDULength > 0xFFFF {
+		return nil, errors.New("sc: NodeConfig: Max-BVLC-Length and Max-NPDU-Length are at most 65535")
+	}
+	if c.MaxBVLCLength < c.MaxNPDULength+4 {
+		return nil, errors.New("sc: NodeConfig: MaxBVLCLength cannot carry an NPDU of MaxNPDULength")
+	}
+	return cfg, nil
+}
+
+func def(d *time.Duration, v time.Duration) {
+	if *d == 0 {
+		*d = v
+	}
+}
+
+func defInt(n *int, v int) {
+	if *n == 0 {
+		*n = v
+	}
+}
+
+// checkHubURI accepts a "wss" URI with a host (AB.5.4, AB.7.2).
+func checkHubURI(s string) error {
+	u, err := url.Parse(s)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "wss" {
+		return fmt.Errorf("scheme %q is not \"wss\" (WEBSOCKET_SCHEME_NOT_SUPPORTED)", u.Scheme)
+	}
+	if u.Host == "" {
+		return errors.New("no host")
+	}
+	return nil
+}
+
+// HubStatus is the state of a node's hub connection (AB.2.8.1).
+type HubStatus uint8
+
+// Hub connection states (AB.2.8.1).
+const (
+	HubNotConnected HubStatus = iota
+	HubPrimary
+	HubFailover
+)
+
+func (s HubStatus) String() string {
+	switch s {
+	case HubNotConnected:
+		return "not-connected"
+	case HubPrimary:
+		return "primary"
+	case HubFailover:
+		return "failover"
+	default:
+		return "unknown"
+	}
+}
+
+// Node is a BACnet/SC node (AB.1.1): the BVLL entity and its hub
+// connector, which keeps one hub connection to the primary hub function,
+// or to the failover hub function while the primary is unreachable
+// (AB.5.2). It does not accept or initiate direct connections (AB.4):
+// Address-Resolution is answered with a NAK
+// OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED.
+//
+// A Node is the data link of a client or server: it implements
+// bip.Transport (client.WithTransport, server.WithTransport). Each node
+// is presented as the endpoint VMAC.Endpoint of its VMAC; frames are
+// Annex J Original-Unicast-NPDU and Original-Broadcast-NPDU, translated
+// to and from Encapsulated-NPDU messages. Data options are neither passed
+// up nor sent.
+type Node struct {
+	cfg   NodeConfig
+	tls   *tls.Config
+	roots *x509.CertPool
+	now   func() time.Time
+	obs   observer
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+	// wg counts the goroutines that end a replaced failover connection.
+	wg sync.WaitGroup
+
+	ids   atomic.Uint64
+	msgID atomic.Uint32
+
+	mu      sync.Mutex
+	vmac    VMAC
+	cur     *peer
+	status  HubStatus
+	changed chan struct{} // closed and replaced when cur or status changes
+	closed  bool
+
+	recv chan bip.InboundPacket
+}
+
+// NewNode validates cfg and starts the node's hub connector, which
+// connects to the primary hub function at once.
+func NewNode(cfg NodeConfig) (*Node, error) {
+	tlsCfg, err := cfg.normalize()
+	if err != nil {
+		return nil, err
+	}
+	v, err := RandomVMAC(cfg.Rand)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	n := &Node{
+		cfg:     cfg,
+		tls:     tlsCfg,
+		roots:   tlsCfg.RootCAs,
+		now:     clock(tlsCfg.Time),
+		obs:     observer(cfg.Observer),
+		ctx:     ctx,
+		cancel:  cancel,
+		done:    make(chan struct{}),
+		vmac:    v,
+		changed: make(chan struct{}),
+		recv:    make(chan bip.InboundPacket, cfg.ReceiveQueue),
+	}
+	go n.connector()
+	return n, nil
+}
+
+// VMAC returns the node's current VMAC. It changes after a VMAC collision
+// (FactVMAC).
+func (n *Node) VMAC() VMAC {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.vmac
+}
+
+// Status returns the state of the hub connection.
+func (n *Node) Status() HubStatus {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.status
+}
+
+// WaitConnected waits until the node has a hub connection, ctx ends or the
+// node is closed.
+func (n *Node) WaitConnected(ctx context.Context) error {
+	for {
+		n.mu.Lock()
+		st, ch, closed := n.status, n.changed, n.closed
+		n.mu.Unlock()
+		switch {
+		case closed:
+			return ErrClosed
+		case st != HubNotConnected:
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// Close disconnects the hub connection (Disconnect-Request, then waits up
+// to the disconnect wait timeout for its answer) and stops the node.
+func (n *Node) Close() error {
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		<-n.done
+		return nil
+	}
+	n.closed = true
+	close(n.changed)
+	n.changed = make(chan struct{})
+	n.mu.Unlock()
+	n.cancel()
+	<-n.done
+	n.wg.Wait()
+	return nil
+}
+
+func (n *Node) setCurrent(p *peer, st HubStatus) {
+	n.mu.Lock()
+	n.cur, n.status = p, st
+	close(n.changed)
+	n.changed = make(chan struct{})
+	n.mu.Unlock()
+}
+
+func (n *Node) nextMsgID() uint16 { return uint16(n.msgID.Add(1)) }
+
+// connector is the hub connector (AB.5.2): it keeps one hub connection,
+// to the primary hub function when it can, to the failover hub function
+// while it cannot, retrying the primary meanwhile.
+func (n *Node) connector() {
+	defer close(n.done)
+	delay := n.cfg.Reconnect
+	for n.ctx.Err() == nil {
+		if p := n.connect(n.cfg.PrimaryHubURI); p != nil {
+			delay = n.cfg.Reconnect
+			n.serve(p, HubPrimary)
+			// A lost primary hub connection is re-established first,
+			// after the reconnect timeout (AB.5.2, AB.6.1).
+			n.wait(delay)
+			continue
+		}
+		if n.cfg.FailoverHubURI != "" && n.ctx.Err() == nil {
+			if p := n.connect(n.cfg.FailoverHubURI); p != nil {
+				delay = n.cfg.Reconnect
+				if primary := n.serveFailover(p); primary != nil {
+					n.serve(primary, HubPrimary)
+					n.wait(delay)
+				}
+				continue
+			}
+		}
+		n.wait(delay)
+		if delay *= 2; delay > MaxReconnect {
+			delay = MaxReconnect
+		}
+	}
+}
+
+// wait sleeps for d or until the node is closed.
+func (n *Node) wait(d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-n.ctx.Done():
+	}
+}
+
+// serve runs an established hub connection until it ends.
+func (n *Node) serve(p *peer, st HubStatus) {
+	n.setCurrent(p, st)
+	go n.heartbeat(p)
+	go n.read(p)
+	select {
+	case <-p.ctx.Done():
+	case <-n.ctx.Done():
+		n.disconnect(p)
+	}
+	n.closedHub(p)
+}
+
+// serveFailover runs the failover hub connection and retries the primary
+// hub every reconnect timeout (AB.5.2). It returns the primary hub
+// connection once it is established, and terminates the failover one
+// meanwhile; nil when the failover connection ended first.
+func (n *Node) serveFailover(p *peer) *peer {
+	n.setCurrent(p, HubFailover)
+	go n.heartbeat(p)
+	go n.read(p)
+	var primary *peer
+	delay := n.cfg.Reconnect
+	t := time.NewTimer(delay)
+	defer t.Stop()
+	for primary == nil {
+		select {
+		case <-p.ctx.Done():
+			n.closedHub(p)
+			return nil
+		case <-n.ctx.Done():
+			n.disconnect(p)
+			n.closedHub(p)
+			return nil
+		case <-t.C:
+			if primary = n.connect(n.cfg.PrimaryHubURI); primary == nil {
+				if delay *= 2; delay > MaxReconnect {
+					delay = MaxReconnect
+				}
+				t.Reset(delay)
+			}
+		}
+	}
+	// The primary hub connection is restored: the failover one is
+	// terminated (AB.5.2), while the primary one is served.
+	n.setCurrent(primary, HubPrimary)
+	n.wg.Add(1)
+	go func() {
+		defer n.wg.Done()
+		n.disconnect(p)
+		n.obs.observe(Fact{Kind: FactClosed, Conn: p.info, Err: p.reason()})
+	}()
+	return primary
+}
+
+// closedHub records the end of the current hub connection p.
+func (n *Node) closedHub(p *peer) {
+	err := p.reason()
+	n.setCurrent(nil, HubNotConnected)
+	n.obs.observe(Fact{Kind: FactClosed, Conn: p.info, Err: err})
+}
+
+// disconnect is a local disconnection (AB.6.2.2): Disconnect-Request, then
+// the connection ends on Disconnect-ACK, a NAK (both seen by read) or the
+// disconnect wait timeout.
+func (n *Node) disconnect(p *peer) {
+	p.disconnecting.Store(true)
+	b, err := bvlcsc.Append(nil, bvlcsc.Message{Function: bvlcsc.FunctionDisconnectRequest, MessageID: n.nextMsgID()})
+	if err != nil || !p.send(b) {
+		p.end(nil)
+		return
+	}
+	t := time.NewTimer(n.cfg.DisconnectWait)
+	defer t.Stop()
+	select {
+	case <-p.ctx.Done():
+	case <-t.C:
+		p.end(nil)
+	}
+}
+
+// connect opens a hub connection to uri and runs the initiating peer's
+// state machine to CONNECTED (AB.6.2.2). It returns nil when the
+// connection was not established; the reason is a FactRefused.
+func (n *Node) connect(uri string) *peer {
+	info := ConnInfo{ID: n.ids.Add(1), Role: Initiating, URI: uri}
+	ctx, cancel := context.WithTimeout(n.ctx, n.cfg.ConnectWait)
+	defer cancel()
+	conn, err := n.cfg.Dialer.Dial(ctx, DialRequest{URI: uri, Subprotocol: SubprotocolHub, TLS: n.tls, MaxMessage: n.cfg.MaxBVLCLength})
+	if err != nil {
+		n.refused(info, err)
+		return nil
+	}
+	info.RemoteAddr = conn.RemoteAddr()
+	cert, err := verifyConn(conn, SubprotocolHub, n.roots, n.now)
+	if err != nil {
+		conn.Abort()
+		n.refused(info, err)
+		return nil
+	}
+	info.PeerCertificate = cert
+	p := newPeer(conn, info, n.cfg.SendQueue, n.cfg.WriteTimeout)
+	vmac := n.VMAC()
+	id := n.nextMsgID()
+	req, _ := bvlcsc.Append(nil, bvlcsc.Message{ // a fixed-size message
+		Function: bvlcsc.FunctionConnectRequest, MessageID: id,
+		Payload: bvlcsc.Connect{VMAC: bvlcsc.VMAC(vmac), DeviceUUID: n.cfg.DeviceUUID,
+			MaxBVLCLength: uint16(n.cfg.MaxBVLCLength), MaxNPDULength: uint16(n.cfg.MaxNPDULength)}.Append(nil),
+	})
+	p.send(req) // the first message of an empty queue
+	// AWAITING_ACCEPT: the connect wait timer (AB.6.2.2). Closing the node
+	// ends it too.
+	wctx, wcancel := context.WithTimeout(n.ctx, n.cfg.ConnectWait)
+	defer wcancel()
+	for {
+		b, err := conn.ReadMessage(wctx)
+		if err != nil {
+			if errors.Is(wctx.Err(), context.DeadlineExceeded) {
+				err = ErrConnectWait
+			}
+			p.fail(err)
+			n.refused(p.info, p.reason())
+			return nil
+		}
+		p.touch()
+		m, err := bvlcsc.Parse(b, bacnet.DecodeLimits{})
+		if err != nil {
+			n.malformed(p, m, err)
+			continue
+		}
+		switch m.Function {
+		case bvlcsc.FunctionConnectAccept:
+			c, _ := bvlcsc.ParseConnect(m.Payload) // Parse checked it
+			p.info.PeerVMAC, p.info.PeerUUID = VMAC(c.VMAC), DeviceUUID(c.DeviceUUID)
+			p.peerMaxBVLC, p.peerMaxNPDU = c.MaxBVLCLength, c.MaxNPDULength
+			n.obs.observe(Fact{Kind: FactAdmitted, Conn: p.info})
+			return p
+		case bvlcsc.FunctionResult:
+			r, _ := bvlcsc.ParseResult(m.Payload)
+			if r.Code != bvlcsc.ResultNAK || r.ResultFor != bvlcsc.FunctionConnectRequest || m.MessageID != id {
+				continue
+			}
+			nak := &NAKError{For: uint8(r.ResultFor), Class: r.ErrorClass, Code: r.ErrorCode,
+				Marker: r.ErrorHeaderMarker, Details: r.ErrorDetails}
+			p.end(nak)
+			n.refused(p.info, nak)
+			if r.ErrorCode == ErrorCodeNodeDuplicateVMAC {
+				n.newVMAC(p.info)
+			}
+			return nil
+		default:
+			// Nothing else is exchanged before CONNECTED; discarded.
+		}
+	}
+}
+
+// newVMAC chooses a new Random-48 VMAC after a collision (AB.6.2.2, H.7.X).
+func (n *Node) newVMAC(info ConnInfo) {
+	v, err := RandomVMAC(n.cfg.Rand)
+	if err != nil {
+		return
+	}
+	n.mu.Lock()
+	n.vmac = v
+	n.mu.Unlock()
+	n.obs.observe(Fact{Kind: FactVMAC, Conn: info, VMAC: v})
+}
+
+func (n *Node) refused(info ConnInfo, err error) {
+	n.obs.observe(Fact{Kind: FactRefused, Conn: info, Err: err})
+}
+
+// heartbeat keeps the connection alive (AB.6.3): a Heartbeat-Request when
+// nothing was received within the heartbeat timeout; the connection fails
+// when nothing was received for another heartbeat timeout after it.
+func (n *Node) heartbeat(p *peer) {
+	hb := n.cfg.Heartbeat
+	t := time.NewTimer(hb)
+	defer t.Stop()
+	var sent int64 // lastRecv when the request was sent; 0 when none is pending
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case <-t.C:
+		}
+		last := p.lastRecv.Load()
+		if sent != 0 && last == sent {
+			p.fail(ErrHeartbeat)
+			return
+		}
+		if idle := p.idle(); idle < hb {
+			sent = 0
+			t.Reset(hb - idle)
+			continue
+		}
+		b, _ := bvlcsc.Append(nil, bvlcsc.Message{Function: bvlcsc.FunctionHeartbeatRequest, MessageID: n.nextMsgID()})
+		p.send(b)
+		sent = last
+		t.Reset(hb)
+	}
+}
+
+// read receives the messages of an established hub connection.
+func (n *Node) read(p *peer) {
+	for {
+		b, err := p.conn.ReadMessage(p.ctx)
+		if err != nil {
+			p.fail(err)
+			return
+		}
+		p.touch()
+		n.handle(p, b)
+	}
+}
+
+// handle processes one message received on the hub connection (AB.3,
+// AB.5.4, AB.6.2.2, AB.6.3).
+func (n *Node) handle(p *peer, b []byte) {
+	m, err := bvlcsc.Parse(b, bacnet.DecodeLimits{})
+	if err != nil {
+		n.malformed(p, m, err)
+		return
+	}
+	// A message from the hub for one destination that is not the
+	// broadcast VMAC is dropped (AB.5.4).
+	broadcast := m.HasDest
+	if m.HasDest && m.Dest != bvlcsc.BroadcastVMAC {
+		return
+	}
+	if m.HasOrigin && !VMAC(m.Origin).Valid() {
+		n.obs.observe(Fact{Kind: FactMalformed, Conn: p.info, Err: fmt.Errorf("%w: originating VMAC %s", bacnet.ErrMalformed, VMAC(m.Origin))})
+		return
+	}
+	// No destination option is understood here: one that must be is
+	// answered with HEADER_NOT_UNDERSTOOD, or ignores a broadcast
+	// (AB.3.1.4).
+	for _, o := range m.DestOptions {
+		if o.MustUnderstand {
+			n.nak(p, m, ErrorCodeHeaderNotUnderstood, o.Marker(), "")
+			return
+		}
+	}
+	switch m.Function {
+	case bvlcsc.FunctionResult:
+		r, _ := bvlcsc.ParseResult(m.Payload)
+		if r.Code == bvlcsc.ResultNAK {
+			n.obs.observe(Fact{Kind: FactNAKReceived, Conn: p.info, Err: &NAKError{For: uint8(r.ResultFor),
+				Class: r.ErrorClass, Code: r.ErrorCode, Marker: r.ErrorHeaderMarker, Details: r.ErrorDetails}})
+		}
+		if r.ResultFor == bvlcsc.FunctionDisconnectRequest && !m.HasOrigin && p.disconnecting.Load() {
+			// The answer to a local disconnection (AB.6.2.2).
+			p.end(nil)
+		}
+	case bvlcsc.FunctionEncapsulatedNPDU:
+		n.deliver(p, m, broadcast)
+	case bvlcsc.FunctionAddressResolution:
+		n.nak(p, m, ErrorCodeOptionalFunctionalityNotSupported, 0, "")
+	case bvlcsc.FunctionAdvertisementSolicitation:
+		n.advertise(p, m)
+	case bvlcsc.FunctionDisconnectRequest:
+		b, _ := bvlcsc.Append(nil, bvlcsc.Message{Function: bvlcsc.FunctionDisconnectACK, MessageID: m.MessageID})
+		if !p.sendAndClose(b, ErrDisconnected) {
+			p.end(ErrDisconnected)
+		}
+	case bvlcsc.FunctionDisconnectACK:
+		if p.disconnecting.Load() {
+			p.end(nil)
+		}
+	case bvlcsc.FunctionHeartbeatRequest:
+		b, _ := bvlcsc.Append(nil, bvlcsc.Message{Function: bvlcsc.FunctionHeartbeatACK, MessageID: m.MessageID})
+		p.send(b)
+	case bvlcsc.FunctionProprietaryMessage:
+		// No proprietary function is known (AB.2.16).
+		n.nak(p, m, ErrorCodeBVLCProprietaryFunctionUnknown, 0, "")
+	default:
+		// Address-Resolution-ACK, Advertisement, Connect-Request,
+		// Connect-Accept, Heartbeat-ACK: nothing to do once connected.
+	}
+}
+
+// malformed reports a message the codec refused and answers it with the
+// NAK AB.3.1.5 asks for, when it can be answered.
+func (n *Node) malformed(p *peer, m bvlcsc.Message, err error) {
+	n.obs.observe(Fact{Kind: FactMalformed, Conn: p.info, Err: err})
+	if class, code, ok := nakOf(err); ok {
+		n.nakClass(p, m, class, code, 0, "")
+	}
+}
+
+func (n *Node) nak(p *peer, m bvlcsc.Message, code uint16, marker byte, details string) {
+	n.nakClass(p, m, ErrorClassCommunication, code, marker, details)
+}
+
+func (n *Node) nakClass(p *peer, m bvlcsc.Message, class, code uint16, marker byte, details string) {
+	b, e, ok := nakFor(m, class, code, marker, details)
+	if !ok {
+		return
+	}
+	n.obs.observe(Fact{Kind: FactNAKSent, Conn: p.info, Err: e})
+	if !p.send(b) {
+		n.obs.observe(Fact{Kind: FactLimit, Conn: p.info, Err: ErrQueueFull})
+	}
+}
+
+// advertise answers an Advertisement-Solicitation (AB.3.2) so that the
+// soliciting node receives it (AB.3.1.2); it has a message ID of its own.
+func (n *Node) advertise(p *peer, m bvlcsc.Message) {
+	status := bvlcsc.HubConnectedPrimary
+	if n.Status() == HubFailover {
+		status = bvlcsc.HubConnectedFailover
+	}
+	payload, _ := bvlcsc.Advertisement{HubStatus: status, MaxBVLCLength: uint16(n.cfg.MaxBVLCLength),
+		MaxNPDULength: uint16(n.cfg.MaxNPDULength)}.Append(nil)
+	resp := bvlcsc.Message{Function: bvlcsc.FunctionAdvertisement, MessageID: n.nextMsgID(), Payload: payload}
+	if m.HasOrigin {
+		resp.Dest, resp.HasDest = m.Origin, true
+	}
+	b, _ := bvlcsc.Append(nil, resp)
+	p.send(b)
+}
+
+// deliver queues an Encapsulated-NPDU for Recv as an Annex J frame.
+func (n *Node) deliver(p *peer, m bvlcsc.Message, broadcast bool) {
+	from := p.info.PeerVMAC
+	if m.HasOrigin {
+		from = VMAC(m.Origin)
+	}
+	fn := bvlc.FunctionOriginalUnicastNPDU
+	if broadcast {
+		fn = bvlc.FunctionOriginalBroadcastNPDU
+	}
+	frame, err := bvlc.Append(make([]byte, 0, 4+len(m.Payload)), bvlc.Message{Function: fn, Payload: m.Payload})
+	if err != nil {
+		// An NPDU an Annex J frame cannot carry (over 65531 octets), from a
+		// Conn that does not enforce MaxMessage.
+		n.obs.observe(Fact{Kind: FactLimit, Conn: p.info, Err: ErrTooLong})
+		return
+	}
+	select {
+	case n.recv <- bip.InboundPacket{Data: frame, ImmediatePeer: from.Endpoint(), ReceivedAt: time.Now()}:
+	default:
+		n.obs.observe(Fact{Kind: FactLimit, Conn: p.info, Err: ErrQueueFull})
+	}
+}
+
+// Local returns the node's VMAC as an endpoint (VMAC.Endpoint). It
+// implements bip.Transport.
+func (n *Node) Local() bip.Endpoint { return n.VMAC().Endpoint() }
+
+// Send sends an Annex J frame as an Encapsulated-NPDU (AB.3.4): an
+// Original-Unicast-NPDU to the VMAC its destination carries (or to all
+// nodes when the destination is the broadcast VMAC or pkt.Broadcast is
+// set), an Original-Broadcast-NPDU to all nodes, through the hub. Other
+// functions are ErrUnsupportedFunction. It queues the message and does not
+// wait for the transport; ErrNotConnected while there is no hub connection,
+// ErrQueueFull when the send queue is full. It implements bip.Transport.
+func (n *Node) Send(ctx context.Context, pkt bip.OutboundPacket) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m, err := bvlc.Parse(pkt.Data, bacnet.DecodeLimits{})
+	if err != nil {
+		return err
+	}
+	dest := BroadcastVMAC
+	switch m.Function {
+	case bvlc.FunctionOriginalUnicastNPDU:
+		if !pkt.Broadcast {
+			v, ok := VMACOf(pkt.Destination)
+			if !ok || (v != BroadcastVMAC && !v.Valid()) {
+				return fmt.Errorf("sc: destination %s is not a VMAC", pkt.Destination)
+			}
+			dest = v
+		}
+	case bvlc.FunctionOriginalBroadcastNPDU:
+	default:
+		return fmt.Errorf("%w: 0x%02X", ErrUnsupportedFunction, uint8(m.Function))
+	}
+	if len(m.Payload) > n.cfg.MaxNPDULength {
+		return ErrTooLong
+	}
+	n.mu.Lock()
+	p, closed := n.cur, n.closed
+	n.mu.Unlock()
+	switch {
+	case closed:
+		return ErrClosed
+	case p == nil:
+		return ErrNotConnected
+	}
+	b, _ := bvlcsc.Append(make([]byte, 0, 10+len(m.Payload)), bvlcsc.Message{ // an NPDU is present
+		Function: bvlcsc.FunctionEncapsulatedNPDU, MessageID: n.nextMsgID(),
+		Dest: bvlcsc.VMAC(dest), HasDest: true, Payload: m.Payload,
+	})
+	if !p.send(b) {
+		if p.ctx.Err() != nil {
+			return ErrNotConnected
+		}
+		n.obs.observe(Fact{Kind: FactLimit, Conn: p.info, Err: ErrQueueFull})
+		return ErrQueueFull
+	}
+	return nil
+}
+
+// Recv returns the next NPDU received, as an Annex J frame from the
+// endpoint of the originating VMAC. It waits across reconnections and
+// returns ErrClosed once the node is closed. It implements bip.Transport.
+func (n *Node) Recv(ctx context.Context) (bip.InboundPacket, error) {
+	select {
+	case pkt := <-n.recv:
+		return pkt, nil
+	case <-ctx.Done():
+		return bip.InboundPacket{}, ctx.Err()
+	case <-n.ctx.Done():
+		return bip.InboundPacket{}, ErrClosed
+	}
+}
+
+var _ bip.Transport = (*Node)(nil)

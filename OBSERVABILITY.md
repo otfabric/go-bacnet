@@ -154,6 +154,7 @@ go1.27.4 at the same counts as v0.12.0).
 |---|---|---|---|---|
 | server | `server.WithObserver(func(server.Fact))` | `FactDecided` (a decision of the `Authorizer` or of `WithRouteDecision`, with its error), `FactPassword` (a DeviceCommunicationControl or ReinitializeDevice password check, `ErrPasswordFailure` or nil), `FactMalformed` (a BVLC, NPDU or APDU header that did not decode), `FactLimit` (`ErrWorkersBusy`, `ErrSegmentLimit`, `ErrCOVLimit`) | `Request.ID`, and `Request.Requester` | the receive loop, a worker or housekeeping, whichever detected it |
 | client | `client.WithObserver(func(client.Fact))` | `FactDecided` (a decision of the client's `Authorizer`), `FactSendRefused` (a request the allow-lists `WithAllowedConfirmedServices` and `WithAllowedUnconfirmedServices` refused, `ErrServiceNotAllowed`; nothing was sent) | `Indication.ID`, and its addresses; `Outbound` (service and destination) | the receive loop; for `FactSendRefused` the application's call |
+| sc | `sc.NodeConfig.Observer` | `FactAdmitted` (Connect-Accept received), `FactRefused` (a connection that ended before it, with why: transport, TLS state, subprotocol, NAK, connect wait), `FactClosed` (an admitted connection that ended, nil for a local disconnection), `FactVMAC` (a new VMAC after NODE_DUPLICATE_VMAC), `FactNAKReceived`, `FactNAKSent` (`*sc.NAKError`), `FactMalformed` (a BVLC-SC message that did not decode, or an invalid originating VMAC), `FactLimit` (`ErrQueueFull`, `ErrTooLong`) | `sc.ConnInfo.ID` in `Fact.Conn` (one per WebSocket connection, never reused while the node runs), the hub's verified certificate `sc.ConnInfo.PeerCertificate`, and its claimed VMAC and Device UUID | the hub connector, the connection's reader, or the caller of `Send` |
 | bbmd | `bbmd.Config.Observe` | `FactRegistered`, `FactRegistrationRefused` (with the reason), `FactDeleted` (by a peer's Delete-Foreign-Device-Table-Entry or `DeleteForeignDevice`), `FactExpired`, `FactDistributeRefused` (with the reason) | the foreign device's address (`Entry`) and the sender (`From`) | the server's receive loop, or the caller of `FDT` or `DeleteForeignDevice` |
 
 - **Keys.** `server.Request.ID` is a number the server gives each request
@@ -193,3 +194,10 @@ go1.27.4 at the same counts as v0.12.0).
   `server.WithAuthorizer` or `client.WithAuthorizer` is a configuration
   error, not a silent no-op. There are no optional interfaces found by type
   assertion.
+- **The BACnet/SC node** has no logger and no diagnostics: its facts are
+  all it reports. A panic or `runtime.Goexit` in its observer is stopped
+  and dropped. A nil `Observer` reports nothing, and a message then
+  allocates one buffer each way (`sc.TestAllocations`). Facts carry the
+  hub's certificate as a copy, never a key or a payload. A fact names the
+  stage it saw: `FactNAKSent` is reported when the NAK is queued, not when
+  it is written.

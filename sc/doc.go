@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: MIT
+
+// Package sc is the BACnet Secure Connect datalink of ANSI/ASHRAE 135-2024
+// Annex AB: a node with its hub connector (AB.5.2), usable as the
+// datalink of package client and package server.
+//
+// A Node keeps one hub connection, to the primary hub function when it can
+// and to the failover hub function while it cannot (AB.5.2), with the
+// heartbeat (AB.6.3), the local and remote disconnection (AB.6.2) and the
+// reconnect timeout doubling up to MaxReconnect (AB.6.1). It implements
+// bip.Transport: Send takes the Annex J frames the client and the server
+// write (Original-Unicast-NPDU to a VMAC endpoint, Original-Broadcast-NPDU)
+// and sends Encapsulated-NPDUs; Recv returns those received as Annex J
+// frames from the endpoint of the originating VMAC (VMAC.Endpoint). The
+// network layer above is unchanged.
+//
+// Identity: the application supplies the Device UUID (AB.1.5.3), which
+// must persist across restarts; the node chooses a Random-48 VMAC (H.7.X)
+// and chooses a new one after a BVLC-Result NAK NODE_DUPLICATE_VMAC
+// (FactVMAC). The Network Port object of a BACnet/SC port is not
+// implemented.
+//
+// Security: every connection is TLS 1.3 with mutual authentication; a
+// peer's operational certificate must be directly signed by a configured
+// CA certificate, with no other check unless the application adds one
+// (AB.7.4). TLSConfig builds such a configuration from the application's
+// credentials and enforces it; the node applies it to the configuration it
+// is given and verifies the connection state again before any BACnet/SC
+// message. Security-relevant facts (admission, refusal, close, VMAC
+// change, NAKs, malformed messages, limits) go to NodeConfig.Observer.
+//
+// The WebSocket transport is an interface (Dialer, Conn): this package
+// uses the standard library only. The module
+// github.com/otfabric/go-bacnet/scws implements it over
+// github.com/coder/websocket (docs/adr/0001).
+//
+// Not implemented: the hub function, direct connections (AB.4), address
+// resolution (a node answers it with a NAK), header options other than
+// those the codec checks (a destination option that must be understood is
+// answered with HEADER_NOT_UNDERSTOOD; data options are not passed up).
+package sc

@@ -371,3 +371,29 @@ Remaining failures that are not answers (a malformed frame, a dropped
 request, a failed send or notification) are diagnostics; see
 [OBSERVABILITY.md](OBSERVABILITY.md#server).
 
+## BACnet/SC errors
+
+Package `sc` returns these from `NewNode`, `Send`, `Recv` and
+`WaitConnected`, and reports them in `sc.Fact.Err`. All are sentinels for
+`errors.Is`, except `*sc.NAKError`, for `errors.As`.
+
+| Error | Meaning |
+|---|---|
+| `sc.ErrClosed` | the node is closed; wraps `bacnet.ErrClosed` |
+| `sc.ErrNotConnected` | `Send` while the node has no hub connection |
+| `sc.ErrQueueFull` | the send queue was full (`Send`), or the receive queue (`FactLimit`) |
+| `sc.ErrTooLong` | an NPDU over `MaxNPDULength` (`Send`), or one no Annex J frame carries (`FactLimit`) |
+| `sc.ErrUnsupportedFunction` | `Send` of an Annex J frame other than Original-Unicast-NPDU or Original-Broadcast-NPDU |
+| `sc.ErrSubprotocol` | a connection whose WebSocket subprotocol is not the hub one (`FactRefused`) |
+| `sc.ErrConnectWait` | no Connect-Accept within the connect wait timeout (`FactRefused`) |
+| `sc.ErrHeartbeat` | nothing received for two heartbeat timeouts (`FactClosed`) |
+| `sc.ErrDisconnected` | the hub ended the connection with a Disconnect-Request (`FactClosed`) |
+| `sc.ErrTLSConfig` | `sc.TLSConfig` (and so `NewNode`) cannot build a BACnet/SC configuration from the one given |
+| `sc.ErrPeerCertificate` | the peer's certificate fails AB.7.4: absent, outside its validity, or not signed directly by a configured CA (`FactRefused`) |
+| `sc.ErrTLSVersion` | a connection that is not TLS 1.3 (`FactRefused`) |
+| `*sc.NAKError` | a BVLC-Result NAK, received (`FactRefused` for a refused Connect-Request, `FactNAKReceived`) or sent (`FactNAKSent`), with the BVLC function it answers, the error class and code (`sc.ErrorClassCommunication`, `sc.ErrorCodeNodeDuplicateVMAC`, …), the header marker and the details |
+
+`NewNode` returns a plain error naming the field for any other invalid
+configuration. The module `scws` adds `scws.ErrTextMessage` (a text
+message received; the connection is closed with status 1003); its other
+errors wrap those of `github.com/coder/websocket`, `crypto/tls` and `net`.

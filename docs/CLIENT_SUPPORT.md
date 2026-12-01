@@ -44,7 +44,7 @@ transport the client uses lives in package `bip` from v0.6.0
 | Delete-Foreign-Device-Table-Entry | Implemented | Multi-peer | Register → delete → absence; legacy BACpypes also NAKs an absent entry (0x0050) |
 | BBMD server | Not implemented | — | Out of scope |
 | BACnet/IPv6 | Not implemented | — | |
-| BACnet/SC | Not implemented | — | Only an internal BVLC-SC message codec (Annex AB.2), checked against Wireshark's dissector; no datalink |
+| BACnet/SC node (hub connector) | Partial | Not yet exercised | `sc.Node` as the client's transport (`client.WithTransport`), over the module `scws`: primary and failover hub, heartbeat, disconnect, VMAC collision. Unit and end-to-end tests against scripted hubs only; no independent BACnet/SC peer yet. No hub function, no direct connections, no Network Port object ([LIMITATIONS.md](../LIMITATIONS.md#bacnetsc)) |
 
 ## NPDU and network-layer services
 

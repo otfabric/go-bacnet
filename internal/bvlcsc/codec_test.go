@@ -369,6 +369,20 @@ func TestPayloadAppendRejects(t *testing.T) {
 	comm := bvlcsc.ErrorClassCommunication
 	_, err := bvlcsc.Result{ResultFor: 0x0D}.Append(nil)
 	wantCode(t, err, comm, bvlcsc.ErrorCodeParameterOutOfRange)
+	// A NAK answers an unknown function too (AB.3.1.5) and names it.
+	nak := bvlcsc.Result{ResultFor: 0x0D, Code: bvlcsc.ResultNAK, ErrorClass: comm, ErrorCode: bvlcsc.ErrorCodeBVLCFunctionUnknown}
+	b, err := nak.Append(nil)
+	if err != nil || !bytes.Equal(b, []byte{0x0D, 0x01, 0x00, 0x00, 0x07, 0x00, 0x8F}) {
+		t.Fatalf("NAK for an unknown function: % X %v", b, err)
+	}
+	if got, err := bvlcsc.ParseResult(b); err != nil || got != nak {
+		t.Fatalf("NAK for an unknown function parsed as %+v %v", got, err)
+	}
+	if _, err := bvlcsc.ParseResult([]byte{0x0D, 0x00}); err == nil {
+		t.Fatal("ACK for an unknown function parsed")
+	} else {
+		wantCode(t, err, comm, bvlcsc.ErrorCodeParameterOutOfRange)
+	}
 	_, err = bvlcsc.Result{Code: 2}.Append(nil)
 	wantCode(t, err, comm, bvlcsc.ErrorCodeParameterOutOfRange)
 	for _, r := range []bvlcsc.Result{{ErrorHeaderMarker: 1}, {ErrorClass: 7}, {ErrorCode: 1}, {ErrorDetails: "x"}} {

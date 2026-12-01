@@ -32,7 +32,10 @@ type Result struct {
 	ErrorDetails string
 }
 
-// ParseResult decodes a BVLC-Result payload.
+// ParseResult decodes a BVLC-Result payload. The 'Result For BVLC
+// Function' of a NAK may be any value: a NAK answering an unknown function
+// (BVLC_FUNCTION_UNKNOWN, AB.3.1.5) names that function. An ACK for a
+// function Table AB-1 does not define is out of range.
 func ParseResult(p []byte) (Result, error) {
 	var r Result
 	switch {
@@ -42,11 +45,13 @@ func ParseResult(p []byte) (Result, error) {
 		return r, incomplete("BVLC-Result payload truncated")
 	}
 	r.ResultFor, r.Code = Function(p[0]), ResultCode(p[1])
-	if !r.ResultFor.Known() {
-		return r, outOfRange(fmt.Sprintf("Result For BVLC Function 0x%02X", p[0]))
-	}
 	switch r.Code {
 	case ResultACK:
+		// Only a known function can have succeeded; a NAK answers an
+		// unknown one too (BVLC_FUNCTION_UNKNOWN, AB.3.1.5), naming it.
+		if !r.ResultFor.Known() {
+			return r, outOfRange(fmt.Sprintf("BVLC-Result ACK for BVLC Function 0x%02X", p[0]))
+		}
 		if len(p) > 2 {
 			return r, unexpectedData("BVLC-Result ACK followed by more octets")
 		}
@@ -65,13 +70,15 @@ func ParseResult(p []byte) (Result, error) {
 	}
 }
 
-// Append encodes r after dst. An ACK with any NAK field set is refused.
+// Append encodes r after dst. An ACK with any NAK field set, or for a
+// function Table AB-1 does not define, is refused; a NAK may answer any
+// function, the unknown one of a BVLC_FUNCTION_UNKNOWN included.
 func (r Result) Append(dst []byte) ([]byte, error) {
-	if !r.ResultFor.Known() {
-		return dst, outOfRange(fmt.Sprintf("Result For BVLC Function 0x%02X", uint8(r.ResultFor)))
-	}
 	switch r.Code {
 	case ResultACK:
+		if !r.ResultFor.Known() {
+			return dst, outOfRange(fmt.Sprintf("BVLC-Result ACK for BVLC Function 0x%02X", uint8(r.ResultFor)))
+		}
 		if r.ErrorHeaderMarker != 0 || r.ErrorClass != 0 || r.ErrorCode != 0 || r.ErrorDetails != "" {
 			return dst, unexpectedData("BVLC-Result ACK with NAK parameters")
 		}

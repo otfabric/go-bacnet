@@ -1,6 +1,6 @@
 name: Release
 
-run-name: Release (${{ inputs.bump }}) from ${{ github.ref_name }}
+run-name: Release ${{ inputs.module }} (${{ inputs.bump }}) from ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
@@ -14,6 +14,17 @@ on:
           - minor
           - major
         default: patch
+      module:
+        description: >-
+          The module to release: go-bacnet (tags vX.Y.Z), or the nested
+          module scws (tags scws/vX.Y.Z, notes in scws/RELEASE.md). scws
+          requires a go-bacnet release that is already tagged.
+        required: true
+        type: choice
+        options:
+          - go-bacnet
+          - scws
+        default: go-bacnet
 
 permissions:
   contents: write
@@ -23,7 +34,8 @@ jobs:
     uses: otfabric/.github/.github/workflows/go-package-release.yml@v3.9.0
     with:
       bump: ${{ inputs.bump }}
-      release-name-prefix: go-bacnet
+      module-dir: ${{ inputs.module == 'scws' && 'scws' || '.' }}
+      release-name-prefix: ${{ inputs.module == 'scws' && 'go-bacnet/scws' || 'go-bacnet' }}
       update-major-tag: false
       # No consumers input: a downstream module does not block a release.
       # Its dependants (audit/dependency-graph.md in otfabric/engineering)

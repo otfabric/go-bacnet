@@ -29,8 +29,10 @@ Typical supervisory work looks like:
 
 This library is a **BACnet/IP client and server** over IPv4/UDP
 (default port **47808** / `0xBAC0`): package `client` talks to devices,
-package `server` is a device. It does not implement routing, MS/TP,
-BACnet/IPv6 or BACnet/SC, and is not BTL listed.
+package `server` is a device. Package `sc` runs both over BACnet/SC (a node
+connected to a hub function, Annex AB; LIMITATIONS.md lists what of it is
+not implemented). It does not implement routing, MS/TP or BACnet/IPv6, and
+is not BTL listed.
 
 ## Objects and properties
 
