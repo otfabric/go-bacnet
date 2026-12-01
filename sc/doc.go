@@ -42,8 +42,13 @@
 // github.com/otfabric/go-bacnet/scws implements it over
 // github.com/coder/websocket (docs/adr/0001).
 //
+// A peer's Hello header option (Addendum 135-2020cp) in its
+// Connect-Request or Connect-Accept is recorded as ConnInfo.PeerCapabilities,
+// the peer's claim; the node and the hub send none.
+//
 // Not implemented: direct connections (AB.4), address resolution (a node
-// and a hub answer it with a NAK), header options other than
+// and a hub answer it with a NAK), header options other than Hello and
 // those the codec checks (a destination option that must be understood is
-// answered with HEADER_NOT_UNDERSTOOD; data options are not passed up).
+// answered with HEADER_NOT_UNDERSTOOD; data options are not passed up), and
+// the Identity, Hint and Token options of Addendum 135-2020cp.
 package sc

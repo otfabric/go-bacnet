@@ -125,12 +125,16 @@ and the hub:
 - The normative text the node was written from is Addendum 135-2016bj
   (Annex YY), its errata of 2020-07-06, and Addendum 135-2020cp; not yet
   checked against the text of 135-2024 Annex AB itself.
-- No header option is understood: a destination option that must be
-  understood is answered with HEADER_NOT_UNDERSTOOD (or ignores a
+- Header options: only the Hello option of Addendum 135-2020cp is read,
+  from a Connect-Request or Connect-Accept, into
+  `sc.ConnInfo.PeerCapabilities`. Any other destination option that must
+  be understood is answered with HEADER_NOT_UNDERSTOOD (or ignores a
   broadcast); data options (Secure Path among them) are not passed to the
-  network layer. The node and the hub send no header option, the Hello
-  option of 135-2020cp included. The hub forwards a message's header
-  options unchanged.
+  network layer. The hub forwards a message's header options unchanged.
+- The node and the hub send no header option. AB.2.3.1.2 has the Hello
+  option included in Connect-Request and Connect-Accept; it is not sent
+  yet. None of the Identity, Hint and Token options of 135-2020cp is
+  implemented, so identity is neither attached, relayed nor accepted.
 - Address-Resolution is answered with OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED
   by the node and by the hub: there are no direct connections to resolve
   for.

@@ -303,6 +303,11 @@ func (h *Hub) await(p *peer) bool {
 		req, _ := bvlcsc.ParseConnect(m.Payload) // Parse checked it
 		p.info.PeerVMAC, p.info.PeerUUID = VMAC(req.VMAC), DeviceUUID(req.DeviceUUID)
 		p.peerMaxBVLC, p.peerMaxNPDU = req.MaxBVLCLength, req.MaxNPDULength
+		caps, err := capabilities(m)
+		p.info.PeerCapabilities = caps
+		if err != nil {
+			h.obs.observe(Fact{Kind: FactMalformed, Conn: p.info, Err: err})
+		}
 		if err := h.decide(ctx, p.info); err != nil {
 			p.end(err)
 			h.obs.observe(Fact{Kind: FactRefused, Conn: p.info, Err: err})
