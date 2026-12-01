@@ -149,6 +149,14 @@ and the hub:
 - Revocation is not checked: AB.7.4 asks for it only when the status is
   known, and the node knows none. An application can refuse a certificate in
   the `tls.Config` it passes (`VerifyConnection`).
+- The direct-signature check of AB.7.4 (d) is Go's chain validation
+  (`x509.Certificate.Verify` with the CA store as roots), which checks more
+  than AB.7.4 (a), (b) and (d) list, by default and with no way to turn it
+  off: the CA certificate's own validity period and name constraints, and
+  it refuses SHA-1 and MD5 signatures, RSA keys below 1024 bits and a peer
+  certificate with an unhandled critical extension. AB.7.4 asks for no
+  additional checks by default; a peer whose certificate fails only these
+  is refused.
 - The WebSocket transport is the separate module `scws`; the core module
   has no dependency outside the standard library.
 - TLS 1.3 only. Addendum 135-2020cd, AB.7.4 (printed p. 2), makes other
