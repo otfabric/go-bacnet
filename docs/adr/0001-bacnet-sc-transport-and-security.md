@@ -102,6 +102,8 @@ whatever `base` holds:
 | `VerifyConnection` | AB.7.4 (a), (b), (d), then the caller's | see below |
 | `SessionTicketsDisabled`, `ClientSessionCache` | true, nil | every connection presents and verifies a certificate |
 | `NextProtos` | `http/1.1` | see 2 |
+| `CurvePreferences` | kept; one without `CurveP256` is an error | the cipher suite application profile of AB.7.4 (Addendum 135-2020cd, p. 2) requires key exchange with secp256r1; its cipher suite (TLS_AES_128_GCM_SHA256) and signature (ecdsa_secp256r1_sha256) are always enabled by `crypto/tls` in TLS 1.3 (added in v0.18.0) |
+| `GetConfigForClient` | wrapped: the configuration it returns goes through `TLSConfig` too | a server cannot select a weaker configuration per connection (added in v0.18.0) |
 
 The verification, on both sides, of the peer's certificate (`PeerCertificates[0]`):
 (a) it parsed (the TLS stack did); (b) it is valid at the current time;

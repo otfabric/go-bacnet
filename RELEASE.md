@@ -1,5 +1,27 @@
 # go-bacnet Releases
 
+## v0.18.0
+
+**Date:** 2026-12-01
+**Previous release:** v0.17.0
+
+Requires **Go 1.26+**. `sc.TLSConfig` now enforces the TLS V1.3 cipher suite application profile of AB.7.4 (Addendum 135-2020cd) and the configuration a server selects per connection. No API change; a configuration that already met AB.7.4 behaves as in v0.17.0.
+
+### Changed
+
+- `sc.TLSConfig` refuses a `CurvePreferences` that leaves out `tls.CurveP256` (`sc.ErrTLSConfig`): the profile of AB.7.4 (135-2020cd, p. 2) requires key exchange with secp256r1. Its cipher suite TLS_AES_128_GCM_SHA256 and its signature ecdsa_secp256r1_sha256 are always enabled by `crypto/tls` in TLS 1.3.
+- `sc.TLSConfig` passes the configuration that `base.GetConfigForClient` returns through `sc.TLSConfig` as well, so that a server cannot select a configuration without TLS 1.3, mutual authentication or the AB.7.4 verification for one connection; a configuration it refuses fails that handshake. Before, the hub's check of every connection after the handshake (`sc.VerifyState`) was the only guard there.
+
+### Documentation
+
+- SECURITY.md (the cipher suite profile; P-256 ECDSA operational certificates for profile-only peers), LIMITATIONS.md (what Go's chain validation checks beyond AB.7.4 (a), (b) and (d): the CA certificate's validity period and name constraints, SHA-1 and MD5 signatures, RSA keys below 1024 bits, unhandled critical extensions), docs/adr/0001 (two rows of the configuration table); docs/api regenerated.
+
+### Tests
+
+- `TestTLSConfigProfile` (two peers offering only secp256r1 negotiate it over TLS 1.3), `TestTLSConfigForClient` (a weaker per-connection configuration is enforced; a refused one or the callback's error fails the handshake), a CA outside its validity period in `TestVerifyState`; `sc` stays at 100% statement coverage.
+
+---
+
 ## v0.17.0
 
 **Date:** 2026-12-01

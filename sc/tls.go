@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -31,7 +32,11 @@ var (
 // certificate with its private key (Certificates, GetCertificate or
 // GetClientCertificate) and the CA certificate store (RootCAs). ClientCAs,
 // when set, must be the same pool as RootCAs: Annex AB has one store. A
-// MaxVersion below TLS 1.3 is an error.
+// MaxVersion below TLS 1.3 is an error, and so is a CurvePreferences that
+// leaves out tls.CurveP256: the cipher suite application profile of AB.7.4
+// (Addendum 135-2020cd) requires key exchange with secp256r1. Its cipher
+// suite TLS_AES_128_GCM_SHA256 and its signature ecdsa_secp256r1_sha256
+// are always enabled by crypto/tls in TLS 1.3.
 //
 // The result, whatever base held:
 //
@@ -55,7 +60,10 @@ var (
 //     additional checks and revocation (AB.7.4 (c), a local matter);
 //   - disables session resumption (every connection presents and verifies
 //     a certificate) and offers http/1.1 as the only ALPN protocol
-//     (RFC 6455).
+//     (RFC 6455);
+//   - passes the configuration base's GetConfigForClient returns through
+//     TLSConfig too, so that a server cannot select a weaker one for a
+//     connection; one TLSConfig refuses fails that handshake.
 //
 // The node and the hub verify every connection's state again after the
 // handshake (VerifyState), so a transport that ignored this configuration
@@ -76,7 +84,19 @@ func TLSConfig(base *tls.Config) (*tls.Config, error) {
 	if base.MaxVersion != 0 && base.MaxVersion < tls.VersionTLS13 {
 		return nil, fmt.Errorf("%w: MaxVersion below TLS 1.3", ErrTLSConfig)
 	}
+	if len(base.CurvePreferences) > 0 && !slices.Contains(base.CurvePreferences, tls.CurveP256) {
+		return nil, fmt.Errorf("%w: CurvePreferences without secp256r1 (P-256)", ErrTLSConfig)
+	}
 	c := base.Clone()
+	if forClient := c.GetConfigForClient; forClient != nil {
+		c.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			chosen, err := forClient(hello)
+			if err != nil || chosen == nil {
+				return chosen, err
+			}
+			return TLSConfig(chosen)
+		}
+	}
 	roots := c.RootCAs
 	now := c.Time
 	verifyPeer, verifyConn := c.VerifyPeerCertificate, c.VerifyConnection

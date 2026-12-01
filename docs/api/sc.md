@@ -167,7 +167,7 @@ func TLSConfig(base *tls.Config) (*tls.Config, error)
 
 TLSConfig returns the configuration of both peers of a BACnet/SC connection (AB.7.4): a clone of base with the requirements of Annex AB enforced. Nothing set in base can weaken them.
 
-base must hold the operational credentials (AB.7.4.1.1): the operational certificate with its private key (Certificates, GetCertificate or GetClientCertificate) and the CA certificate store (RootCAs). ClientCAs, when set, must be the same pool as RootCAs: Annex AB has one store. A MaxVersion below TLS 1.3 is an error.
+base must hold the operational credentials (AB.7.4.1.1): the operational certificate with its private key (Certificates, GetCertificate or GetClientCertificate) and the CA certificate store (RootCAs). ClientCAs, when set, must be the same pool as RootCAs: Annex AB has one store. A MaxVersion below TLS 1.3 is an error, and so is a CurvePreferences that leaves out tls.CurveP256: the cipher suite application profile of AB.7.4 (Addendum 135-2020cd) requires key exchange with secp256r1. Its cipher suite TLS\_AES\_128\_GCM\_SHA256 and its signature ecdsa\_secp256r1\_sha256 are always enabled by crypto/tls in TLS 1.3.
 
 The result, whatever base held:
 
@@ -175,7 +175,8 @@ The result, whatever base held:
   - asks for and requires the peer's certificate in both directions (ClientAuth RequireAnyClientCert, mutual authentication);
   - verifies the peer's operational certificate itself, in VerifyConnection: it is valid at the current time, and it is signed directly by a certificate of RootCAs (a chain of the peer's certificate and one CA certificate, built from RootCAs alone: the intermediates the peer sends are not used). Go's chain validation also checks the CA certificate's own validity period and constraints. No host name, subject, Subject Alternative Name or extended key usage is checked (AB.7.4: no additional checks by default). Go's own verification is therefore off (InsecureSkipVerify, ClientAuth without verification): this replaces it, it never leaves a connection unverified;
   - runs base's VerifyPeerCertificate and VerifyConnection after that verification, so that they can refuse a connection it accepts and never accept one it refuses. That is where an installation enables additional checks and revocation (AB.7.4 (c), a local matter);
-  - disables session resumption (every connection presents and verifies a certificate) and offers http/1.1 as the only ALPN protocol (RFC 6455).
+  - disables session resumption (every connection presents and verifies a certificate) and offers http/1.1 as the only ALPN protocol (RFC 6455);
+  - passes the configuration base's GetConfigForClient returns through TLSConfig too, so that a server cannot select a weaker one for a connection; one TLSConfig refuses fails that handshake.
 
 The node and the hub verify every connection's state again after the handshake (VerifyState), so a transport that ignored this configuration cannot connect an unverified peer.
 

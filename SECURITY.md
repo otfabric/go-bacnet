@@ -156,13 +156,24 @@ certificate and key, CA certificates) into one that enforces this:
 - TLS 1.3 only (a `MaxVersion` below it is refused); a client certificate
   is always required; session tickets and the client session cache are
   off; ALPN offers `http/1.1` only.
+- The cipher suite application profile of AB.7.4 (Addendum 135-2020cd):
+  key exchange with secp256r1 is always offered (a `CurvePreferences`
+  without `tls.CurveP256` is refused); TLS_AES_128_GCM_SHA256 and
+  ecdsa_secp256r1_sha256 are always enabled by `crypto/tls`. A peer that
+  implements only the profile can verify an operational certificate only
+  when it is ECDSA P-256 signed with SHA-256: which certificates an
+  installation issues is its choice.
+- A configuration the server's `GetConfigForClient` selects for a
+  connection goes through `sc.TLSConfig` too; one it refuses fails the
+  handshake.
 - The peer certificate is verified against the configured CA certificates
   with a chain of exactly two certificates (the peer's, the CA's), at the
   configuration's `Time` or now. A certificate that reaches a configured CA
   only through an intermediate one, a self-signed peer and a peer whose
   own certificate is in the CA store are refused. There is
   no host name check and no extended key usage check (AB.7.4 asks for
-  none); `RootCAs` and `ClientCAs` must be the same store.
+  none); `RootCAs` and `ClientCAs` must be the same store. Go's chain
+  validation checks more than AB.7.4 lists (LIMITATIONS.md).
 - The application's own `VerifyPeerCertificate` and `VerifyConnection` run
   after these checks, so they can refuse more but never accept what the
   checks refused. `InsecureSkipVerify` in the result only turns off
