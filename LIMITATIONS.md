@@ -78,10 +78,10 @@ alternative only; the `character` alternative is skipped.
   an application `object.Object`. The server keeps state in memory only.
 - MS/TP, BACnet/IPv6.
 - Of BACnet/SC (Annex AB), everything but the node with its hub connector
-  (package `sc`, see "BACnet/SC" below): the hub function, direct
+  and the hub function (package `sc`, see "BACnet/SC" below): direct
   connections and the node switch (AB.4), and the Network Port object of a
-  BACnet/SC port (the application configures the node in code; nothing is
-  readable or writable over BACnet).
+  BACnet/SC port (the application configures the node and the hub in code;
+  nothing is readable or writable over BACnet).
 - On the client side, a schedule object database: the client decodes
   Weekly_Schedule, Exception_Schedule, calendar entries and HostNPort, but
   keeps no model of a remote schedule.
@@ -111,10 +111,12 @@ alternative only; the `character` alternative is skipped.
 ## BACnet/SC
 
 The node (`sc.Node`) connects to a primary and a failover hub function and
-carries the client's and the server's NPDUs. Tested against scripted hub
-functions over an in-memory TLS 1.3 pipe and over `scws` on loopback, and
-with the client and the server end to end; **no independent BACnet/SC
-implementation has been run against it yet** (INTEROP.md). Within the node:
+carries the client's and the server's NPDUs; the hub function (`sc.Hub`)
+accepts nodes and forwards among them. Tested against scripted hub
+functions and scripted nodes over an in-memory TLS 1.3 pipe (the node
+also over `scws` on loopback), and with the client and the server end to
+end over two nodes; **no independent BACnet/SC implementation has been
+run against either yet** (INTEROP.md). Within the node and the hub:
 
 - The normative text the node was written from is Addendum 135-2016bj
   (Annex YY), its errata of 2020-07-06, and Addendum 135-2020cp; not yet
@@ -122,13 +124,24 @@ implementation has been run against it yet** (INTEROP.md). Within the node:
 - No header option is understood: a destination option that must be
   understood is answered with HEADER_NOT_UNDERSTOOD (or ignores a
   broadcast); data options (Secure Path among them) are not passed to the
-  network layer. The node sends no header option, the Hello option of
-  135-2020cp included.
-- Address-Resolution is answered with OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED:
-  there are no direct connections to resolve for.
+  network layer. The node and the hub send no header option, the Hello
+  option of 135-2020cp included. The hub forwards a message's header
+  options unchanged.
+- Address-Resolution is answered with OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED
+  by the node and by the hub: there are no direct connections to resolve
+  for.
 - A Proprietary-Message is answered with BVLC_PROPRIETARY_FUNCTION_UNKNOWN.
 - The timers are configurable without the ranges of AB.6 being enforced;
-  the defaults are within them.
+  the defaults are within them. The hub closes a connection silent for
+  `IdleTimeout` (600 s by default, twice the longest heartbeat timeout of
+  AB.6.3) rather than tracking each node's heartbeat timer.
+- A connection that fails the TLS handshake at the hub's listener (another
+  CA, no client certificate, below TLS 1.3) is closed by the listener and
+  reported as no fact: the hub sees only connections whose handshake
+  completed (`FactRefused` for those whose TLS state then fails).
+- The hub function has no failover partner of its own and no persistence:
+  a node that loses it reconnects to its failover hub (AB.5.2), and a
+  restarted hub starts with no connections.
 - Revocation is not checked: AB.7.4 asks for it only when the status is
   known, and the node knows none. An application can refuse a certificate in
   the `tls.Config` it passes (`VerifyConnection`).
@@ -156,6 +169,12 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   server's own decision points. The node's facts (admission, refusal,
   close, VMAC change, NAKs, malformed messages, limits) go to
   `sc.NodeConfig.Observer`.
+- **The BACnet/SC hub function** decides one thing: whether to admit a
+  node whose certificate passed AB.7.4 (`HubConfig.Admit`, asked once per
+  connection with the verified certificate and the claimed VMAC and Device
+  UUID; `FactDecided`). There is no decision per forwarded message: the
+  hub forwards what an admitted node sends, with the node's own VMAC as
+  its origin. Its facts go to `sc.HubConfig.Observer`.
 - **The password** of DeviceCommunicationControl and ReinitializeDevice is
   the protocol's only credential, sent in clear text. The server counts
   nothing and locks nothing after failures. An application that wants a

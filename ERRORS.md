@@ -373,7 +373,7 @@ request, a failed send or notification) are diagnostics; see
 
 ## BACnet/SC errors
 
-Package `sc` returns these from `NewNode`, `Send`, `Recv` and
+Package `sc` returns these from `NewNode`, `NewHub`, `Send`, `Recv` and
 `WaitConnected`, and reports them in `sc.Fact.Err`. All are sentinels for
 `errors.Is`, except `*sc.NAKError`, for `errors.As`.
 
@@ -386,14 +386,19 @@ Package `sc` returns these from `NewNode`, `Send`, `Recv` and
 | `sc.ErrUnsupportedFunction` | `Send` of an Annex J frame other than Original-Unicast-NPDU or Original-Broadcast-NPDU |
 | `sc.ErrSubprotocol` | a connection whose WebSocket subprotocol is not the hub one (`FactRefused`) |
 | `sc.ErrConnectWait` | no Connect-Accept within the connect wait timeout (`FactRefused`) |
-| `sc.ErrHeartbeat` | nothing received for two heartbeat timeouts (`FactClosed`) |
-| `sc.ErrDisconnected` | the hub ended the connection with a Disconnect-Request (`FactClosed`) |
+| `sc.ErrHeartbeat` | nothing received for two heartbeat timeouts, or by a hub for `HubConfig.IdleTimeout` (`FactClosed`) |
+| `sc.ErrDisconnected` | the peer ended the connection with a Disconnect-Request (`FactClosed`) |
+| `sc.ErrRefused` | the hub's admission decision refused the connection: its error is wrapped, or it panicked or answered late (`FactDecided`, `FactRefused`) |
+| `sc.ErrTooManyConnections` | a connection over `HubConfig.MaxConnections`, closed at once (`FactLimit`) |
+| `sc.ErrReplaced` | a hub connection ended because the same Device UUID connected again (`FactClosed`) |
 | `sc.ErrTLSConfig` | `sc.TLSConfig` (and so `NewNode`) cannot build a BACnet/SC configuration from the one given |
 | `sc.ErrPeerCertificate` | the peer's certificate fails AB.7.4: absent, outside its validity, or not signed directly by a configured CA (`FactRefused`) |
 | `sc.ErrTLSVersion` | a connection that is not TLS 1.3 (`FactRefused`) |
 | `*sc.NAKError` | a BVLC-Result NAK, received (`FactRefused` for a refused Connect-Request, `FactNAKReceived`) or sent (`FactNAKSent`), with the BVLC function it answers, the error class and code (`sc.ErrorClassCommunication`, `sc.ErrorCodeNodeDuplicateVMAC`, …), the header marker and the details |
 
-`NewNode` returns a plain error naming the field for any other invalid
-configuration. The module `scws` adds `scws.ErrTextMessage` (a text
-message received; the connection is closed with status 1003); its other
-errors wrap those of `github.com/coder/websocket`, `crypto/tls` and `net`.
+`NewNode` and `NewHub` return a plain error naming the field for any other
+invalid configuration; `NewHub` also returns the listener's error. The
+module `scws` adds `scws.ErrTextMessage` (a text message received; the
+connection is closed with status 1003) and, from `scws/v0.2.0`,
+`scws.ErrListenerClosed` (`Accept` after `Close`); its other errors wrap those of
+`github.com/coder/websocket`, `crypto/tls` and `net`.

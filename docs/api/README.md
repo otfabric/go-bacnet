@@ -14,7 +14,7 @@ Generated from the source of `github.com/otfabric/go-bacnet` with `docsync api`;
 | [github.com/otfabric/go-bacnet/client](client.md) | Package client implements a BACnet/IP supervisory client runtime. |
 | [github.com/otfabric/go-bacnet/device](device.md) | Package device provides optional supervisory helpers built on the client API. |
 | [github.com/otfabric/go-bacnet/npdu](npdu.md) | Package npdu implements BACnet Network Layer Protocol Data Units. |
-| [github.com/otfabric/go-bacnet/sc](sc.md) | Package sc is the BACnet Secure Connect datalink of ANSI/ASHRAE 135-2024 Annex AB: a node with its hub connector (AB.5.2), usable as the datalink of package client and package server. |
+| [github.com/otfabric/go-bacnet/sc](sc.md) | Package sc is the BACnet Secure Connect datalink of ANSI/ASHRAE 135-2024 Annex AB: a node with its hub connector (AB.5.2), usable as the datalink of package client and package server, and a hub function (AB.5.3). |
 | [github.com/otfabric/go-bacnet/server](server.md) | Package server is a BACnet/IP server: it serves one Device (package server/object) on one BACnet/IP endpoint. |
 | [github.com/otfabric/go-bacnet/server/object](server-object.md) | Package object is the object model served by package server: the Object interface, the Device object (clause 12.11) and the standard objects a supervisory client usually meets. |
 | [github.com/otfabric/go-bacnet/service](service.md) |  |

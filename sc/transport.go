@@ -62,6 +62,36 @@ type DialRequest struct {
 	MaxMessage int
 }
 
+// ListenRequest is what a hub function asks a Listener to accept.
+type ListenRequest struct {
+	// TLS is the result of TLSConfig, used as it is.
+	TLS *tls.Config
+	// Subprotocol is the only subprotocol to accept (AB.7.1): a
+	// WebSocket handshake that does not offer it is refused.
+	Subprotocol string
+	// MaxMessage is the longest message a connection accepts, in octets:
+	// the hub's Max-BVLC-Length.
+	MaxMessage int
+}
+
+// Listener starts accepting secure WebSocket connections (AB.7.5.2).
+type Listener interface {
+	// Listen starts accepting the connections r describes.
+	Listen(r ListenRequest) (Acceptor, error)
+}
+
+// Acceptor returns the connections a Listener accepted.
+type Acceptor interface {
+	// Accept returns the next connection whose WebSocket handshake
+	// completed. It returns an error once ctx ends or the acceptor is
+	// closed.
+	Accept(ctx context.Context) (Conn, error)
+	// Close stops accepting; connections already returned stay open.
+	Close() error
+	// Addr returns the address connections are accepted on, as text.
+	Addr() string
+}
+
 // Dialer opens secure WebSocket connections (AB.7.5.1).
 type Dialer interface {
 	// Dial opens the connection r describes. It does not outlast ctx.

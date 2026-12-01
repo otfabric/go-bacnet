@@ -11,7 +11,7 @@ import (
 	"github.com/otfabric/go-bacnet/internal/guard"
 )
 
-// Errors a node returns or reports in a Fact.
+// Errors a node or hub returns or reports in a Fact.
 var (
 	// ErrClosed is returned once the node is closed. It wraps
 	// bacnet.ErrClosed.
@@ -32,6 +32,14 @@ var (
 	// ErrDisconnected is a connection the peer ended with a
 	// Disconnect-Request.
 	ErrDisconnected = errors.New("sc: disconnected by peer")
+	// ErrRefused is a connection the hub's admission decision refused, or
+	// one whose decision failed (HubConfig.Admit).
+	ErrRefused = errors.New("sc: connection refused")
+	// ErrTooManyConnections is a connection over HubConfig.MaxConnections.
+	ErrTooManyConnections = errors.New("sc: too many connections")
+	// ErrReplaced is a hub connection ended because the same device
+	// connected again (AB.6.2.3).
+	ErrReplaced = errors.New("sc: replaced by a new connection of the device")
 	// ErrTooLong is an NPDU longer than the node's Max-NPDU-Length.
 	ErrTooLong = errors.New("sc: NPDU longer than Max-NPDU-Length")
 	// ErrUnsupportedFunction is an Annex J frame a node cannot send as a
@@ -101,9 +109,9 @@ func (r Role) String() string {
 // ConnInfo describes one connection. Each field says how it was
 // established.
 type ConnInfo struct {
-	// ID identifies the connection among those of one node, from
+	// ID identifies the connection among those of one node or hub, from
 	// the WebSocket connection to its close. It keys every fact about the
-	// connection. IDs are not reused while the node exists.
+	// connection. IDs are not reused while the node or hub exists.
 	ID uint64
 	// Role is the local side of the connection.
 	Role Role
@@ -128,16 +136,18 @@ type FactKind uint8
 const (
 	// FactAdmitted is a connection that became a BACnet/SC connection
 	// (CONNECTED): Connect-Accept received by the initiating peer, or
-	// written to the transport by the accepting peer.
+	// queued for the transport by the accepting peer.
 	FactAdmitted FactKind = iota + 1
 	// FactRefused is a connection that ended before it was admitted. Err
 	// says why: the transport failed, the TLS state failed VerifyState
 	// (ErrPeerCertificate, ErrTLSVersion), the subprotocol was wrong
 	// (ErrSubprotocol), a BVLC-Result NAK (*NAKError, sent or received),
-	// or the connect wait timeout (ErrConnectWait).
+	// the connect wait timeout (ErrConnectWait), or the hub's admission
+	// decision (ErrRefused).
 	FactRefused
 	// FactClosed is an admitted connection that ended. Err says why: nil
-	// for a local disconnection, ErrDisconnected, ErrHeartbeat, or the
+	// for a local disconnection, ErrDisconnected, ErrHeartbeat (for a hub,
+	// nothing received for HubConfig.IdleTimeout), ErrReplaced, or the
 	// transport's error.
 	FactClosed
 	// FactVMAC is a change of the node's VMAC after a BVLC-Result NAK
@@ -147,7 +157,7 @@ const (
 	// FactNAKReceived is a BVLC-Result NAK received on an admitted
 	// connection; Err is the *NAKError.
 	FactNAKReceived
-	// FactNAKSent is a BVLC-Result NAK the node decided to send
+	// FactNAKSent is a BVLC-Result NAK the node or hub decided to send
 	// for a message it discarded (AB.3.1.4, AB.3.1.5); Err is the
 	// *NAKError. It is reported before the NAK is queued for the
 	// transport, not when it is written.
@@ -156,9 +166,15 @@ const (
 	// rules and was discarded. Err is the decoding error. A NAK sent for
 	// it is a separate FactNAKSent.
 	FactMalformed
-	// FactLimit is a message a limit refused: Err is ErrQueueFull (a send
-	// or receive queue was full) or ErrTooLong.
+	// FactLimit is a message or connection a limit refused: Err is
+	// ErrQueueFull (a send or receive queue was full), ErrTooLong, or
+	// ErrTooManyConnections (a hub's connection limit).
 	FactLimit
+	// FactDecided is the result of the hub's admission decision
+	// (HubConfig.Admit): Err is nil when it admitted the connection, else
+	// ErrRefused (with the decision's error, a panic or a late answer).
+	// Reported before the Connect-Accept or the close.
+	FactDecided
 )
 
 // String returns the kind's name.
@@ -170,6 +186,8 @@ func (k FactKind) String() string {
 		return "refused"
 	case FactClosed:
 		return "closed"
+	case FactDecided:
+		return "decided"
 	case FactVMAC:
 		return "vmac"
 	case FactNAKReceived:
@@ -185,7 +203,7 @@ func (k FactKind) String() string {
 	}
 }
 
-// Fact is a security-relevant fact a node detected.
+// Fact is a security-relevant fact a node or hub detected.
 type Fact struct {
 	Kind FactKind
 	// Conn is the connection the fact is about, as far as it is known

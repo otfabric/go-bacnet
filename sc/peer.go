@@ -35,6 +35,9 @@ type peer struct {
 	// Disconnect-ACK or a NAK to the Disconnect-Request then ends the
 	// connection.
 	disconnecting atomic.Bool
+	// localReason is why a local disconnection was started: written
+	// before disconnecting is set, read after it is seen set.
+	localReason error
 
 	// peerMaxBVLC and peerMaxNPDU are the limits of the peer's
 	// Connect-Request or Connect-Accept (claimed).
