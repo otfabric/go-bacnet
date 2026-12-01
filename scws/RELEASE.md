@@ -1,11 +1,11 @@
 # go-bacnet/scws Releases
 
-## v0.2.1
+## v0.3.0
 
 **Date:** 2026-12-01
 **Previous release:** v0.2.0
 
-Requires **Go 1.26+**, [go-bacnet v0.18.0](../RELEASE.md#v0180) (was v0.17.0) and `github.com/coder/websocket` v1.8.15. No API or behaviour change in `scws`. With go-bacnet v0.18.0, an `sc.Node` dialing through `scws.Dialer` and an `sc.Hub` on `scws.Listener` enforce the TLS V1.3 cipher suite application profile of AB.7.4 in `sc.TLSConfig` and record a peer's Hello header option as `sc.ConnInfo.PeerCapabilities`; see that release's notes.
+Requires **Go 1.26+**, [go-bacnet v0.18.0](../RELEASE.md#v0180) (was v0.17.0) and `github.com/coder/websocket` v1.8.15. No change to the API or the behaviour of package `scws`. The module gains the package `scws/interop`, which holds only a package comment: its BACnet/SC interop suite builds with `-tags=interop` alone, and it exports nothing. With go-bacnet v0.18.0, an `sc.Node` dialing through `scws.Dialer` and an `sc.Hub` on `scws.Listener` enforce the TLS V1.3 cipher suite application profile of AB.7.4 in `sc.TLSConfig` and record a peer's Hello header option as `sc.ConnInfo.PeerCapabilities`; see that release's notes.
 
 ### Tests
 
