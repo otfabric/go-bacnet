@@ -3,9 +3,9 @@
   "repository": "otfabric/go-bacnet",
   "interopVersion": "v0.17.0",
   "contractVersion": "1.2",
-  "gitSha": "41357a5df198b728c0b2bab575bd5d06332f5b3a",
-  "startedAt": "2026-12-01T11:49:30Z",
-  "finishedAt": "2026-12-01T11:51:18Z",
+  "gitSha": "11262c68f763db1db22d66d7474572cbbcf30694",
+  "startedAt": "2026-12-01T13:47:02Z",
+  "finishedAt": "2026-12-01T13:48:50Z",
   "gate": "go-bacnet",
   "host": {
     "arch": "arm64",
@@ -16,7 +16,7 @@
       "name": "go-bacnet",
       "upstream": "github.com/otfabric/go-bacnet (sc) and github.com/otfabric/go-bacnet/scws",
       "version": "working tree",
-      "revision": "41357a5df198b728c0b2bab575bd5d06332f5b3a",
+      "revision": "11262c68f763db1db22d66d7474572cbbcf30694",
       "license": "MIT",
       "independent": false
     },
@@ -79,8 +79,8 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 7,
-      "reason": "hub VMAC in Connect-Accept 025f20564224"
+      "durationMs": 11,
+      "reason": "hub VMAC in Connect-Accept 024f738fb4b3; no Hello option, capabilities {Hello:false IdentityRelay:false}"
     },
     {
       "id": "sc.node-to-peer-hub.disconnect",
@@ -93,7 +93,7 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 12,
+      "durationMs": 10,
       "reason": "Disconnect-ACK after 1ms"
     },
     {
@@ -107,7 +107,7 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 34
+      "durationMs": 31
     },
     {
       "id": "sc.node-to-peer-hub.heartbeat",
@@ -120,7 +120,7 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 4508,
+      "durationMs": 4507,
       "reason": "4 Heartbeat-Requests, 4 Heartbeat-ACKs in 4.5 s"
     },
     {
@@ -135,7 +135,7 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 29
+      "durationMs": 30
     },
     {
       "id": "sc.node-to-peer-hub.read-peer-device",
@@ -149,7 +149,7 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 22
+      "durationMs": 21
     },
     {
       "id": "sc.node-to-peer-hub.recovery",
@@ -162,7 +162,7 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 1055,
+      "durationMs": 1064,
       "reason": "reconnected: [admitted conn 1] [closed conn 1: scws: failed to get reader: failed to read frame header: EOF] [admitted conn 2] "
     },
     {
@@ -177,7 +177,7 @@
       "platform": "darwin/arm64",
       "outcome": "pass",
       "durationMs": 0,
-      "reason": "device VMAC 92776c03fd9e, Device UUID f098d221-b404-20e2-fd6b-d246765ca0c7 (claimed); the hub verified TLS 1.3 and the certificate"
+      "reason": "device VMAC c2c1d4729e54, Device UUID 9696ff77-e521-f65d-9b0a-93c31e21e95a (claimed); the hub verified TLS 1.3 and the certificate; no Hello option, capabilities {Hello:false IdentityRelay:false}"
     },
     {
       "id": "sc.peer-device-to-consumer-hub.disconnect",
@@ -190,7 +190,7 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 1
+      "durationMs": 3
     },
     {
       "id": "sc.peer-device-to-consumer-hub.heartbeat",
@@ -203,7 +203,7 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 60683
+      "durationMs": 60707
     },
     {
       "id": "sc.peer-device-to-consumer-hub.read",
@@ -217,7 +217,7 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 25
+      "durationMs": 24
     },
     {
       "id": "sc.peer-device-to-consumer-hub.recovery",
@@ -257,7 +257,7 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 15166
+      "durationMs": 15169
     },
     {
       "id": "sc.tls-negative.consumer-hub-refuses-peer-other-ca",
@@ -270,7 +270,7 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 15377
+      "durationMs": 15221
     },
     {
       "id": "sc.tls-negative.consumer-node-refuses-peer-hub-other-ca",
@@ -283,7 +283,7 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 467
+      "durationMs": 460
     },
     {
       "id": "sc.tls-negative.peer-hub-refuses-expired",
@@ -296,8 +296,8 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 2025,
-      "reason": "node refused: scws: dial wss://127.0.0.1:60630/: failed to WebSocket dial: failed to send handshake request: Get \"https://127.0.0.1:60630/\": remote error: tls: expired certificate"
+      "durationMs": 2026,
+      "reason": "node refused: scws: dial wss://127.0.0.1:62592/: failed to WebSocket dial: failed to send handshake request: Get \"https://127.0.0.1:62592/\": remote error: tls: expired certificate"
     },
     {
       "id": "sc.tls-negative.peer-hub-refuses-no-certificate",
@@ -310,8 +310,8 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 13,
-      "reason": "refused: scws: dial wss://127.0.0.1:60630/: failed to WebSocket dial: failed to send handshake request: Get \"https://127.0.0.1:60630/\": remote error: tls: certificate required"
+      "durationMs": 11,
+      "reason": "refused: scws: dial wss://127.0.0.1:62592/: failed to WebSocket dial: failed to send handshake request: Get \"https://127.0.0.1:62592/\": remote error: tls: certificate required"
     },
     {
       "id": "sc.tls-negative.peer-hub-refuses-other-ca",
@@ -324,8 +324,8 @@
       },
       "platform": "darwin/arm64",
       "outcome": "pass",
-      "durationMs": 2025,
-      "reason": "node refused: scws: dial wss://127.0.0.1:60630/: failed to WebSocket dial: failed to send handshake request: Get \"https://127.0.0.1:60630/\": remote error: tls: unknown certificate authority"
+      "durationMs": 2023,
+      "reason": "node refused: scws: dial wss://127.0.0.1:62592/: failed to WebSocket dial: failed to send handshake request: Get \"https://127.0.0.1:62592/\": remote error: tls: unknown certificate authority"
     },
     {
       "id": "sc.tls.peer-hub-tls12-capability",

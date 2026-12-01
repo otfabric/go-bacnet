@@ -1,5 +1,18 @@
 # go-bacnet/scws Releases
 
+## v0.2.1
+
+**Date:** 2026-12-01
+**Previous release:** v0.2.0
+
+Requires **Go 1.26+**, [go-bacnet v0.18.0](../RELEASE.md#v0180) (was v0.17.0) and `github.com/coder/websocket` v1.8.15. No API or behaviour change in `scws`. With go-bacnet v0.18.0, an `sc.Node` dialing through `scws.Dialer` and an `sc.Hub` on `scws.Listener` enforce the TLS V1.3 cipher suite application profile of AB.7.4 in `sc.TLSConfig` and record a peer's Hello header option as `sc.ConnInfo.PeerCapabilities`; see that release's notes.
+
+### Tests
+
+- The BACnet/SC interop suite (`scws/interop`, bacnet-interop v0.17.0, bacnet-stack 1.7.0) asserts in `sc.node-to-peer-hub.connect` and `sc.peer-device-to-consumer-hub.connect` that the peer, which sends no Hello option, has unknown capabilities at the node and at the hub (the fact and `Hub.Connections()`), with no malformed message. `scws/interop/results/pinned-v0.17.0.json` regenerated: 21 independent scenarios pass, 1 not covered (`sc.direct-connect`), the regression scenario passes.
+
+---
+
 ## v0.2.0
 
 **Date:** 2026-12-01
