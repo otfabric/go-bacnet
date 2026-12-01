@@ -866,8 +866,15 @@ capabilities are unknown. A malformed Hello option (`Must Understand` set,
 a length other than one octet) is reported as a `FactMalformed` and leaves
 them unknown; the connection proceeds. `IdentityRelay` is the peer's claim
 of the 'identity relay' capability; the library acts on nothing in it
-([SECURITY.md](SECURITY.md#bacnetsc)). The node and the hub send no Hello
-option themselves (LIMITATIONS.md).
+([SECURITY.md](SECURITY.md#bacnetsc)).
+
+`NodeConfig.SendHello` makes the node include a Hello option in its
+Connect-Request. It is off by default, for compatibility with hub
+functions that predate protocol revision 29 (Addendum 135-2020cp). The hub
+includes a Hello option in its Connect-Accept only when the node's
+Connect-Request carried a well-formed one: a node that sends none gets a
+Connect-Accept without options, as before. Either Hello announces no
+capability: the library never advertises identity relay.
 
 ### Sending and receiving
 

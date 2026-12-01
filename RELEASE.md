@@ -1,5 +1,32 @@
 # go-bacnet Releases
 
+## v0.19.0
+
+**Date:** 2026-12-01
+**Previous release:** v0.18.0
+
+Requires **Go 1.26+**. The BACnet/SC node can send the Hello header option (AB.2.3.1.2, Addendum 135-2020cp), and the hub function answers one with its own. API changes are additive. With the default configuration the node and the hub behave on the wire as in v0.18.0.
+
+### Added
+
+- `sc.NodeConfig.SendHello`: the node includes the Hello option in its Connect-Request. The option announces no capability: identity relay is never advertised. It is **off by default**, for compatibility with hub functions that predate protocol revision 29 (Addendum 135-2020cp). The hub's answer is recorded in `sc.ConnInfo.PeerCapabilities`, as in v0.18.0.
+
+### Changed
+
+- `sc.Hub` includes the Hello option, announcing no capability, in its Connect-Accept when the node's Connect-Request carried a well-formed Hello option. A node that sends none, or a malformed one, gets a Connect-Accept without options, as before.
+
+### Documentation
+
+- API.md (Peer capabilities), LIMITATIONS.md (Hello is sent only on request; it has been tested only between go-bacnet's own node and hub), INTEROP.md, the `sc` package comment; docs/api regenerated.
+
+### Tests
+
+- `TestNodeSendHello` (the Connect-Request carries the Hello option, with and without the hub's answer), `TestHelloNodeAndHub` (a go-bacnet node with and without `SendHello` against a go-bacnet hub, both directions recorded), `TestHubHelloCapabilities` (the hub answers a well-formed Hello option, and only that, with its own).
+- `FuzzCapabilities` in `make fuzz`, and Connect-Request and Connect-Accept messages carrying the Hello option among the seeds of `FuzzParseBVLCSC`. `sc` and `internal/bvlcsc` stay at 100% statement coverage.
+- BACnet/SC interop against bacnet-stack 1.7.0 (bacnet-interop v0.17.0) passes with the default configuration, unchanged. No independent-implementation scenario for `SendHello`.
+
+---
+
 ## v0.18.0
 
 **Date:** 2026-12-01

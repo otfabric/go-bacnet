@@ -44,7 +44,8 @@
 //
 // A peer's Hello header option (Addendum 135-2020cp) in its
 // Connect-Request or Connect-Accept is recorded as ConnInfo.PeerCapabilities,
-// the peer's claim; the node and the hub send none.
+// the peer's claim. The node sends a Hello option only with
+// NodeConfig.SendHello (off by default); the hub answers one with its own.
 //
 // Not implemented: direct connections (AB.4), address resolution (a node
 // and a hub answer it with a NAK), header options other than Hello and

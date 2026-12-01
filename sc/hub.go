@@ -373,7 +373,14 @@ func (h *Hub) admit(p *peer, m bvlcsc.Message) bool {
 	if old != nil {
 		h.replace(old)
 	}
-	b, _ := bvlcsc.Append(nil, bvlcsc.Message{Function: bvlcsc.FunctionConnectAccept, MessageID: m.MessageID,
+	// The hub answers a Hello option with its own (AB.2.3.1.2), and sends
+	// none to a node that sent none: a node that predates protocol
+	// revision 29 gets the Connect-Accept it expects.
+	var opts []bvlcsc.HeaderOption
+	if p.info.PeerCapabilities.Hello {
+		opts = helloOptions()
+	}
+	b, _ := bvlcsc.Append(nil, bvlcsc.Message{Function: bvlcsc.FunctionConnectAccept, MessageID: m.MessageID, DestOptions: opts,
 		Payload: bvlcsc.Connect{VMAC: bvlcsc.VMAC(h.cfg.VMAC), DeviceUUID: h.cfg.DeviceUUID,
 			MaxBVLCLength: uint16(h.cfg.MaxBVLCLength), MaxNPDULength: uint16(h.cfg.MaxNPDULength)}.Append(nil)})
 	p.send(b) // the first message of an empty queue
