@@ -4,6 +4,14 @@ package sc
 
 import "github.com/otfabric/go-bacnet/internal/bvlcsc"
 
+// helloOptions is the destination option list of a Connect-Request or
+// Connect-Accept that carries the Hello option (AB.2.3.1.2). It announces
+// no capability: this package relays no identity, so it never advertises
+// identity relay.
+func helloOptions() []bvlcsc.HeaderOption {
+	return []bvlcsc.HeaderOption{bvlcsc.Hello{}.Option()}
+}
+
 // capabilities reads the Hello header option among the destination
 // options of the Connect-Request or Connect-Accept m (AB.2.3.1.2). No
 // option is unknown capabilities, and so is a malformed one, returned

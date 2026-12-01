@@ -231,7 +231,7 @@ Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc
 | `sc.node-to-peer-hub.disconnect` | bacnet-stack | go-bacnet | ✅ | `Node.Close`: Disconnect-Request, Disconnect-ACK, closed without error (AB.6.2.2) |
 | `sc.node-to-peer-hub.failover` | bacnet-stack (failover) | go-bacnet | ✅ | Primary unreachable: the node connects to the peer as its failover hub and reads the device (AB.5.2) |
 | `sc.node-to-peer-hub.recovery` | bacnet-stack | go-bacnet | ✅ | The peer's hub restarts: the connection ends and the node connects again |
-| `sc.header-options.none-exchanged` | bacnet-stack | go-bacnet | ✅ | No header option either way, no NAK, no malformed message (go-bacnet sends none; neither does the peer) |
+| `sc.header-options.none-exchanged` | bacnet-stack | go-bacnet | ✅ | No header option either way, no NAK, no malformed message (go-bacnet, with `NodeConfig.SendHello` off as by default, sends none; neither does the peer) |
 | `sc.peer-device-to-consumer-hub.connect` | go-bacnet | bacnet-stack device | ✅ | The peer's node connects: TLS 1.3, its certificate verified, Connect-Request, Connect-Accept; no Hello option from the peer, so its capabilities are unknown in the fact and in `Hub.Connections()` |
 | `sc.peer-device-to-consumer-hub.read` | go-bacnet | go-bacnet client, bacnet-stack device | ✅ | Discovery and ReadProperty forwarded by the go-bacnet hub function |
 | `sc.peer-device-to-consumer-hub.heartbeat` | go-bacnet | bacnet-stack device | ✅ | The peer's Heartbeat-Request (after its 60 s heartbeat timeout) answered with Heartbeat-ACK |
@@ -272,7 +272,10 @@ Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc
   environment; the hub-side heartbeat scenario waits for it.
 
 Not covered: direct connections and address resolution (go-bacnet has
-none), header options other than none (neither side sends one), the
+none), header options other than none (by default neither side sends
+one; the Hello option go-bacnet sends with `NodeConfig.SendHello`, and its
+hub's answer to it, are tested only between go-bacnet's own node and hub),
+the
 Network Port object (go-bacnet has none), Advertisement and
 Advertisement-Solicitation (the peer sends neither to a hub connection in
 these topologies).

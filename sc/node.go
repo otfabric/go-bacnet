@@ -107,6 +107,15 @@ type NodeConfig struct {
 
 	// Rand is the source of Random-48 VMACs; crypto/rand.Reader when nil.
 	Rand io.Reader
+
+	// SendHello includes the Hello header option (AB.2.3.1.2, Addendum
+	// 135-2020cp, protocol revision 29) in the node's Connect-Request,
+	// announcing no capability: the node never advertises identity
+	// relay. It is off by default, for compatibility with hub functions
+	// that predate revision 29. A hub function that understands the
+	// option answers with its own in the Connect-Accept
+	// (ConnInfo.PeerCapabilities).
+	SendHello bool
 }
 
 func (c *NodeConfig) normalize() (*tls.Config, error) {
@@ -488,8 +497,12 @@ func (n *Node) connect(uri string) *peer {
 	p := newPeer(conn, info, n.cfg.SendQueue, n.cfg.WriteTimeout)
 	vmac := n.VMAC()
 	id := n.nextMsgID()
+	var opts []bvlcsc.HeaderOption
+	if n.cfg.SendHello {
+		opts = helloOptions()
+	}
 	req, _ := bvlcsc.Append(nil, bvlcsc.Message{ // a fixed-size message
-		Function: bvlcsc.FunctionConnectRequest, MessageID: id,
+		Function: bvlcsc.FunctionConnectRequest, MessageID: id, DestOptions: opts,
 		Payload: bvlcsc.Connect{VMAC: bvlcsc.VMAC(vmac), DeviceUUID: n.cfg.DeviceUUID,
 			MaxBVLCLength: uint16(n.cfg.MaxBVLCLength), MaxNPDULength: uint16(n.cfg.MaxNPDULength)}.Append(nil),
 	})

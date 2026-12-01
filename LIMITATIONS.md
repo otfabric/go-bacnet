@@ -131,10 +131,15 @@ and the hub:
   be understood is answered with HEADER_NOT_UNDERSTOOD (or ignores a
   broadcast); data options (Secure Path among them) are not passed to the
   network layer. The hub forwards a message's header options unchanged.
-- The node and the hub send no header option. AB.2.3.1.2 has the Hello
-  option included in Connect-Request and Connect-Accept; it is not sent
-  yet. None of the Identity, Hint and Token options of 135-2020cp is
-  implemented, so identity is neither attached, relayed nor accepted.
+- The Hello option that AB.2.3.1.2 has included in Connect-Request and
+  Connect-Accept is sent only on request. The node sends it only with
+  `NodeConfig.SendHello`, which is off by default for compatibility with
+  hub functions that predate protocol revision 29. The hub sends it only
+  in answer to a node's well-formed Hello. No other header option is
+  sent. Sending it has been tested against go-bacnet's own node and hub
+  only, not against an independent implementation (INTEROP.md). None of
+  the Identity, Hint and Token options of 135-2020cp is implemented, so
+  identity is neither attached, relayed nor accepted.
 - Address-Resolution is answered with OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED
   by the node and by the hub: there are no direct connections to resolve
   for.

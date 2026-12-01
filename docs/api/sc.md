@@ -18,7 +18,7 @@ A Hub is a hub function: it accepts hub connections (AB.6.2.3), asks HubConfig.A
 
 The WebSocket transport is an interface (Dialer, Listener, Conn): this package uses the standard library only. The module github.com/otfabric/go-bacnet/scws implements it over github.com/coder/websocket (docs/adr/0001).
 
-A peer's Hello header option (Addendum 135-2020cp) in its Connect-Request or Connect-Accept is recorded as ConnInfo.PeerCapabilities, the peer's claim; the node and the hub send none.
+A peer's Hello header option (Addendum 135-2020cp) in its Connect-Request or Connect-Accept is recorded as ConnInfo.PeerCapabilities, the peer's claim. The node sends a Hello option only with NodeConfig.SendHello (off by default); the hub answers one with its own.
 
 Not implemented: direct connections (AB.4), address resolution (a node and a hub answer it with a NAK), header options other than Hello and those the codec checks (a destination option that must be understood is answered with HEADER\_NOT\_UNDERSTOOD; data options are not passed up), and the Identity, Hint and Token options of Addendum 135-2020cp.
 
@@ -766,6 +766,15 @@ type NodeConfig struct {
 
 	// Rand is the source of Random-48 VMACs; crypto/rand.Reader when nil.
 	Rand io.Reader
+
+	// SendHello includes the Hello header option (AB.2.3.1.2, Addendum
+	// 135-2020cp, protocol revision 29) in the node's Connect-Request,
+	// announcing no capability: the node never advertises identity
+	// relay. It is off by default, for compatibility with hub functions
+	// that predate revision 29. A hub function that understands the
+	// option answers with its own in the Connect-Accept
+	// (ConnInfo.PeerCapabilities).
+	SendHello bool
 }
 ```
 
