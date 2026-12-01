@@ -217,14 +217,14 @@ inside Docker. Every go-bacnet connection is recorded message by message
 (decoded by `internal/bvlcsc`), and the assertions are on those messages
 and on the `sc.Fact`s the node and the hub report.
 
-Last run: `make interop-sc-pinned` on 2026-12-01 (go-bacnet `41357a5`, darwin/arm64,
+Last run: `make interop-sc-pinned` on 2026-12-01 (go-bacnet `11262c6`, scws on go-bacnet v0.18.0, darwin/arm64,
 Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc.direct-connect`, outcome unsupported); the regression scenario passes. Each scenario with its outcome:
 [`scws/interop/results/pinned-v0.17.0.json`](scws/interop/results/pinned-v0.17.0.json)
 (interop-result-v1).
 
 | Scenario | Hub | Nodes | Result | What is asserted |
 |---|---|---|:---:|---|
-| `sc.node-to-peer-hub.connect` | bacnet-stack | two go-bacnet nodes | ✅ | Connect-Request, Connect-Accept with a valid hub VMAC; the hub's certificate verified (AB.7.4) |
+| `sc.node-to-peer-hub.connect` | bacnet-stack | two go-bacnet nodes | ✅ | Connect-Request, Connect-Accept with a valid hub VMAC; the hub's certificate verified (AB.7.4); no Hello option from the peer, so `sc.ConnInfo.PeerCapabilities` is unknown (zero) and no message is malformed (AB.2.3.1.2) |
 | `sc.node-to-peer-hub.read-peer-device` | bacnet-stack | go-bacnet client, bacnet-stack device | ✅ | Who-Is broadcast, I-Am, ReadProperty Object_Name (`SimpleServer`): Encapsulated-NPDU both ways |
 | `sc.node-to-peer-hub.node-to-node` | bacnet-stack | go-bacnet client and server | ✅ | The peer's hub forwards broadcast and unicast between two go-bacnet nodes |
 | `sc.node-to-peer-hub.heartbeat` | bacnet-stack | go-bacnet | ✅ | Heartbeat-Request every second, each answered with Heartbeat-ACK (AB.6.3) |
@@ -232,7 +232,7 @@ Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc
 | `sc.node-to-peer-hub.failover` | bacnet-stack (failover) | go-bacnet | ✅ | Primary unreachable: the node connects to the peer as its failover hub and reads the device (AB.5.2) |
 | `sc.node-to-peer-hub.recovery` | bacnet-stack | go-bacnet | ✅ | The peer's hub restarts: the connection ends and the node connects again |
 | `sc.header-options.none-exchanged` | bacnet-stack | go-bacnet | ✅ | No header option either way, no NAK, no malformed message (go-bacnet sends none; neither does the peer) |
-| `sc.peer-device-to-consumer-hub.connect` | go-bacnet | bacnet-stack device | ✅ | The peer's node connects: TLS 1.3, its certificate verified, Connect-Request, Connect-Accept |
+| `sc.peer-device-to-consumer-hub.connect` | go-bacnet | bacnet-stack device | ✅ | The peer's node connects: TLS 1.3, its certificate verified, Connect-Request, Connect-Accept; no Hello option from the peer, so its capabilities are unknown in the fact and in `Hub.Connections()` |
 | `sc.peer-device-to-consumer-hub.read` | go-bacnet | go-bacnet client, bacnet-stack device | ✅ | Discovery and ReadProperty forwarded by the go-bacnet hub function |
 | `sc.peer-device-to-consumer-hub.heartbeat` | go-bacnet | bacnet-stack device | ✅ | The peer's Heartbeat-Request (after its 60 s heartbeat timeout) answered with Heartbeat-ACK |
 | `sc.peer-device-to-consumer-hub.disconnect` | go-bacnet | bacnet-stack device | ✅ | `Hub.Close`: Disconnect-Request, the peer's Disconnect-ACK (AB.6.2.3) |
