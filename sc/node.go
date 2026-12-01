@@ -519,6 +519,11 @@ func (n *Node) connect(uri string) *peer {
 			c, _ := bvlcsc.ParseConnect(m.Payload) // Parse checked it
 			p.info.PeerVMAC, p.info.PeerUUID = VMAC(c.VMAC), DeviceUUID(c.DeviceUUID)
 			p.peerMaxBVLC, p.peerMaxNPDU = c.MaxBVLCLength, c.MaxNPDULength
+			caps, err := capabilities(m)
+			p.info.PeerCapabilities = caps
+			if err != nil {
+				n.obs.observe(Fact{Kind: FactMalformed, Conn: p.info, Err: err})
+			}
 			n.obs.observe(Fact{Kind: FactAdmitted, Conn: p.info})
 			return p
 		case bvlcsc.FunctionResult:

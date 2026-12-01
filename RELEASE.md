@@ -5,7 +5,11 @@
 **Date:** 2026-12-01
 **Previous release:** v0.17.0
 
-Requires **Go 1.26+**. `sc.TLSConfig` now enforces the TLS V1.3 cipher suite application profile of AB.7.4 (Addendum 135-2020cd) and the configuration a server selects per connection. No API change; a configuration that already met AB.7.4 behaves as in v0.17.0.
+Requires **Go 1.26+**. `sc.TLSConfig` now enforces the TLS V1.3 cipher suite application profile of AB.7.4 (Addendum 135-2020cd) and the configuration a server selects per connection; the node and the hub record a peer's Hello header option (Addendum 135-2020cp). API changes are additive; a configuration that already met AB.7.4 behaves as in v0.17.0.
+
+### Added
+
+- `sc.ConnInfo.PeerCapabilities` (`sc.Capabilities{Hello, IdentityRelay}`): the capabilities in the Hello header option (AB.2.3.1.2, Addendum 135-2020cp) of the peer's Connect-Request (hub, recorded before `HubConfig.Admit` is asked) or Connect-Accept (node), kept for the connection's lifetime and carried in every fact and in `Hub.Connections()`. A peer without the option (written before the addendum) has `Hello` false: unknown capabilities. A malformed option is a `FactMalformed` and leaves them unknown; the connection proceeds and no NAK is sent. The reserved capability bits are ignored. The node and the hub still send no Hello option, and identity relay is never advertised.
 
 ### Changed
 
@@ -14,10 +18,12 @@ Requires **Go 1.26+**. `sc.TLSConfig` now enforces the TLS V1.3 cipher suite app
 
 ### Documentation
 
+- API.md "Peer capabilities"; SECURITY.md (network membership is not authentication of the originating device, clause 17.3 of 135-2020cp; the 'identity relay' bit is a claim); OBSERVABILITY.md; LIMITATIONS.md (only the Hello option is read; none is sent; no Identity, Hint or Token option).
 - SECURITY.md (the cipher suite profile; P-256 ECDSA operational certificates for profile-only peers), LIMITATIONS.md (what Go's chain validation checks beyond AB.7.4 (a), (b) and (d): the CA certificate's validity period and name constraints, SHA-1 and MD5 signatures, RSA keys below 1024 bits, unhandled critical extensions), docs/adr/0001 (two rows of the configuration table); docs/api regenerated.
 
 ### Tests
 
+- `TestNodeHelloCapabilities` and `TestHubHelloCapabilities` (an older peer without the option, identity relay, reserved bits, malformed; no option sent), the Hello codec at 100% (`ParseHello` refusals, `Option`, a Connect-Request carrying it), `FuzzParseHello` in `make fuzz`. Against bacnet-stack 1.7.0 (bacnet-interop v0.17.0), which sends no Hello option, a local run of the `scws` interop harness on this tree recorded unknown capabilities at the node and at the hub and no header option in either direction; the committed assertion follows in the `scws` release.
 - `TestTLSConfigProfile` (two peers offering only secp256r1 negotiate it over TLS 1.3), `TestTLSConfigForClient` (a weaker per-connection configuration is enforced; a refused one or the callback's error fails the handshake), a CA outside its validity period in `TestVerifyState`; `sc` stays at 100% statement coverage.
 
 ---

@@ -254,10 +254,12 @@ func Append(dst []byte, m Message) ([]byte, error) {
 type OptionType uint8
 
 // Header option types of Table AB-3 that this codec knows by name. Types
-// 2 to 5 (Hello, Identity, Hint, Token) are added by Addendum 135-2020cp;
-// the codec carries them, like any other type, without interpreting them.
+// 2 to 5 (Hello, Identity, Hint, Token) are added by Addendum 135-2020cp.
+// Parse and Append carry them, like any other type, without checking
+// their format; ParseHello decodes a Hello option.
 const (
 	OptionSecurePath  OptionType = 1
+	OptionHello       OptionType = 2
 	OptionProprietary OptionType = 31
 )
 

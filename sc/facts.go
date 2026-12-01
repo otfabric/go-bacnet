@@ -128,6 +128,30 @@ type ConnInfo struct {
 	// authenticated. Zero before that message.
 	PeerVMAC VMAC
 	PeerUUID DeviceUUID
+	// PeerCapabilities are the capabilities in the Hello header option of
+	// the peer's Connect-Request or Connect-Accept (AB.2.3.1.2): claimed by
+	// the peer, not authenticated. Zero before that message, and when it
+	// carried no Hello option or a malformed one (FactMalformed). They are
+	// kept for the lifetime of the connection.
+	PeerCapabilities Capabilities
+}
+
+// Capabilities are a connection peer's capabilities as its Hello header
+// option announced them (AB.2.3.1.2, Addendum 135-2020cp). AB.2.3.1.2 has
+// a peer whose capabilities change drop the connection, so they hold for
+// the connection's lifetime.
+type Capabilities struct {
+	// Hello reports that the peer sent a well-formed Hello option. A peer
+	// written before Addendum 135-2020cp sends none: its capabilities are
+	// then unknown, which is not the same as none.
+	Hello bool
+	// IdentityRelay is the Hello option's 'identity relay' bit: the peer's
+	// claim that it can relay the identity of other devices (clause
+	// 17.3.3). It is a claim of capability, not an authorization: clause
+	// 17.3.3 takes the permission to relay from the peer's certificate,
+	// which this package does not check, and this package neither relays
+	// nor accepts relayed identity (it implements no Identity option).
+	IdentityRelay bool
 }
 
 // FactKind is the class of a Fact.
@@ -164,7 +188,10 @@ const (
 	FactNAKSent
 	// FactMalformed is a message that broke the BVLC-SC format or its
 	// rules and was discarded. Err is the decoding error. A NAK sent for
-	// it is a separate FactNAKSent.
+	// it is a separate FactNAKSent. A Connect-Request or Connect-Accept
+	// whose Hello header option is malformed is not discarded: the
+	// connection proceeds with the peer's capabilities unknown, after a
+	// FactMalformed with the option's error and no NAK.
 	FactMalformed
 	// FactLimit is a message or connection a limit refused: Err is
 	// ErrQueueFull (a send or receive queue was full), ErrTooLong, or

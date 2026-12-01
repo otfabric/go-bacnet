@@ -183,6 +183,19 @@ certificate and key, CA certificates) into one that enforces this:
   did with the configuration, and refuses a connection whose WebSocket
   subprotocol is not `hub.bsc.bacnet.org`.
 
+A node's or hub's membership of a BACnet/SC network (its certificate
+passed AB.7.4, the hub admitted it) is not authentication of the device
+that originated a message. Addendum 135-2020cp says so itself: a node with
+a certificate is a "Secure Path" device, and a compromised one "can claim
+to be another device" (clause 17.3.5, p. 5); the identity of an
+originating device is what an Identity data option carries (clause 17.3.2,
+p. 4), accepted only from a peer that both announces the 'identity relay'
+capability in its Hello option and has the permission in its certificate
+(clause 17.3.3, p. 4). This library implements no Identity option, so
+nothing it delivers carries an authenticated originator, and it reads the
+'identity relay' bit of a peer's Hello option (`sc.ConnInfo.PeerCapabilities`)
+only as the peer's claim: it is never taken as a permission.
+
 What it authenticates is the hub. The other nodes are what the hub says
 they are: the originating VMAC of a message, and the address the client
 and the server see, are the hub's claims. The Device UUID and VMAC in a

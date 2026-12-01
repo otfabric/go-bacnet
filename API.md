@@ -854,6 +854,21 @@ port), so that a device's address is its VMAC: `Local()` is the node's,
 `InboundPacket.ImmediatePeer` the originating node's (the hub's own node
 when the message has no originating VMAC). `sc.VMACOf` converts back.
 
+### Peer capabilities
+
+`sc.ConnInfo.PeerCapabilities` (`sc.Capabilities`) holds what the peer
+announced in the Hello header option of its Connect-Request (at the hub,
+before `Admit` is asked) or Connect-Accept (at the node) (AB.2.3.1.2,
+Addendum 135-2020cp), for the connection's lifetime: it is in every fact
+about the connection and in `Hub.Connections()`. `Hello` is false when the
+peer sent no Hello option, as a peer written before the addendum does: its
+capabilities are unknown. A malformed Hello option (`Must Understand` set,
+a length other than one octet) is reported as a `FactMalformed` and leaves
+them unknown; the connection proceeds. `IdentityRelay` is the peer's claim
+of the 'identity relay' capability; the library acts on nothing in it
+([SECURITY.md](SECURITY.md#bacnetsc)). The node and the hub send no Hello
+option themselves (LIMITATIONS.md).
+
 ### Sending and receiving
 
 `Send` takes the Annex J frames the client and the server write:

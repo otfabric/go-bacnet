@@ -18,7 +18,9 @@ A Hub is a hub function: it accepts hub connections (AB.6.2.3), asks HubConfig.A
 
 The WebSocket transport is an interface (Dialer, Listener, Conn): this package uses the standard library only. The module github.com/otfabric/go-bacnet/scws implements it over github.com/coder/websocket (docs/adr/0001).
 
-Not implemented: direct connections (AB.4), address resolution (a node and a hub answer it with a NAK), header options other than those the codec checks (a destination option that must be understood is answered with HEADER\_NOT\_UNDERSTOOD; data options are not passed up).
+A peer's Hello header option (Addendum 135-2020cp) in its Connect-Request or Connect-Accept is recorded as ConnInfo.PeerCapabilities, the peer's claim; the node and the hub send none.
+
+Not implemented: direct connections (AB.4), address resolution (a node and a hub answer it with a NAK), header options other than Hello and those the codec checks (a destination option that must be understood is answered with HEADER\_NOT\_UNDERSTOOD; data options are not passed up), and the Identity, Hint and Token options of Addendum 135-2020cp.
 
 ## Constants
 
@@ -207,6 +209,26 @@ type Acceptor interface {
 
 Acceptor returns the connections a Listener accepted.
 
+### type Capabilities
+
+```go
+type Capabilities struct {
+	// Hello reports that the peer sent a well-formed Hello option. A peer
+	// written before Addendum 135-2020cp sends none: its capabilities are
+	// then unknown, which is not the same as none.
+	Hello bool
+	// IdentityRelay is the Hello option's 'identity relay' bit: the peer's
+	// claim that it can relay the identity of other devices (clause
+	// 17.3.3). It is a claim of capability, not an authorization: clause
+	// 17.3.3 takes the permission to relay from the peer's certificate,
+	// which this package does not check, and this package neither relays
+	// nor accepts relayed identity (it implements no Identity option).
+	IdentityRelay bool
+}
+```
+
+Capabilities are a connection peer's capabilities as its Hello header option announced them (AB.2.3.1.2, Addendum 135-2020cp). AB.2.3.1.2 has a peer whose capabilities change drop the connection, so they hold for the connection's lifetime.
+
 ### type Conn
 
 ```go
@@ -264,6 +286,12 @@ type ConnInfo struct {
 	// authenticated. Zero before that message.
 	PeerVMAC VMAC
 	PeerUUID DeviceUUID
+	// PeerCapabilities are the capabilities in the Hello header option of
+	// the peer's Connect-Request or Connect-Accept (AB.2.3.1.2): claimed by
+	// the peer, not authenticated. Zero before that message, and when it
+	// carried no Hello option or a malformed one (FactMalformed). They are
+	// kept for the lifetime of the connection.
+	PeerCapabilities Capabilities
 }
 ```
 
@@ -380,7 +408,10 @@ const (
 	FactNAKSent
 	// FactMalformed is a message that broke the BVLC-SC format or its
 	// rules and was discarded. Err is the decoding error. A NAK sent for
-	// it is a separate FactNAKSent.
+	// it is a separate FactNAKSent. A Connect-Request or Connect-Accept
+	// whose Hello header option is malformed is not discarded: the
+	// connection proceeds with the peer's capabilities unknown, after a
+	// FactMalformed with the option's error and no NAK.
 	FactMalformed
 	// FactLimit is a message or connection a limit refused: Err is
 	// ErrQueueFull (a send or receive queue was full), ErrTooLong, or
