@@ -153,6 +153,79 @@ jobs:
           CI: "true"
         run: make interop INTEROP_TIMEOUT=60m
 
+  # BACnet/SC: the node and hub function (sc over scws) against the
+  # bacnet-stack BACnet/SC image of the release pinned in
+  # scws/interop/bacnet-interop-sc-pin.json, by digest. Built against this
+  # working tree of both modules (make interop-sc).
+  peer-interop-sc-pinned:
+    name: BACnet/SC pinned release peer
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout go-bacnet
+        uses: actions/checkout@v7
+
+      - name: Load bacnet-interop BACnet/SC pin
+        id: pin
+        run: |
+          set -euo pipefail
+          pin=scws/interop/bacnet-interop-sc-pin.json
+          test -f "$pin"
+          {
+            echo "ref=$(jq -er .ref "$pin")"
+            echo "bacnet_stack_sc=$(jq -er '.images["bacnet-stack-sc"]' "$pin")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout bacnet-interop (pinned)
+        uses: actions/checkout@v7
+        with:
+          repository: otfabric/bacnet-interop
+          ref: ${{ steps.pin.outputs.ref }}
+          path: bacnet-interop
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: scws/go.mod
+          cache-dependency-path: scws/go.sum
+
+      - name: Pull pinned BACnet/SC image
+        run: docker pull "${{ steps.pin.outputs.bacnet_stack_sc }}"
+
+      - name: BACnet/SC peer assertions (required)
+        env:
+          BACNET_INTEROP_ROOT: ${{ github.workspace }}/bacnet-interop
+          BACNET_INTEROP_REQUIRED: "1"
+          BACNET_INTEROP_REF: ${{ steps.pin.outputs.ref }}
+          BACNET_STACK_SC_IMAGE: ${{ steps.pin.outputs.bacnet_stack_sc }}
+          BACNET_SC_INTEROP_RESULTS: ${{ github.workspace }}/sc-interop-results.json
+          CI: "true"
+        run: make interop-sc INTEROP_TIMEOUT=20m
+
+      - name: Summarise results
+        if: always()
+        run: |
+          set -euo pipefail
+          f=sc-interop-results.json
+          [ -f "$f" ] || { echo "no results file" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          {
+            echo "## BACnet/SC interop (bacnet-interop ${{ steps.pin.outputs.ref }})"
+            echo
+            echo "Image: \`${{ steps.pin.outputs.bacnet_stack_sc }}\`, go-bacnet \`${GITHUB_SHA}\`"
+            echo
+            echo "| Scenario | Suite | Outcome | Reason |"
+            echo "|---|---|---|---|"
+            jq -r '.results[] | "| `\(.id)` | \(.suite) | \(.outcome) | \(.reason // "" | gsub("\\|"; "/")) |"' "$f"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sc-interop-results-pinned
+          path: sc-interop-results.json
+          if-no-files-found: warn
+          retention-days: 30
+
   # Every request the client emits, dissected by Wireshark (no Docker, no peers).
   dissector:
     name: Wireshark dissector oracle
@@ -281,3 +354,11 @@ jobs:
           GOWORK: "off"
           CI: "true"
         run: make interop INTEROP_TIMEOUT=60m
+
+      - name: BACnet/SC peer assertions (required)
+        env:
+          BACNET_INTEROP_ROOT: ${{ github.workspace }}/bacnet-interop
+          BACNET_INTEROP_REQUIRED: "1"
+          BACNET_STACK_SC_IMAGE: bacnet-interop-bacnet-stack-sc:local
+          CI: "true"
+        run: make interop-sc INTEROP_TIMEOUT=20m

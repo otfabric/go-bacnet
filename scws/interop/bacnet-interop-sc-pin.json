@@ -1,0 +1,7 @@
+{
+  "ref": "v0.17.0",
+  "release": "https://github.com/otfabric/bacnet-interop/releases/tag/v0.17.0",
+  "images": {
+    "bacnet-stack-sc": "ghcr.io/otfabric/bacnet-interop-bacnet-stack-sc@sha256:f667f8f8af224bd731cf9a88fb9a22f2032b85c9bb029ab7adde317035e968a1"
+  }
+}
