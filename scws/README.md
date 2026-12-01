@@ -40,8 +40,39 @@ What `scws.Dialer` does:
   (default 5 s), after which the TCP connection is closed; `Abort` closes
   it at once.
 
-The node verifies the TLS state and the subprotocol of every connection
-again, whatever a transport did.
+A hub function (`sc.Hub`) listens with `scws.Listener`:
+
+```go
+hub, err := sc.NewHub(sc.HubConfig{
+	DeviceUUID: uuid, // the hosting device's
+	TLS: &tls.Config{
+		Certificates: []tls.Certificate{operational},
+		RootCAs:      caCertificates,
+	},
+	Listener: scws.Listener{Address: ":4443"},
+	Admit: func(ctx context.Context, peer sc.ConnInfo) error {
+		return nil // the application's admission decision
+	},
+})
+```
+
+What `scws.Listener` does:
+
+- TLS with the configuration the hub built (`sc.TLSConfig`), without ALPN:
+  whatever protocol list a client offers is accepted rather than refused in
+  the handshake (libwebsockets clients, bacnet-stack's among them, offer the
+  single entry `h2;http/1.1`). Then the WebSocket upgrade on any path. An upgrade that does
+  not offer the hub subprotocol gets HTTP 400; any other request an error
+  status; every answer but a 101 closes the TCP connection. No HTTP/2, no
+  compression.
+- The TLS handshake and the upgrade request are bounded by
+  `HandshakeTimeout` (default 10 s). At most `AcceptQueue` connections
+  (default 16) wait for the hub; one more is closed with status 1013.
+- `Close` stops accepting and aborts the connections still waiting;
+  `Accept` then returns `scws.ErrListenerClosed`.
+
+The node and the hub verify the TLS state and the subprotocol of every
+connection again, whatever a transport did.
 
 Tests: `make test-scws` in the repository root (vet, staticcheck,
 golangci-lint, govulncheck, `go test -race`). The module requires a published

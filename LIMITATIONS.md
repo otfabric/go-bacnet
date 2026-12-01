@@ -113,9 +113,9 @@ alternative only; the `character` alternative is skipped.
 The node (`sc.Node`) connects to a primary and a failover hub function and
 carries the client's and the server's NPDUs; the hub function (`sc.Hub`)
 accepts nodes and forwards among them. Tested against scripted hub
-functions and scripted nodes over an in-memory TLS 1.3 pipe (the node
-also over `scws` on loopback), and with the client and the server end to
-end over two nodes; **no independent BACnet/SC implementation has been
+functions and scripted nodes over an in-memory TLS 1.3 pipe and over
+`scws` on loopback, and with the client and the server end to end through
+`sc.Hub` over `scws`; **no independent BACnet/SC implementation has been
 run against either yet** (INTEROP.md). Within the node and the hub:
 
 - The normative text the node was written from is Addendum 135-2016bj
