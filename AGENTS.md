@@ -27,7 +27,7 @@ Repository-local truth order, when these disagree: current code and tests, then 
 1. Never lower `COVERAGE_MIN` (90), add lint suppressions, or skip or delete tests to make CI pass.
 2. Never invent protocol semantics; cite the clause or the recorded peer behaviour.
 3. Never claim interoperability, conformance or BTL status beyond the evidence in docs/CLIENT_SUPPORT.md and INTEROP.md.
-4. No dependencies outside the standard library in this module. The nested module `scws` (BACnet/SC WebSocket adapter) depends on github.com/coder/websocket and on this module, nothing else (docs/adr/0001).
+4. No dependencies outside the standard library in this module. The nested module `scws` (BACnet/SC WebSocket adapter) depends on github.com/coder/websocket and on this module, nothing else (docs/adr/0001). It requires a published release of this module, never a `replace`: a change to `scws` that needs a new core API lands after that core release, in a PR that bumps the requirement.
 5. Do not change package-level state in tests: the service policy tables are read by every request without a lock.
 6. Package boundaries are enforced by `make imports`.
 

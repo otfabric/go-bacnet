@@ -83,7 +83,9 @@ coverage-pkg-check: coverage ## Fail when a package is below COVER_PKG_MIN
 	for (p in s) { v = 100 * c[p] / s[p]; if (v < m) { printf "%s: %.1f%% < %s%%\n", p, v, m; bad = 1 } } exit bad }' coverage.out
 
 # The nested module scws (BACnet/SC over coder/websocket, docs/adr/0001) is
-# not part of ./... : it has a go.mod, dependencies and tests of its own.
+# not part of ./... : it has a go.mod, dependencies and tests of its own. It
+# requires a published go-bacnet release (no replace directive), so its tests
+# run against that release, not against the working tree.
 test-scws: ## Vet, lint, scan and test the scws module (with -race)
 	@echo "Testing the scws module..."
 	@cd scws && go vet ./... && staticcheck ./... && golangci-lint run --config ../.golangci.yml ./... && \
