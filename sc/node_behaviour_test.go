@@ -336,7 +336,7 @@ func TestNodeTLSRefusals(t *testing.T) {
 				p := newPKI(t)
 				tc := mk(p)
 				var f facts
-				hubCfg, err := TLSConfig(tc.hub)
+				hubCfg, err := testTLS(tc.hub)
 				if err != nil {
 					t.Fatal(err)
 				}

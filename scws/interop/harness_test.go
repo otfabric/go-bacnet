@@ -373,8 +373,9 @@ func issue(t *testing.T, name string, sans []string, parent *issuer, ca bool, no
 // identity is the operational certificate of one peer and the CA it
 // trusts, as files for a container and as a *tls.Config for go-bacnet.
 type identity struct {
-	dir string
-	tls *tls.Config
+	dir   string
+	tls   *tls.Config
+	trust *x509.Certificate // the issuer certificate in tls.RootCAs
 }
 
 // newIdentity issues an operational certificate for name, signed by
@@ -413,7 +414,7 @@ func newIdentityValidity(t *testing.T, name string, signer, trust *issuer, notBe
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(trust.cert)
-	return identity{dir: dir, tls: &tls.Config{
+	return identity{dir: dir, trust: trust.cert, tls: &tls.Config{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{leaf.cert.Raw}, PrivateKey: leaf.key, Leaf: leaf.cert}},
 		RootCAs:      pool,
 	}}
@@ -674,6 +675,7 @@ func newGoNode(t *testing.T, id identity, primary, failover string, mod func(*sc
 		ConnectWait:    5 * time.Second,
 		Observer:       g.facts.observe,
 	}
+	nodeIssuers(&cfg, id.trust)
 	if mod != nil {
 		mod(&cfg)
 	}
@@ -724,12 +726,14 @@ func newGoHub(t *testing.T, id identity, port int) *goHub {
 		port = freePort(t)
 	}
 	g := &goHub{port: port, wire: &wire{}, facts: &facts{}}
-	h, err := sc.NewHub(sc.HubConfig{
+	cfg := sc.HubConfig{
 		DeviceUUID: randomUUID(t),
 		TLS:        id.tls,
 		Listener:   recListener{l: scws.Listener{Address: fmt.Sprintf(":%d", port)}, w: g.wire},
 		Observer:   g.facts.observe,
-	})
+	}
+	hubIssuers(&cfg, id.trust)
+	h, err := sc.NewHub(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

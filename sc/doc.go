@@ -23,11 +23,13 @@
 //
 // Security: every connection is TLS 1.3 with mutual authentication; a
 // peer's operational certificate must be directly signed by a configured
-// CA certificate, with no other check unless the application adds one
-// (AB.7.4). TLSConfig builds such a configuration from the application's
-// credentials and enforces it; the node applies it to the configuration it
-// is given and verifies the connection state again before any BACnet/SC
-// message. Security-relevant facts (admission, refusal, close, VMAC
+// issuer certificate (VerifyOptions.Issuers), valid at the current time
+// and not known to be revoked, with no other check by default
+// (BACnetSCValidation, AB.7.4); StrictX509Validation adds Go's chain
+// validation. TLSConfigWith builds such a configuration from the
+// application's credentials and enforces it; the node applies it, with NodeConfig.Verify,
+// to the configuration it is given and verifies the connection state again
+// with the same options before any BACnet/SC message. Security-relevant facts (admission, refusal, close, VMAC
 // change, NAKs, malformed messages, limits) go to NodeConfig.Observer.
 //
 // A Hub is a hub function: it accepts hub connections (AB.6.2.3), asks

@@ -120,8 +120,11 @@ type ConnInfo struct {
 	// RemoteAddr is the peer's network address: not authenticated.
 	RemoteAddr string
 	// PeerCertificate is the peer's operational certificate, verified as
-	// AB.7.4 asks (cryptographically verified identity). Nil before the
-	// verification passed.
+	// the node's or the hub's VerifyOptions say (BACnetSCValidation, AB.7.4,
+	// or StrictX509Validation): a cryptographically verified identity.
+	// Nil before the verification passed. No chain is recorded: the
+	// tls.ConnectionState's VerifiedChains is empty under this
+	// verification.
 	PeerCertificate *x509.Certificate
 	// PeerVMAC and PeerUUID are the VMAC and Device UUID in the peer's
 	// Connect-Request or Connect-Accept: claimed by the peer, not

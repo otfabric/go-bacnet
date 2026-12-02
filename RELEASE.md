@@ -1,5 +1,101 @@
 # go-bacnet Releases
 
+## v0.20.0
+
+**Date:** 2026-12-02
+**Previous release:** v0.19.0
+
+Requires **Go 1.26+**. BACnet/SC verifies a peer's operational certificate as ANSI/ASHRAE 135-2024, AB.7.4 (printed pp. 1488-1489), asks: well formed, valid at the current time, not revoked when that is known, and directly signed by one of the locally configured issuer certificates, meaning its signature validates with that certificate's public key. By default nothing else is checked of either certificate. Go's chain validation, the verification of v0.19.0, becomes opt-in hardening (`sc.StrictX509Validation`). The issuer certificates must now be given as certificates, since an `x509.CertPool` cannot list them. A configuration with only a `RootCAs` pool is refused, with a message that says what to set. The advertised protocol revision does not change.
+
+### Breaking
+
+- **A `RootCAs` pool alone is a configuration error.** `sc.NewNode`, `sc.NewHub` and `sc.TLSConfigWith` return `sc.ErrTLSConfig` for a `tls.Config` with `RootCAs` and no `sc.VerifyOptions.Issuers`, unless `sc.StrictX509Validation` is selected. `sc.TLSConfig` is deprecated and always fails, because a `tls.Config` cannot carry the issuer certificates. Migrate in one of two ways:
+
+  ```go
+  // The AB.7.4 verification (default): the issuer certificates themselves.
+  cas, err := x509.ParseCertificates(caDER) // or each PEM block's Bytes
+  cfg := sc.NodeConfig{ /* ... */
+  	TLS:    &tls.Config{Certificates: []tls.Certificate{operational}},
+  	Verify: sc.VerifyOptions{Issuers: cas},
+  }
+  ```
+
+  ```go
+  // Keep the v0.19.0 verification against the pool, as hardening.
+  cfg := sc.NodeConfig{ /* ... */
+  	TLS:    &tls.Config{Certificates: []tls.Certificate{operational}, RootCAs: pool},
+  	Verify: sc.VerifyOptions{Mode: sc.StrictX509Validation},
+  }
+  ```
+
+  `sc.HubConfig.Verify` works the same way. With a custom transport, call `sc.TLSConfigWith(base, opts)` in place of `sc.TLSConfig(base)`.
+- **The default accepts peers that v0.19.0 refused**: a peer whose issuer certificate is expired or not yet valid, is not marked as a CA, lacks the certificate-signing key usage, or has name constraints that exclude the peer, and a self-signed peer certificate that is itself configured as an issuer certificate. `StrictX509Validation` keeps refusing all of these.
+- **Both modes refuse** a peer certificate signed with MD5 or SHA-1, which `crypto/x509`'s `CheckSignature` would accept for SHA-1. This is a local decision, documented in LIMITATIONS.md; v0.19.0 refused both too.
+- `sc.VerifyState(cs, roots, now)` is now `StrictX509Validation` against `roots`. A nil `roots` returns `sc.ErrTLSConfig` (was `sc.ErrPeerCertificate`).
+
+### Added
+
+- `sc.VerifyOptions{Issuers []*x509.Certificate; Mode sc.ValidationMode; Revoked func(peer, issuer *x509.Certificate) bool}`:
+  - `Issuers` is the only source of trust. Several are allowed, for rotation, and they are copied. Peer-sent intermediates are never used, and neither are the system roots.
+  - `Mode` is `sc.BACnetSCValidation` (default) or `sc.StrictX509Validation`.
+  - `Revoked` is the application's revocation information (AB.7.4 (c)). A certificate it reports revoked is refused, and so is one for which it panics.
+- `sc.TLSConfigWith(base, opts)` and `sc.VerifyStateWith(cs, roots, now, opts)`.
+- `sc.NodeConfig.Verify` and `sc.HubConfig.Verify`: the options of the handshake and of the check after it, the same in both.
+- `sc.ValidationMode` with `String`.
+
+### Changed
+
+- The default verification (`sc.BACnetSCValidation`), on both sides of every handshake (`VerifyConnection`, so resumed sessions too, though session resumption stays disabled):
+  - the peer certificate parsed, and is valid at now;
+  - its signature algorithm is ECDSA or RSA (PKCS #1 v1.5 or PSS) with SHA-256/384/512, or Ed25519;
+  - `issuer.CheckSignature(peer.SignatureAlgorithm, peer.RawTBSCertificate, peer.Signature)` succeeds for one configured issuer certificate;
+  - `Revoked`, when set, does not report it revoked.
+
+  `StrictX509Validation` runs all of these and then `x509.Certificate.Verify` against the issuer certificates, requiring a chain of exactly two, so it never accepts what the default refuses. The application's `VerifyPeerCertificate` and `VerifyConnection` run after the library's verification and can only refuse more. The `VerifiedChains` they see is empty.
+
+### Documentation
+
+- SECURITY.md (BACnet/SC: both modes, the issuer certificates, revocation, identity left to the application), LIMITATIONS.md:
+  - what "well formed" means;
+  - the signature algorithm decision;
+  - revocation only through the application;
+  - what strict mode adds;
+  - the pool limitation;
+  - AB.7.4 and AB.2.3.1.2, the two clauses checked against the 135-2024 text.
+- ERRORS.md, API.md, INTEROP.md (135-2024 makes the Subject Alternative Name no criterion of a datalink connection), docs/adr/0001 (amended), `sc.ConnInfo.PeerCertificate`, the `sc` package comment; docs/api regenerated.
+
+### Tests
+
+- `TestCertificateMatrix`, the release gate: a `sc.Node` and a `sc.Hub` over mutual TLS 1.3, with the node verifying the hub and the hub verifying the node, in both modes (52 runs, deterministic in a synctest bubble). Results as default/strict:
+
+  | Case | Default/strict |
+  |---|---|
+  | valid direct | A/A |
+  | expired issuer | A/R |
+  | issuer without CA flag | A/R |
+  | issuer without certSign | A/R |
+  | issuer name constraints excluding the peer | A/R |
+  | expired operational certificate | R/R |
+  | operational certificate not yet valid | R/R |
+  | revoked (known) | R/R |
+  | unknown issuer | R/R |
+  | invalid signature | R/R |
+  | only indirectly signed | R/R |
+  | missing peer certificate | R/R |
+  | application hook refuses | R/R |
+
+- `TestVerifyStateWith`:
+  - a SHA-1 signature;
+  - a panicking revocation hook;
+  - two issuers;
+  - an issuer valid only in the future, or not overlapping the peer certificate;
+  - a self-signed issuer;
+  - the pool-only strict path and `sc.VerifyState`.
+- `TestVerifyStateWithErrors`, `TestTLSConfigWithRejects` (each configuration error and its message), `TestTLSConfigWithOptions` (`GetConfigForClient` gets the same options; `TLSConfigWith` and the node copy `Issuers`). `sc` stays at 100% statement coverage.
+- BACnet/SC interop against bacnet-stack 1.7.0 (bacnet-interop v0.17.0, `make interop-sc-pinned`) passes with `Issuers` configured. The suite in `scws/interop` builds against the working tree with the tag `scws_tree`, which sets `Verify.Issuers`, and against the published release without it, until `scws` requires v0.20.0.
+
+---
+
 ## v0.19.0
 
 **Date:** 2026-12-01

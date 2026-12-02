@@ -5,6 +5,7 @@ package sc
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"sync"
 	"testing"
@@ -46,6 +47,14 @@ func newPKI(t testing.TB) pki {
 func (p pki) nodeTLS() *tls.Config { return sctest.Config(p.node.TLS(), p.ca) }
 func (p pki) hubTLS() *tls.Config  { return sctest.Config(p.hub.TLS(), p.ca) }
 
+// verify is the default verification with p's CA as the issuer.
+func (p pki) verify() VerifyOptions { return VerifyOptions{Issuers: []*x509.Certificate{p.ca.Cert}} }
+
+// testTLS is TLSConfigWith with StrictX509Validation from base.RootCAs.
+func testTLS(base *tls.Config) (*tls.Config, error) {
+	return TLSConfigWith(base, VerifyOptions{Mode: StrictX509Validation})
+}
+
 // pipeDialer is a Dialer over sctest pipes. TLS, when set, replaces the
 // configuration the node asks for: a transport that ignores it.
 type pipeDialer struct {
@@ -82,7 +91,7 @@ type script struct {
 func newScript(t testing.TB, hubTLS *tls.Config) (*script, pipeDialer) {
 	t.Helper()
 	s := &script{t: t, conns: make(chan accepted, 16)}
-	cfg, err := TLSConfig(hubTLS)
+	cfg, err := testTLS(hubTLS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,6 +204,7 @@ func nodeConfig(p pki, d Dialer, obs *facts) NodeConfig {
 		DeviceUUID:    nodeUUID,
 		PrimaryHubURI: primaryURI,
 		TLS:           p.nodeTLS(),
+		Verify:        p.verify(),
 		Dialer:        d,
 		Reconnect:     2 * time.Second,
 		Heartbeat:     30 * time.Second,

@@ -221,7 +221,7 @@ func TestHubAdmission(t *testing.T) {
 			t.Fatalf("asked %+v", asked)
 		}
 		for i := byte(2); i <= 4; i++ {
-			cfgN, _ := TLSConfig(p.nodeTLS())
+			cfgN, _ := testTLS(p.nodeTLS())
 			c, err := l.dial(cfgN, SubprotocolHub)
 			if err != nil {
 				t.Fatal(err)
@@ -258,7 +258,7 @@ func TestHubRefusals(t *testing.T) {
 		cfg.MaxConnections = 2
 		cfg.IdleTimeout = time.Minute
 		h := mustHub(t, cfg)
-		nodeCfg, _ := TLSConfig(p.nodeTLS())
+		nodeCfg, _ := testTLS(p.nodeTLS())
 
 		// Silent until the connect wait timeout; messages before the
 		// Connect-Request are discarded, a malformed one answered.

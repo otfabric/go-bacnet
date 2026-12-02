@@ -161,12 +161,12 @@ func (p *peer) reason() error {
 
 // verifyConn checks a new transport connection before any BVLC message:
 // the WebSocket subprotocol (AB.7.1) and the TLS state (AB.7.4).
-func verifyConn(c Conn, subprotocol string, roots *x509.CertPool, now func() time.Time) (*x509.Certificate, error) {
+func verifyConn(c Conn, subprotocol string, roots *x509.CertPool, now func() time.Time, opts VerifyOptions) (*x509.Certificate, error) {
 	if c.Subprotocol() != subprotocol {
 		return nil, ErrSubprotocol
 	}
 	cs := c.ConnectionState()
-	if err := verifyState(cs, roots, now); err != nil {
+	if err := verifyState(cs, roots, now, opts); err != nil {
 		return nil, err
 	}
 	return cs.PeerCertificates[0], nil

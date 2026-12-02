@@ -123,8 +123,13 @@ implementation, and no device, has been run against them. Within the node
 and the hub:
 
 - The normative text the node was written from is Addendum 135-2016bj
-  (Annex YY), its errata of 2020-07-06, and Addendum 135-2020cp; not yet
-  checked against the text of 135-2024 Annex AB itself.
+  (Annex YY), its errata of 2020-07-06, and Addendum 135-2020cp. Of the
+  text of 135-2024 Annex AB itself, two clauses have been checked:
+  AB.7.4 Connection Security (printed p. 1488; the verification of the
+  peer's operational certificate and the TLS V1.3 cipher suite
+  application profile) and AB.2.3.1.2 Hello Header Option (printed
+  p. 1467, unchanged from Addendum 135-2020cp). The rest is not yet
+  checked against it.
 - Header options: only the Hello option of Addendum 135-2020cp is read,
   from a Connect-Request or Connect-Accept, into
   `sc.ConnInfo.PeerCapabilities`. Any other destination option that must
@@ -155,20 +160,44 @@ and the hub:
 - The hub function has no failover partner of its own and no persistence:
   a node that loses it reconnects to its failover hub (AB.5.2), and a
   restarted hub starts with no connections.
-- Revocation is not checked: AB.7.4 asks for it only when the status is
-  known, and the node knows none. An application can refuse a certificate in
-  the `tls.Config` it passes (`VerifyConnection`).
-- The direct-signature check of AB.7.4 (d) is Go's chain validation
-  (`x509.Certificate.Verify` with the CA store as roots), which checks more
-  than AB.7.4 (a), (b) and (d) list, by default and with no way to turn it
-  off: the CA certificate's own validity period and name constraints, and
-  it refuses SHA-1 and MD5 signatures, RSA keys below 1024 bits and a peer
-  certificate with an unhandled critical extension. AB.7.4 asks for no
-  additional checks by default; a peer whose certificate fails only these
-  is refused.
+- Revocation: `sc` fetches no CRL and asks no OCSP responder. AB.7.4 asks
+  for the check when the status is known and makes its upkeep a local
+  matter; the application reports what it knows through
+  `sc.VerifyOptions.Revoked`, and a certificate it reports revoked is
+  refused.
+- The default verification (`sc.BACnetSCValidation`, 135-2024 AB.7.4,
+  printed pp. 1488-1489) checks the peer's operational certificate: well
+  formed, valid at the current time, not revoked when known, and directly
+  signed by one of the configured issuer certificates
+  (`sc.VerifyOptions.Issuers`), and nothing else of either certificate.
+  Where it is narrower or more definite than the text:
+  - "well formed" is what `crypto/x509` parses (DER, the structure of RFC
+    5280, the same signature algorithm inside and outside the signed
+    part); a certificate it refuses fails the handshake;
+  - the signature must be ECDSA or RSA (PKCS #1 v1.5 or PSS) with SHA-256,
+    SHA-384 or SHA-512, or Ed25519. MD5 and SHA-1 signatures, and
+    algorithms Go does not implement (DSA among them), are refused: a
+    local decision, because Go's chain validation refuses MD5 and SHA-1 as
+    insecure and TLS 1.3 (RFC 8446), whose profile AB.7.4 requires,
+    deprecates them. `crypto/rsa` refuses RSA keys below 1024 bits;
+  - a peer certificate that is itself a configured issuer certificate is
+    accepted when it is self-signed: its signature validates with a
+    configured issuer certificate's public key.
+- `sc.StrictX509Validation`, opt-in, adds Go's chain validation
+  (`x509.Certificate.Verify`): the issuer certificate's validity period,
+  basic constraints and key usage, name constraints, unhandled critical
+  extensions of either certificate, and a chain of exactly the peer's
+  certificate and one issuer certificate. These are additional checks
+  that AB.7.4 permits only when the installation enables them.
+- An `x509.CertPool` cannot list its certificates, so `RootCAs` alone is
+  not enough for the default verification: `sc.TLSConfigWith`,
+  `sc.NewNode` and `sc.NewHub` refuse it (`sc.ErrTLSConfig`) unless
+  `StrictX509Validation` is selected. `sc.TLSConfig` is deprecated and
+  always fails; `sc.VerifyState` is `StrictX509Validation` against a pool.
 - The WebSocket transport is the separate module `scws`; the core module
   has no dependency outside the standard library.
-- TLS 1.3 only. Addendum 135-2020cd, AB.7.4 (printed p. 2), makes other
+- TLS 1.3 only. Addendum 135-2020cd, AB.7.4 (printed p. 2), and
+  135-2024, AB.7.4 (printed pp. 1488-1489), make other
   versions a local matter; a peer that offers TLS 1.2 only cannot connect.
   bacnet-stack 1.7.0 negotiates TLS 1.3 with go-bacnet (it also accepts
   TLS 1.2: a capability difference, INTEROP.md).
@@ -189,7 +218,7 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
 - **The BACnet/SC node** decides one thing: whether to keep a hub
   connection whose certificate passed AB.7.4, by the `VerifyConnection` or
   `VerifyPeerCertificate` of the `tls.Config` the application passes (run
-  after the checks of `sc.TLSConfig`, which it cannot weaken). There is no
+  after the checks of `sc.TLSConfigWith`, which it cannot weaken). There is no
   decision per message: what the hub forwards reaches the client's or the
   server's own decision points. The node's facts (admission, refusal,
   close, VMAC change, NAKs, malformed messages, limits) go to

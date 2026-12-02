@@ -832,7 +832,11 @@ node's VMAC and starts the hub connector; it returns at once. Required:
 - `PrimaryHubURI` (and optionally `FailoverHubURI`): `wss` URIs (AB.7.2).
 - `TLS`: a `*tls.Config` with the operational certificate and key
   (`Certificates`, or `GetClientCertificate`) and the CA certificates
-  (`RootCAs`). The node applies `sc.TLSConfig` to it ([SECURITY.md](SECURITY.md#bacnetsc)).
+  (`RootCAs`, optional). The node applies `sc.TLSConfigWith` to it, with `Verify`
+  ([SECURITY.md](SECURITY.md#bacnetsc)).
+- `Verify.Issuers`: the issuer (CA) certificates, the only trust. Required,
+  unless `Verify.Mode` is `sc.StrictX509Validation` and `TLS.RootCAs` is
+  set. `Verify.Revoked` reports a revoked certificate.
 - `Dialer`: an `sc.Dialer`, for example `scws.Dialer{}` from the module
   `github.com/otfabric/go-bacnet/scws`.
 
@@ -915,8 +919,8 @@ own.
 configuration, starts listening through `HubConfig.Listener` (for example
 `scws.Listener{Address: ":4443"}`) and accepts connections until `Close`.
 Required: `DeviceUUID` (the hosting device's), `TLS` (the hub's
-operational certificate and key, and the CA certificates; `sc.TLSConfig`
-is applied as for a node) and `Listener`. `VMAC` is the hosting device's
+operational certificate and key, and the CA certificates; `sc.TLSConfigWith`
+is applied with `HubConfig.Verify` as for a node) and `Listener`. `VMAC` is the hosting device's
 VMAC, sent in each Connect-Accept with `DeviceUUID`; zero chooses a
 Random-48 one. The hub function itself has no VMAC and delivers nothing:
 the hosting device runs an `sc.Node` that connects to it as any other node
