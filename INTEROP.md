@@ -232,7 +232,7 @@ inside Docker. Every go-bacnet connection is recorded message by message
 (decoded by `internal/bvlcsc`), and the assertions are on those messages
 and on the `sc.Fact`s the node and the hub report.
 
-Last run: `make interop-sc-pinned` on 2026-12-01 (go-bacnet `11262c6`, scws on go-bacnet v0.18.0, darwin/arm64,
+Last run: `make interop-sc-pinned` on 2026-12-02 (go-bacnet `611b4f5`, scws on go-bacnet v0.20.0, darwin/arm64,
 Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc.direct-connect`, outcome unsupported); the regression scenario passes. Each scenario with its outcome:
 [`scws/interop/results/pinned-v0.17.0.json`](scws/interop/results/pinned-v0.17.0.json)
 (interop-result-v1).
