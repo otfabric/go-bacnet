@@ -872,13 +872,25 @@ them unknown; the connection proceeds. `IdentityRelay` is the peer's claim
 of the 'identity relay' capability; the library acts on nothing in it
 ([SECURITY.md](SECURITY.md#bacnetsc)).
 
-`NodeConfig.SendHello` makes the node include a Hello option in its
-Connect-Request. It is off by default, for compatibility with hub
-functions that predate protocol revision 29 (Addendum 135-2020cp). The hub
-includes a Hello option in its Connect-Accept only when the node's
-Connect-Request carried a well-formed one: a node that sends none gets a
-Connect-Accept without options, as before. Either Hello announces no
-capability: the library never advertises identity relay.
+The node includes the Hello option in every Connect-Request and the hub
+function in every Connect-Accept, whatever the Connect-Request held
+(135-2024, AB.2.3.1.2, printed p. 1467): a destination option, `Must
+Understand` clear, capabilities 0, since the library never relays identity
+and so never advertises identity relay. A Hello option in any other
+message is handled like any other header option.
+
+`NodeConfig.LegacyHello` and `HubConfig.LegacyHello` are the legacy
+compatibility mode for a peer that predates the Hello option (protocol
+revision 29): the node's Connect-Request, or the hub's Connect-Accept,
+carries no Hello option, a deviation from AB.2.3.1.2
+([LIMITATIONS.md](LIMITATIONS.md#bacnetsc)). Nothing else differs, the
+peer's Hello is still recorded, and neither side falls back to the mode on
+its own. `NodeConfig.SendHello` is deprecated and has no effect.
+
+```go
+// A hub function that predates protocol revision 29.
+cfg := sc.NodeConfig{ /* ... */ LegacyHello: true}
+```
 
 ### Sending and receiving
 

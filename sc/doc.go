@@ -44,10 +44,12 @@
 // github.com/otfabric/go-bacnet/scws implements it over
 // github.com/coder/websocket (docs/adr/0001).
 //
-// A peer's Hello header option (Addendum 135-2020cp) in its
+// A peer's Hello header option (ANSI/ASHRAE 135-2024, AB.2.3.1.2) in its
 // Connect-Request or Connect-Accept is recorded as ConnInfo.PeerCapabilities,
-// the peer's claim. The node sends a Hello option only with
-// NodeConfig.SendHello (off by default); the hub answers one with its own.
+// the peer's claim. The node includes its own in every Connect-Request and
+// the hub in every Connect-Accept, announcing no capability. The legacy
+// compatibility mode for peers that predate the option
+// (NodeConfig.LegacyHello, HubConfig.LegacyHello) omits it.
 //
 // Not implemented: direct connections (AB.4), address resolution (a node
 // and a hub answer it with a NAK), header options other than Hello and

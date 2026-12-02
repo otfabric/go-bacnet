@@ -91,6 +91,18 @@ type HubConfig struct {
 	// Rand is the source of a Random-48 VMAC; crypto/rand.Reader when
 	// nil.
 	Rand io.Reader
+
+	// LegacyHello is the legacy compatibility mode for nodes that predate
+	// the Hello header option (protocol revision 29): the hub's
+	// Connect-Accept carries no Hello option, a deviation from
+	// ANSI/ASHRAE 135-2024, AB.2.3.1.2 (printed p. 1467). Nothing else
+	// differs. By default every Connect-Accept carries the Hello option,
+	// whatever the Connect-Request held, announcing the capabilities the
+	// hub implements: none, since it relays no identity. A node's Hello is
+	// recorded either way (ConnInfo.PeerCapabilities). Set it only for a
+	// node that predates revision 29; the hub never falls back to it on its
+	// own.
+	LegacyHello bool
 }
 
 func (c *HubConfig) normalize() (*tls.Config, error) {
@@ -379,11 +391,10 @@ func (h *Hub) admit(p *peer, m bvlcsc.Message) bool {
 	if old != nil {
 		h.replace(old)
 	}
-	// The hub answers a Hello option with its own (AB.2.3.1.2), and sends
-	// none to a node that sent none: a node that predates protocol
-	// revision 29 gets the Connect-Accept it expects.
+	// Every Connect-Accept carries the hub's Hello option (AB.2.3.1.2),
+	// unless in the legacy compatibility mode.
 	var opts []bvlcsc.HeaderOption
-	if p.info.PeerCapabilities.Hello {
+	if !h.cfg.LegacyHello {
 		opts = helloOptions()
 	}
 	b, _ := bvlcsc.Append(nil, bvlcsc.Message{Function: bvlcsc.FunctionConnectAccept, MessageID: m.MessageID, DestOptions: opts,

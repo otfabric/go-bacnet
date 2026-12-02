@@ -198,6 +198,21 @@ no WebSocket ([docs/adr/0001](docs/adr/0001-bacnet-sc-transport-and-security.md)
 `make interop-sc` builds it against this working tree of both modules (a
 temporary `go.work`), not against the release `scws` requires.
 
+bacnet-stack 1.7.0 predates the Hello header option (protocol revision
+29), so the go-bacnet node and hub function run in the legacy
+compatibility mode against it (`sc.NodeConfig.LegacyHello`,
+`sc.HubConfig.LegacyHello`), which omits the option, as
+[LIMITATIONS.md](LIMITATIONS.md#bacnetsc) documents. The evidence is
+therefore split:
+
+| Behaviour | Evidence |
+|---|---|
+| bacnet-stack 1.7.0: legacy-mode BACnet/SC interoperability | The independent scenarios below, go-bacnet in the legacy compatibility mode, in both directions (go-bacnet node to the bacnet-stack hub, bacnet-stack device to the go-bacnet hub) |
+| Default Hello behaviour (the Hello option in every Connect-Request and Connect-Accept, AB.2.3.1.2) | go-bacnet's own node and hub (`sc.TestHelloNodeAndHub`, `sc.TestHubHelloCapabilities`, `sc.TestNodeHelloCapabilities`, `sc.TestHelloNoFallback`) and wire-level conformance tests of the encoded option; no independent peer yet |
+
+No independent implementation has exchanged the Hello option with
+go-bacnet: go-bacnet claims no Hello interoperability.
+
 Pin: [`bacnet-interop` v0.17.0](https://github.com/otfabric/bacnet-interop/releases/tag/v0.17.0),
 the image by digest in `scws/interop/bacnet-interop-sc-pin.json`, apart from
 the BACnet/IP pin (still v0.14.0). The fixture is bacnet-interop
@@ -224,15 +239,15 @@ Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc
 
 | Scenario | Hub | Nodes | Result | What is asserted |
 |---|---|---|:---:|---|
-| `sc.node-to-peer-hub.connect` | bacnet-stack | two go-bacnet nodes | ✅ | Connect-Request, Connect-Accept with a valid hub VMAC; the hub's certificate verified (AB.7.4); no Hello option from the peer, so `sc.ConnInfo.PeerCapabilities` is unknown (zero) and no message is malformed (AB.2.3.1.2) |
+| `sc.node-to-peer-hub.connect` | bacnet-stack | two go-bacnet nodes | ✅ | Connect-Request, Connect-Accept with a valid hub VMAC; the hub's certificate verified (AB.7.4); no Hello option from the peer, so `sc.ConnInfo.PeerCapabilities` is unknown (zero) and no message is malformed (AB.2.3.1.2); go-bacnet in the legacy compatibility mode |
 | `sc.node-to-peer-hub.read-peer-device` | bacnet-stack | go-bacnet client, bacnet-stack device | ✅ | Who-Is broadcast, I-Am, ReadProperty Object_Name (`SimpleServer`): Encapsulated-NPDU both ways |
 | `sc.node-to-peer-hub.node-to-node` | bacnet-stack | go-bacnet client and server | ✅ | The peer's hub forwards broadcast and unicast between two go-bacnet nodes |
 | `sc.node-to-peer-hub.heartbeat` | bacnet-stack | go-bacnet | ✅ | Heartbeat-Request every second, each answered with Heartbeat-ACK (AB.6.3) |
 | `sc.node-to-peer-hub.disconnect` | bacnet-stack | go-bacnet | ✅ | `Node.Close`: Disconnect-Request, Disconnect-ACK, closed without error (AB.6.2.2) |
 | `sc.node-to-peer-hub.failover` | bacnet-stack (failover) | go-bacnet | ✅ | Primary unreachable: the node connects to the peer as its failover hub and reads the device (AB.5.2) |
 | `sc.node-to-peer-hub.recovery` | bacnet-stack | go-bacnet | ✅ | The peer's hub restarts: the connection ends and the node connects again |
-| `sc.header-options.none-exchanged` | bacnet-stack | go-bacnet | ✅ | No header option either way, no NAK, no malformed message (go-bacnet, with `NodeConfig.SendHello` off as by default, sends none; neither does the peer) |
-| `sc.peer-device-to-consumer-hub.connect` | go-bacnet | bacnet-stack device | ✅ | The peer's node connects: TLS 1.3, its certificate verified, Connect-Request, Connect-Accept; no Hello option from the peer, so its capabilities are unknown in the fact and in `Hub.Connections()` |
+| `sc.header-options.none-exchanged` | bacnet-stack | go-bacnet | ✅ | No header option either way, no NAK, no malformed message (go-bacnet, in the legacy compatibility mode, sends none; neither does the peer) |
+| `sc.peer-device-to-consumer-hub.connect` | go-bacnet | bacnet-stack device | ✅ | The peer's node connects: TLS 1.3, its certificate verified, Connect-Request, Connect-Accept; no Hello option from the peer, so its capabilities are unknown in the fact and in `Hub.Connections()`; the go-bacnet hub in the legacy compatibility mode |
 | `sc.peer-device-to-consumer-hub.read` | go-bacnet | go-bacnet client, bacnet-stack device | ✅ | Discovery and ReadProperty forwarded by the go-bacnet hub function |
 | `sc.peer-device-to-consumer-hub.heartbeat` | go-bacnet | bacnet-stack device | ✅ | The peer's Heartbeat-Request (after its 60 s heartbeat timeout) answered with Heartbeat-ACK |
 | `sc.peer-device-to-consumer-hub.disconnect` | go-bacnet | bacnet-stack device | ✅ | `Hub.Close`: Disconnect-Request, the peer's Disconnect-ACK (AB.6.2.3) |
@@ -274,10 +289,9 @@ Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc
   environment; the hub-side heartbeat scenario waits for it.
 
 Not covered: direct connections and address resolution (go-bacnet has
-none), header options other than none (by default neither side sends
-one; the Hello option go-bacnet sends with `NodeConfig.SendHello`, and its
-hub's answer to it, are tested only between go-bacnet's own node and hub),
-the
+none), header options other than none (the Hello option go-bacnet sends by
+default is tested only between go-bacnet's own node and hub and at the
+wire level: bacnet-stack 1.7.0 predates it), the
 Network Port object (go-bacnet has none), Advertisement and
 Advertisement-Solicitation (the peer sends neither to a hub connection in
 these topologies).
