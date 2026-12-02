@@ -91,7 +91,7 @@ func (l *pipeListener) Dial(ctx context.Context, r DialRequest) (Conn, error) {
 
 // hubConfig returns a configuration for a hub of p on l.
 func hubConfig(p pki, l *pipeListener, obs *facts) HubConfig {
-	cfg := HubConfig{DeviceUUID: hubUUID, VMAC: hubVMAC, TLS: p.hubTLS(), Listener: l}
+	cfg := HubConfig{DeviceUUID: hubUUID, VMAC: hubVMAC, TLS: p.hubTLS(), Verify: p.verify(), Listener: l}
 	if obs != nil {
 		cfg.Observer = obs.observe
 	}
@@ -119,7 +119,13 @@ type nodeEnd struct {
 // Connect-Request; it returns the answer.
 func join(t testing.TB, l *pipeListener, p pki, vmac VMAC, uuid DeviceUUID) (nodeEnd, bvlcsc.Message) {
 	t.Helper()
-	cfg, _ := TLSConfig(p.nodeTLS())
+	cfg, _ := testTLS(p.nodeTLS())
+	return joinWith(t, l, cfg, vmac, uuid)
+}
+
+// joinWith is join with the node's TLS configuration cfg.
+func joinWith(t testing.TB, l *pipeListener, cfg *tls.Config, vmac VMAC, uuid DeviceUUID) (nodeEnd, bvlcsc.Message) {
+	t.Helper()
 	c, err := l.dial(cfg, SubprotocolHub)
 	if err != nil {
 		t.Fatal(err)

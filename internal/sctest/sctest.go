@@ -47,6 +47,15 @@ type Template struct {
 	CA        bool
 	NotBefore time.Time
 	NotAfter  time.Time
+	// KeyUsage, when not zero, replaces the key usage (digital signature,
+	// and certificate signing for a CA).
+	KeyUsage x509.KeyUsage
+	// DNSNames are Subject Alternative Names; PermittedDNSDomains name
+	// constraints of a CA.
+	DNSNames, PermittedDNSDomains []string
+	// SignatureAlgorithm, when not zero, is the issuer's signature
+	// algorithm.
+	SignatureAlgorithm x509.SignatureAlgorithm
 }
 
 var serial struct {
@@ -86,6 +95,11 @@ func Issue(t Template, issuer *Cert) (Cert, error) {
 		tmpl.IsCA, tmpl.BasicConstraintsValid = true, true
 		tmpl.KeyUsage |= x509.KeyUsageCertSign
 	}
+	if t.KeyUsage != 0 {
+		tmpl.KeyUsage = t.KeyUsage
+	}
+	tmpl.DNSNames, tmpl.PermittedDNSDomains = t.DNSNames, t.PermittedDNSDomains
+	tmpl.SignatureAlgorithm = t.SignatureAlgorithm
 	parent, signer := tmpl, key
 	if issuer != nil {
 		parent, signer = issuer.Cert, issuer.Key

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -58,9 +59,16 @@ type NodeConfig struct {
 	// FailoverHubURI is the "wss" URI of the failover hub function, empty
 	// when there is none (AB.5.4).
 	FailoverHubURI string
-	// TLS holds the operational credentials; see TLSConfig, which the node
-	// applies to it. Required.
+	// TLS holds the operational credentials; see TLSConfigWith, which the
+	// node applies to it with Verify. Required.
 	TLS *tls.Config
+	// Verify configures the verification of the hub's operational
+	// certificate (AB.7.4), in the TLS handshake and in the verification
+	// of the connection after it alike. Verify.Issuers, the issuer
+	// certificates, are required, unless Verify.Mode is
+	// StrictX509Validation and TLS has RootCAs (VerifyOptions,
+	// TLSConfigWith).
+	Verify VerifyOptions
 	// Dialer opens the WebSocket connections, for example
 	// github.com/otfabric/go-bacnet/scws. Required.
 	Dialer Dialer
@@ -133,7 +141,8 @@ func (c *NodeConfig) normalize() (*tls.Config, error) {
 	if c.Dialer == nil {
 		return nil, errors.New("sc: NodeConfig.Dialer is nil")
 	}
-	cfg, err := TLSConfig(c.TLS)
+	c.Verify.Issuers = slices.Clone(c.Verify.Issuers)
+	cfg, err := TLSConfigWith(c.TLS, c.Verify)
 	if err != nil {
 		return nil, err
 	}
@@ -487,7 +496,7 @@ func (n *Node) connect(uri string) *peer {
 		return nil
 	}
 	info.RemoteAddr = conn.RemoteAddr()
-	cert, err := verifyConn(conn, SubprotocolHub, n.roots, n.now)
+	cert, err := verifyConn(conn, SubprotocolHub, n.roots, n.now, n.cfg.Verify)
 	if err != nil {
 		conn.Abort()
 		n.refused(info, err)

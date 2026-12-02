@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,9 +37,13 @@ type HubConfig struct {
 	// NewHub.
 	DeviceUUID DeviceUUID
 	VMAC       VMAC
-	// TLS holds the hub's operational credentials; see TLSConfig, which the
-	// hub applies to it. Required.
+	// TLS holds the hub's operational credentials; see TLSConfigWith, which
+	// the hub applies to it with Verify. Required.
 	TLS *tls.Config
+	// Verify configures the verification of a node's operational
+	// certificate, as NodeConfig.Verify does: in the TLS handshake of the
+	// Listener and in the verification of each connection after it.
+	Verify VerifyOptions
 	// Listener accepts the WebSocket connections, for example
 	// github.com/otfabric/go-bacnet/scws. Required.
 	Listener Listener
@@ -95,7 +100,8 @@ func (c *HubConfig) normalize() (*tls.Config, error) {
 	if c.Listener == nil {
 		return nil, errors.New("sc: HubConfig.Listener is nil")
 	}
-	cfg, err := TLSConfig(c.TLS)
+	c.Verify.Issuers = slices.Clone(c.Verify.Issuers)
+	cfg, err := TLSConfigWith(c.TLS, c.Verify)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +251,7 @@ func (h *Hub) accept() {
 // serve runs one accepting peer (AB.6.2.3) from the WebSocket connection
 // to its end.
 func (h *Hub) serve(c Conn, info ConnInfo) {
-	cert, err := verifyConn(c, SubprotocolHub, h.roots, h.now)
+	cert, err := verifyConn(c, SubprotocolHub, h.roots, h.now, h.cfg.Verify)
 	if err != nil {
 		c.Abort()
 		h.obs.observe(Fact{Kind: FactRefused, Conn: info, Err: err})

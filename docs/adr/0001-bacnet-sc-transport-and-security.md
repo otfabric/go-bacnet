@@ -87,7 +87,8 @@ HTTP/1.1. The read limit is the local Max-BVLC-Length.
 
 ### 3. TLS: a `*tls.Config` and a helper that enforces Annex AB
 
-`sc.TLSConfig(base *tls.Config) (*tls.Config, error)` returns a clone of
+`sc.TLSConfig(base *tls.Config) (*tls.Config, error)` (since v0.20.0
+`sc.TLSConfigWith(base, opts)`; `TLSConfig` is deprecated) returns a clone of
 `base` that both peers of a BACnet/SC connection use (AB.7.4). It fails when
 `base` lacks what AB.7.4.1.1 requires: an operational certificate
 (`Certificates`, `GetCertificate` or `GetClientCertificate`) and the CA
@@ -110,7 +111,16 @@ The verification, on both sides, of the peer's certificate (`PeerCertificates[0]
 (d) it is signed directly by a certificate of the CA store: chains are built
 from the CA store alone, without the intermediates the peer sent, and only a
 chain of two (peer, CA) counts. Go's chain validation also checks the CA's own
-validity period and constraints, which is documented. No host name, Subject,
+validity period and constraints, which is documented. Amended in v0.20.0:
+135-2024 AB.7.4 (printed p. 1488) defines "directly signed" as a signature that
+validates with the issuer certificate's public key and excludes further checks
+of either certificate by default. The issuer certificates are now given as
+certificates (`sc.VerifyOptions.Issuers`; an `x509.CertPool` cannot list them).
+The default, `sc.BACnetSCValidation`, verifies (a), (b), (c) through the
+application's `Revoked`, and (d) as that signature alone, refusing MD5 and
+SHA-1; `sc.StrictX509Validation` adds the chain validation above as hardening
+and is the only mode that accepts `RootCAs` alone. A pool without issuer
+certificates is a configuration error otherwise. No host name, Subject,
 Subject Alternative Name or extended key usage is checked (AB.7.4; cp: "regardless
 of the presence or content of any Subject Alternative Name"). (c), revocation,
 "if such information is available": the caller's `VerifyConnection` and

@@ -252,7 +252,7 @@ Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc
 
 - **TLS versions.** Addendum 135-2020cd, AB.7.4 (printed p. 2), requires
   TLS 1.3 and makes other versions a local matter, listed in the PICS.
-  go-bacnet negotiates TLS 1.3 only (`sc.TLSConfig`). The bacnet-stack
+  go-bacnet negotiates TLS 1.3 only (`sc.TLSConfigWith`). The bacnet-stack
   1.7.0 hub negotiates TLS 1.2 as well and completes a BACnet/SC
   connection over it (`sc.tls.peer-hub-tls12-capability`); its
   configuration has no TLS version setting (the `BACNET_SC_*` variables of
@@ -264,7 +264,9 @@ Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc
   certificate names the host of the hub URI (a Subject Alternative Name);
   AB.7.4 (135-2020cd printed p. 2; 135-2020cp printed p. 18) lists name
   checks among the additional checks performed only when the installation
-  enables them, and go-bacnet makes none. The suite issues hub
+  enables them, and go-bacnet makes none; 135-2024 (AB.7.4, printed
+  p. 1488) adds that the optional Subject Alternative Name of clause 17 is
+  no criterion of a datalink connection. The suite issues hub
   certificates with the names the peer connects to.
 - **ALPN.** The bacnet-stack client offers the ALPN list as one entry,
   `"h2;http/1.1"`; the `scws` listener negotiates no ALPN and accepts it.

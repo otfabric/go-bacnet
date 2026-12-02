@@ -149,14 +149,16 @@ text, as the protocol defines. The library never logs them
 
 Package `sc` is a BACnet/SC node (Annex AB): every connection is TLS 1.3
 with mutual authentication, and the hub's operational certificate must be
-signed directly by a CA certificate the application configures (AB.7.4).
-`sc.TLSConfig` turns the application's `tls.Config` (operational
-certificate and key, CA certificates) into one that enforces this:
+signed directly by an issuer certificate the application configures
+(AB.7.4). `sc.TLSConfigWith` turns the application's `tls.Config`
+(operational certificate and key) and `sc.VerifyOptions` (the issuer
+certificates) into one that enforces this:
 
 - TLS 1.3 only (a `MaxVersion` below it is refused); a client certificate
   is always required; session tickets and the client session cache are
   off; ALPN offers `http/1.1` only.
-- The cipher suite application profile of AB.7.4 (Addendum 135-2020cd):
+- The cipher suite application profile of AB.7.4 (Addendum 135-2020cd;
+  unchanged in 135-2024, printed p. 1489):
   key exchange with secp256r1 is always offered (a `CurvePreferences`
   without `tls.CurveP256` is refused); TLS_AES_128_GCM_SHA256 and
   ecdsa_secp256r1_sha256 are always enabled by `crypto/tls`. A peer that
@@ -164,23 +166,45 @@ certificate and key, CA certificates) into one that enforces this:
   when it is ECDSA P-256 signed with SHA-256: which certificates an
   installation issues is its choice.
 - A configuration the server's `GetConfigForClient` selects for a
-  connection goes through `sc.TLSConfig` too; one it refuses fails the
+  connection goes through `sc.TLSConfigWith`, with the same options, too; one it refuses fails the
   handshake.
-- The peer certificate is verified against the configured CA certificates
-  with a chain of exactly two certificates (the peer's, the CA's), at the
-  configuration's `Time` or now. A certificate that reaches a configured CA
-  only through an intermediate one, a self-signed peer and a peer whose
-  own certificate is in the CA store are refused. There is
-  no host name check and no extended key usage check (AB.7.4 asks for
-  none); `RootCAs` and `ClientCAs` must be the same store. Go's chain
-  validation checks more than AB.7.4 lists (LIMITATIONS.md).
+- The peer's operational certificate is verified as ANSI/ASHRAE 135-2024,
+  AB.7.4 (printed pp. 1488-1489), asks (`sc.BACnetSCValidation`, the
+  default): well formed (it parses), valid at the configuration's `Time`
+  or now, not revoked when that is known (`sc.VerifyOptions.Revoked`, the
+  application's revocation information), and directly signed by one of
+  the configured issuer certificates (`sc.VerifyOptions.Issuers`): its
+  signature validates with that certificate's public key. MD5 and SHA-1
+  signatures are refused (LIMITATIONS.md). Nothing else of either
+  certificate is checked, so a peer whose issuer certificate is expired or
+  not marked as a CA is accepted, as AB.7.4 asks by default. The issuer
+  certificates are the only trust: the certificates the peer sends after
+  its own are never used, and the system roots never. A certificate that
+  reaches an issuer certificate only through an intermediate one is
+  refused.
+- `sc.StrictX509Validation` is hardening an installation can enable: every
+  check above and Go's chain validation as well (issuer validity period,
+  basic constraints, certificate-signing key usage, name constraints).
+  It is the verification of v0.19.0 and earlier, and the only one that
+  works from a `RootCAs` pool alone; without it, a configuration with
+  `RootCAs` and no `Issuers` is refused (`sc.ErrTLSConfig`).
+- Identity is not a connection criterion: no host name, Subject, Subject
+  Alternative Name or extended key usage check (AB.7.4). An application
+  that wants one adds it in its `VerifyConnection`, or refuses a node in
+  `HubConfig.Admit`. `RootCAs` and `ClientCAs`, when set, must hold exactly
+  the issuer certificates.
 - The application's own `VerifyPeerCertificate` and `VerifyConnection` run
   after these checks, so they can refuse more but never accept what the
   checks refused. `InsecureSkipVerify` in the result only turns off
-  `crypto/tls`'s own verification, which is replaced.
+  `crypto/tls`'s own verification, which is replaced: the result always
+  has the library's `VerifyConnection`, which crypto/tls calls on every
+  handshake. The `VerifiedChains` those hooks see is empty, since
+  crypto/tls built no chain; `sc.ConnInfo.PeerCertificate` is set only for
+  a peer that passed.
 - The node verifies the TLS state of every connection again
-  (`sc.VerifyState`) before it sends a BVLC message, whatever the transport
-  did with the configuration, and refuses a connection whose WebSocket
+  (`sc.VerifyStateWith`, with the same `NodeConfig.Verify` as the
+  handshake) before it sends a BVLC message, whatever the transport did
+  with the configuration, and refuses a connection whose WebSocket
   subprotocol is not `hub.bsc.bacnet.org`.
 
 A node's or hub's membership of a BACnet/SC network (its certificate
@@ -210,9 +234,10 @@ queue drops the message and reports a `FactLimit`), writes are bounded by
 heartbeat timeouts. The private key never leaves the `tls.Config`; the
 library logs nothing.
 
-The hub function (`sc.Hub`) applies the same `sc.TLSConfig` to its
-listener and checks every accepted connection again: TLS 1.3, a client
-certificate signed directly by a configured CA, the subprotocol
+The hub function (`sc.Hub`) applies the same `sc.TLSConfigWith`, with
+`HubConfig.Verify`, to its listener and checks every accepted connection
+again with the same options: TLS 1.3, a client
+certificate signed directly by a configured issuer certificate, the subprotocol
 `hub.bsc.bacnet.org`. What it authenticates is the node's certificate;
 the VMAC and Device UUID in the node's Connect-Request are the node's
 claims, used only for the duplicate rules of AB.6.2.3. Any node with a

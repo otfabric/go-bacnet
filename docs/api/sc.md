@@ -12,7 +12,7 @@ A Node keeps one hub connection, to the primary hub function when it can and to 
 
 Identity: the application supplies the Device UUID (AB.1.5.3), which must persist across restarts; the node chooses a Random-48 VMAC (H.7.X) and chooses a new one after a BVLC-Result NAK NODE\_DUPLICATE\_VMAC (FactVMAC). The Network Port object of a BACnet/SC port is not implemented.
 
-Security: every connection is TLS 1.3 with mutual authentication; a peer's operational certificate must be directly signed by a configured CA certificate, with no other check unless the application adds one (AB.7.4). TLSConfig builds such a configuration from the application's credentials and enforces it; the node applies it to the configuration it is given and verifies the connection state again before any BACnet/SC message. Security-relevant facts (admission, refusal, close, VMAC change, NAKs, malformed messages, limits) go to NodeConfig.Observer.
+Security: every connection is TLS 1.3 with mutual authentication; a peer's operational certificate must be directly signed by a configured issuer certificate (VerifyOptions.Issuers), valid at the current time and not known to be revoked, with no other check by default (BACnetSCValidation, AB.7.4); StrictX509Validation adds Go's chain validation. TLSConfigWith builds such a configuration from the application's credentials and enforces it; the node applies it, with NodeConfig.Verify, to the configuration it is given and verifies the connection state again with the same options before any BACnet/SC message. Security-relevant facts (admission, refusal, close, VMAC change, NAKs, malformed messages, limits) go to NodeConfig.Observer.
 
 A Hub is a hub function: it accepts hub connections (AB.6.2.3), asks HubConfig.Admit whether to admit each node (the application's admission decision), applies the duplicate VMAC and Device UUID rules, and forwards each message with a destination VMAC: unicast to the node with that VMAC, broadcast to every other node, always with the sender's VMAC as the originating VMAC. Its facts go to HubConfig.Observer.
 
@@ -139,12 +139,14 @@ Errors a node or hub returns or reports in a Fact.
 
 ```go
 var (
-	// ErrTLSConfig is a *tls.Config that cannot be made a BACnet/SC
-	// configuration.
+	// ErrTLSConfig is a *tls.Config, or VerifyOptions, that cannot be made
+	// a BACnet/SC configuration.
 	ErrTLSConfig = errors.New("sc: TLS configuration")
-	// ErrPeerCertificate is a peer whose operational certificate does not
-	// pass AB.7.4: absent, not valid at the current time, or not directly
-	// signed by a configured CA certificate.
+	// ErrPeerCertificate is a peer whose operational certificate the
+	// verification refuses (VerifyOptions): absent, not valid at the
+	// current time, signed with an algorithm that is not accepted, not
+	// directly signed by a configured issuer certificate, revoked, or, with
+	// StrictX509Validation, refused by Go's chain validation.
 	ErrPeerCertificate = errors.New("sc: peer certificate refused")
 	// ErrTLSVersion is a connection that did not negotiate TLS 1.3.
 	ErrTLSVersion = errors.New("sc: TLS version other than 1.3")
@@ -167,20 +169,30 @@ BroadcastVMAC is the Local Broadcast VMAC address X'FFFFFFFFFFFF' (AB.1.5.2).
 func TLSConfig(base *tls.Config) (*tls.Config, error)
 ```
 
-TLSConfig returns the configuration of both peers of a BACnet/SC connection (AB.7.4): a clone of base with the requirements of Annex AB enforced. Nothing set in base can weaken them.
+TLSConfig is TLSConfigWith(base, VerifyOptions{}). The default verification needs the issuer certificates, which a tls.Config cannot carry, so it always fails with ErrTLSConfig, saying how to supply them.
 
-base must hold the operational credentials (AB.7.4.1.1): the operational certificate with its private key (Certificates, GetCertificate or GetClientCertificate) and the CA certificate store (RootCAs). ClientCAs, when set, must be the same pool as RootCAs: Annex AB has one store. A MaxVersion below TLS 1.3 is an error, and so is a CurvePreferences that leaves out tls.CurveP256: the cipher suite application profile of AB.7.4 (Addendum 135-2020cd) requires key exchange with secp256r1. Its cipher suite TLS\_AES\_128\_GCM\_SHA256 and its signature ecdsa\_secp256r1\_sha256 are always enabled by crypto/tls in TLS 1.3.
+Deprecated: Use TLSConfigWith with VerifyOptions.Issuers, or with StrictX509Validation to verify against base.RootCAs as v0.19.0 did.
+
+### func TLSConfigWith
+
+```go
+func TLSConfigWith(base *tls.Config, opts VerifyOptions) (*tls.Config, error)
+```
+
+TLSConfigWith returns the configuration of both peers of a BACnet/SC connection (AB.7.4): a clone of base with the requirements of Annex AB enforced, and the peer verified as opts says. Nothing set in base can weaken them.
+
+base must hold the operational certificate with its private key (Certificates, GetCertificate or GetClientCertificate; AB.7.4.1.1). opts must hold the issuer certificates (VerifyOptions.Issuers); with StrictX509Validation, base.RootCAs alone will do. A configuration with RootCAs and no Issuers in BACnetSCValidation is refused: an x509.CertPool cannot list its certificates, so the direct signature cannot be verified from it. With both, RootCAs must hold exactly Issuers; ClientCAs, when set, must be the same store. A MaxVersion below TLS 1.3 is an error, and so is a CurvePreferences that leaves out tls.CurveP256: the TLS V1.3 cipher suite application profile of AB.7.4 requires key exchange with secp256r1. Its cipher suite TLS\_AES\_128\_GCM\_SHA256 and its signature ecdsa\_secp256r1\_sha256 are always enabled by crypto/tls in TLS 1.3.
 
 The result, whatever base held:
 
   - negotiates TLS 1.3 only (MinVersion);
   - asks for and requires the peer's certificate in both directions (ClientAuth RequireAnyClientCert, mutual authentication);
-  - verifies the peer's operational certificate itself, in VerifyConnection: it is valid at the current time, and it is signed directly by a certificate of RootCAs (a chain of the peer's certificate and one CA certificate, built from RootCAs alone: the intermediates the peer sends are not used). Go's chain validation also checks the CA certificate's own validity period and constraints. No host name, subject, Subject Alternative Name or extended key usage is checked (AB.7.4: no additional checks by default). Go's own verification is therefore off (InsecureSkipVerify, ClientAuth without verification): this replaces it, it never leaves a connection unverified;
-  - runs base's VerifyPeerCertificate and VerifyConnection after that verification, so that they can refuse a connection it accepts and never accept one it refuses. That is where an installation enables additional checks and revocation (AB.7.4 (c), a local matter);
+  - verifies the peer's operational certificate itself, in VerifyConnection, which crypto/tls calls on every handshake, as VerifyStateWith does with opts. No host name, subject, Subject Alternative Name or extended key usage is checked: AB.7.4 makes none of them a connection criterion. crypto/tls's own verification is therefore off (InsecureSkipVerify, ClientAuth without verification); this replaces it, it never leaves a connection unverified;
+  - runs base's VerifyPeerCertificate and VerifyConnection after that verification, so that they can refuse a connection it accepts and never accept one it refuses: that is where an installation adds identity checks. They are called only for a peer that passed; the verifiedChains and VerifiedChains they get are empty, since crypto/tls built no chain;
   - disables session resumption (every connection presents and verifies a certificate) and offers http/1.1 as the only ALPN protocol (RFC 6455);
-  - passes the configuration base's GetConfigForClient returns through TLSConfig too, so that a server cannot select a weaker one for a connection; one TLSConfig refuses fails that handshake.
+  - passes the configuration base's GetConfigForClient returns through TLSConfigWith with the same opts too, so that a server cannot select a weaker one for a connection; one TLSConfigWith refuses fails that handshake.
 
-The node and the hub verify every connection's state again after the handshake (VerifyState), so a transport that ignored this configuration cannot connect an unverified peer.
+The node and the hub verify every connection's state again after the handshake (VerifyStateWith, with NodeConfig.Verify or HubConfig.Verify, the options their handshake uses), so a transport that ignored this configuration cannot connect an unverified peer.
 
 ### func VerifyState
 
@@ -188,7 +200,15 @@ The node and the hub verify every connection's state again after the handshake (
 func VerifyState(cs tls.ConnectionState, roots *x509.CertPool, now time.Time) (*x509.Certificate, error)
 ```
 
-VerifyState verifies an established TLS connection as AB.7.4 asks: TLS 1.3, and the peer's operational certificate valid at now and signed directly by a certificate of roots. It returns the verified peer certificate. The node and the hub call it on every connection after the handshake; it is exported for transports and tests.
+VerifyState is VerifyStateWith(cs, roots, now, VerifyOptions{Mode: StrictX509Validation}): the verification against a pool alone, as in v0.19.0 and earlier. VerifyStateWith with the issuer certificates verifies as AB.7.4 asks.
+
+### func VerifyStateWith
+
+```go
+func VerifyStateWith(cs tls.ConnectionState, roots *x509.CertPool, now time.Time, opts VerifyOptions) (*x509.Certificate, error)
+```
+
+VerifyStateWith verifies an established TLS connection: TLS 1.3, and the peer's operational certificate as opts says (VerifyOptions) at now. The issuer certificates are opts.Issuers; roots is used only with StrictX509Validation and no Issuers, and must otherwise be nil or hold exactly Issuers. Options TLSConfigWith refuses are an ErrTLSConfig. It returns the verified peer certificate. The node and the hub call it on every connection after the handshake, with the options of the handshake; it is exported for transports and tests.
 
 ## Types
 
@@ -278,8 +298,11 @@ type ConnInfo struct {
 	// RemoteAddr is the peer's network address: not authenticated.
 	RemoteAddr string
 	// PeerCertificate is the peer's operational certificate, verified as
-	// AB.7.4 asks (cryptographically verified identity). Nil before the
-	// verification passed.
+	// the node's or the hub's VerifyOptions say (BACnetSCValidation, AB.7.4,
+	// or StrictX509Validation): a cryptographically verified identity.
+	// Nil before the verification passed. No chain is recorded: the
+	// tls.ConnectionState's VerifiedChains is empty under this
+	// verification.
 	PeerCertificate *x509.Certificate
 	// PeerVMAC and PeerUUID are the VMAC and Device UUID in the peer's
 	// Connect-Request or Connect-Accept: claimed by the peer, not
@@ -493,9 +516,13 @@ type HubConfig struct {
 	// NewHub.
 	DeviceUUID DeviceUUID
 	VMAC       VMAC
-	// TLS holds the hub's operational credentials; see TLSConfig, which the
-	// hub applies to it. Required.
+	// TLS holds the hub's operational credentials; see TLSConfigWith, which
+	// the hub applies to it with Verify. Required.
 	TLS *tls.Config
+	// Verify configures the verification of a node's operational
+	// certificate, as NodeConfig.Verify does: in the TLS handshake of the
+	// Listener and in the verification of each connection after it.
+	Verify VerifyOptions
 	// Listener accepts the WebSocket connections, for example
 	// github.com/otfabric/go-bacnet/scws. Required.
 	Listener Listener
@@ -717,9 +744,16 @@ type NodeConfig struct {
 	// FailoverHubURI is the "wss" URI of the failover hub function, empty
 	// when there is none (AB.5.4).
 	FailoverHubURI string
-	// TLS holds the operational credentials; see TLSConfig, which the node
-	// applies to it. Required.
+	// TLS holds the operational credentials; see TLSConfigWith, which the
+	// node applies to it with Verify. Required.
 	TLS *tls.Config
+	// Verify configures the verification of the hub's operational
+	// certificate (AB.7.4), in the TLS handshake and in the verification
+	// of the connection after it alike. Verify.Issuers, the issuer
+	// certificates, are required, unless Verify.Mode is
+	// StrictX509Validation and TLS has RootCAs (VerifyOptions,
+	// TLSConfigWith).
+	Verify VerifyOptions
 	// Dialer opens the WebSocket connections, for example
 	// github.com/otfabric/go-bacnet/scws. Required.
 	Dialer Dialer
@@ -850,3 +884,80 @@ func (v VMAC) Valid() bool
 ```
 
 Valid reports whether v can be the VMAC of a node: neither X'000000000000' nor the Local Broadcast VMAC (H.7.X).
+
+### type ValidationMode
+
+```go
+type ValidationMode int
+```
+
+ValidationMode selects how a peer's operational certificate is verified.
+
+```go
+const (
+	// BACnetSCValidation is the verification of ANSI/ASHRAE 135-2024,
+	// AB.7.4 (printed pp. 1488-1489), and the default: the peer's
+	// operational certificate is well formed, valid at the current time,
+	// not revoked when that is known, and directly signed by one of the
+	// configured issuer certificates (VerifyOptions.Issuers): its signature
+	// validates with that certificate's public key. Nothing else is
+	// checked of either certificate.
+	BACnetSCValidation ValidationMode = iota
+	// StrictX509Validation is hardening an installation enables (AB.7.4
+	// permits additional checks only when specifically enabled): every
+	// check of BACnetSCValidation, and in addition Go's chain validation
+	// (x509.Certificate.Verify) of a chain of the peer's certificate and
+	// one issuer certificate: the issuer certificate's validity period,
+	// its basic constraints (a CA) and key usage (certificate signing),
+	// name constraints and unhandled critical extensions of both. It never
+	// accepts what BACnetSCValidation refuses. It is the only mode that
+	// works from a RootCAs pool alone, and the verification of go-bacnet
+	// v0.19.0 and earlier.
+	StrictX509Validation
+)
+```
+
+#### func (ValidationMode) String
+
+```go
+func (m ValidationMode) String() string
+```
+
+String returns the name of the mode.
+
+### type VerifyOptions
+
+```go
+type VerifyOptions struct {
+	// Issuers are the locally configured issuer certificates (AB.7.4 (d),
+	// the CA certificates of the operational credentials): the only source
+	// of trust, never the peer's certificates or the system roots. More
+	// than one is allowed, for a rotation. Required, unless Mode is
+	// StrictX509Validation and the tls.Config has RootCAs. TLSConfigWith
+	// uses them as RootCAs and ClientCAs when the tls.Config has none;
+	// when it has RootCAs, it must hold exactly these certificates.
+	// TLSConfigWith, the node and the hub keep their own copy.
+	Issuers []*x509.Certificate
+	// Mode is the verification; BACnetSCValidation by default.
+	Mode ValidationMode
+	// Revoked reports whether the peer's operational certificate, directly
+	// signed by issuer, is known to be revoked (AB.7.4 (c); how the
+	// installation knows is a local matter). A revoked certificate is
+	// refused; a panic in Revoked refuses it too. Nil: no revocation
+	// information. It is called during the handshake and after it, on the
+	// goroutine verifying the connection, and must return at once.
+	Revoked func(peer, issuer *x509.Certificate) bool
+}
+```
+
+VerifyOptions configure the verification of a peer's operational certificate, in the TLS handshake (TLSConfigWith) and after it (VerifyStateWith, the node, the hub).
+
+The verification, in both modes, of the peer's operational certificate:
+
+  - well formed (AB.7.4 (a)): crypto/x509 parsed it (DER, the certificate structure of RFC 5280, the same signature algorithm inside and outside the signed part), which the TLS stack did;
+  - valid at the current time (b): not before NotBefore, not after NotAfter;
+  - signed with an accepted algorithm: ECDSA or RSA (PKCS #1 v1.5 or PSS) with SHA-256, SHA-384 or SHA-512, or Ed25519. MD5 and SHA-1 signatures are refused, a local decision: Go's chain validation refuses them as insecure, and TLS 1.3 (RFC 8446), whose cipher suite application profile AB.7.4 requires, deprecates them;
+  - directly signed by one of Issuers (d): its signature validates with the issuer certificate's public key (x509.Certificate.CheckSignature). The certificates the peer sends after its own are never used;
+  - not revoked (c): Revoked, when set, reports it.
+
+StrictX509Validation adds Go's chain validation.

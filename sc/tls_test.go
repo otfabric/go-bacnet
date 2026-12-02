@@ -28,7 +28,7 @@ func TestTLSConfigRejects(t *testing.T) {
 		"no secp256r1":     {Certificates: []tls.Certificate{cert}, RootCAs: pool, CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP384}},
 	}
 	for name, base := range cases {
-		if _, err := TLSConfig(base); !errors.Is(err, ErrTLSConfig) {
+		if _, err := testTLS(base); !errors.Is(err, ErrTLSConfig) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -48,7 +48,7 @@ func TestTLSConfigEnforces(t *testing.T) {
 		NextProtos:           []string{"h2"},
 		ClientSessionCache:   tls.NewLRUClientSessionCache(1),
 	}
-	c, err := TLSConfig(base)
+	c, err := testTLS(base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,11 +81,11 @@ func TestTLSConfigCallerChecksRunAfter(t *testing.T) {
 		}
 		return nil
 	}
-	hubCfg, err := TLSConfig(hub)
+	hubCfg, err := testTLS(hub)
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodeCfg, _ := TLSConfig(p.nodeTLS())
+	nodeCfg, _ := testTLS(p.nodeTLS())
 	if _, err := sctest.Pipe(context.Background(), nodeCfg, hubCfg, SubprotocolHub, 0); !errors.Is(err, refuse) && err == nil {
 		t.Fatalf("handshake: %v", err)
 	}
@@ -95,16 +95,16 @@ func TestTLSConfigCallerChecksRunAfter(t *testing.T) {
 	// A refusal by the caller's VerifyPeerCertificate also ends it.
 	hub.VerifyConnection = nil
 	hub.VerifyPeerCertificate = func([][]byte, [][]*x509.Certificate) error { return refuse }
-	hubCfg, _ = TLSConfig(hub)
+	hubCfg, _ = testTLS(hub)
 	if _, err := sctest.Pipe(context.Background(), nodeCfg, hubCfg, SubprotocolHub, 0); err == nil {
 		t.Fatal("handshake succeeded")
 	}
 	// A rogue client is refused by the hub before any caller check.
 	order = nil
 	other := sctest.MustIssue(sctest.Template{Name: "other CA", CA: true}, nil)
-	rogue, _ := TLSConfig(sctest.Config(sctest.MustIssue(sctest.Template{Name: "rogue"}, &other).TLS(), p.ca))
+	rogue, _ := testTLS(sctest.Config(sctest.MustIssue(sctest.Template{Name: "rogue"}, &other).TLS(), p.ca))
 	hub.VerifyPeerCertificate = func([][]byte, [][]*x509.Certificate) error { order = append(order, "peer"); return nil }
-	hubCfg, _ = TLSConfig(hub)
+	hubCfg, _ = testTLS(hub)
 	if _, err := sctest.Pipe(context.Background(), rogue, hubCfg, SubprotocolHub, 0); err == nil {
 		t.Fatal("rogue client accepted")
 	}
@@ -112,7 +112,7 @@ func TestTLSConfigCallerChecksRunAfter(t *testing.T) {
 		t.Fatalf("caller check ran for a refused peer: %v", order)
 	}
 	// No client certificate at all.
-	noCert, _ := TLSConfig(&tls.Config{RootCAs: sctest.Pool(p.ca), GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+	noCert, _ := testTLS(&tls.Config{RootCAs: sctest.Pool(p.ca), GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 		return &tls.Certificate{}, nil
 	}})
 	if _, err := sctest.Pipe(context.Background(), noCert, hubCfg, SubprotocolHub, 0); err == nil {
@@ -122,8 +122,8 @@ func TestTLSConfigCallerChecksRunAfter(t *testing.T) {
 
 func TestVerifyState(t *testing.T) {
 	p := newPKI(t)
-	nodeCfg, _ := TLSConfig(p.nodeTLS())
-	hubCfg, _ := TLSConfig(p.hubTLS())
+	nodeCfg, _ := testTLS(p.nodeTLS())
+	hubCfg, _ := testTLS(p.hubTLS())
 	pair, err := sctest.Pipe(context.Background(), nodeCfg, hubCfg, SubprotocolHub, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +137,7 @@ func TestVerifyState(t *testing.T) {
 	if _, err := VerifyState(cs, roots, time.Now().Add(48*time.Hour)); !errors.Is(err, ErrPeerCertificate) {
 		t.Fatalf("expired: %v", err)
 	}
-	if _, err := VerifyState(cs, nil, time.Now()); !errors.Is(err, ErrPeerCertificate) {
+	if _, err := VerifyState(cs, nil, time.Now()); !errors.Is(err, ErrTLSConfig) {
 		t.Fatalf("no roots: %v", err)
 	}
 	// The peer's own certificate as a CA: a chain of one, not signed by a
@@ -153,8 +153,9 @@ func TestVerifyState(t *testing.T) {
 	if _, err := VerifyState(tls.ConnectionState{Version: tls.VersionTLS13}, roots, time.Now()); !errors.Is(err, ErrPeerCertificate) {
 		t.Fatalf("no certificate: %v", err)
 	}
-	// Beyond AB.7.4 (LIMITATIONS.md): Go's chain validation also refuses a
-	// peer whose CA certificate is outside its own validity period.
+	// The fallback without issuer certificates (RootCAs alone) is Go's
+	// chain validation: it also refuses a peer whose CA certificate is
+	// outside its own validity period (LIMITATIONS.md).
 	oldCA := sctest.MustIssue(sctest.Template{Name: "expired CA", CA: true,
 		NotBefore: time.Now().Add(-48 * time.Hour), NotAfter: time.Now().Add(-24 * time.Hour)}, nil)
 	leaf := sctest.MustIssue(sctest.Template{Name: "hub"}, &oldCA)
@@ -172,8 +173,8 @@ func TestTLSConfigTime(t *testing.T) {
 	p := newPKI(t)
 	base := p.nodeTLS()
 	base.Time = func() time.Time { return time.Now().Add(72 * time.Hour) }
-	nodeCfg, _ := TLSConfig(base)
-	hubCfg, _ := TLSConfig(p.hubTLS())
+	nodeCfg, _ := testTLS(base)
+	hubCfg, _ := testTLS(p.hubTLS())
 	if _, err := sctest.Pipe(context.Background(), nodeCfg, hubCfg, SubprotocolHub, 0); !errors.Is(err, ErrPeerCertificate) {
 		t.Fatalf("handshake at a later time: %v", err)
 	}
@@ -188,11 +189,11 @@ func TestTLSConfigProfile(t *testing.T) {
 	node.CurvePreferences = []tls.CurveID{tls.CurveP256}
 	hub := p.hubTLS()
 	hub.CurvePreferences = []tls.CurveID{tls.X25519, tls.CurveP256}
-	nodeCfg, err := TLSConfig(node)
+	nodeCfg, err := testTLS(node)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hubCfg, err := TLSConfig(hub)
+	hubCfg, err := testTLS(hub)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,12 +230,12 @@ func TestTLSConfigForClient(t *testing.T) {
 	var fail error
 	hub := p.hubTLS()
 	hub.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) { return chosen, fail }
-	hubCfg, err := TLSConfig(hub)
+	hubCfg, err := testTLS(hub)
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodeCfg, _ := TLSConfig(p.nodeTLS())
-	noCert, _ := TLSConfig(&tls.Config{RootCAs: sctest.Pool(p.ca), GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+	nodeCfg, _ := testTLS(p.nodeTLS())
+	noCert, _ := testTLS(&tls.Config{RootCAs: sctest.Pool(p.ca), GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 		return &tls.Certificate{}, nil
 	}})
 	for _, c := range []*tls.Config{nil, weak} {

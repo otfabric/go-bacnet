@@ -101,7 +101,7 @@ func TestHubHelloCapabilities(t *testing.T) {
 		}
 		var ends []nodeEnd
 		for _, c := range cases {
-			cfgN, _ := TLSConfig(p.nodeTLS())
+			cfgN, _ := testTLS(p.nodeTLS())
 			conn, err := l.dial(cfgN, SubprotocolHub)
 			if err != nil {
 				t.Fatal(err)
@@ -192,7 +192,7 @@ func TestHelloNodeAndHub(t *testing.T) {
 		var nodes []*Node
 		var nf [2]facts
 		for i, send := range []bool{true, false} {
-			cfg := NodeConfig{DeviceUUID: uuidN(byte(10 + i)), PrimaryHubURI: primaryURI, TLS: p.nodeTLS(), Dialer: l,
+			cfg := NodeConfig{DeviceUUID: uuidN(byte(10 + i)), PrimaryHubURI: primaryURI, TLS: p.nodeTLS(), Verify: p.verify(), Dialer: l,
 				Observer: nf[i].observe, SendHello: send}
 			n := mustNode(t, cfg)
 			if err := n.WaitConnected(context.Background()); err != nil {
