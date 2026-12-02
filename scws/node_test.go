@@ -54,7 +54,7 @@ func TestNodeOverWebSocket(t *testing.T) {
 		}
 	})
 	n, err := sc.NewNode(sc.NodeConfig{DeviceUUID: sc.DeviceUUID{0x42}, PrimaryHubURI: s.uri,
-		TLS: sctest.Config(p.node.TLS(), p.ca), Dialer: Dialer{}})
+		TLS: sctest.Config(p.node.TLS(), p.ca), Verify: verify(p.ca), Dialer: Dialer{}})
 	if err != nil {
 		t.Fatal(err)
 	}

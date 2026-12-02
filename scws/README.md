@@ -14,8 +14,9 @@ node, err := sc.NewNode(sc.NodeConfig{
 	FailoverHubURI: "wss://hub2.example:4443/",
 	TLS: &tls.Config{
 		Certificates: []tls.Certificate{operational}, // the device's certificate and key
-		RootCAs:      caCertificates,                 // the CA certificates of the site
 	},
+	// The issuer certificates of the site (AB.7.4), e.g. x509.ParseCertificates.
+	Verify: sc.VerifyOptions{Issuers: issuers},
 	Dialer: scws.Dialer{},
 })
 if err != nil {
@@ -26,10 +27,10 @@ c, err := client.New(client.WithTransport(node)) // or server.WithTransport(node
 
 What `scws.Dialer` does:
 
-- TLS with the configuration the node built (`sc.TLSConfig`: TLS 1.3,
-  mutual authentication, the peer certificate signed directly by a
-  configured CA, ALPN `http/1.1`), then the WebSocket handshake offering the
-  one subprotocol the node asks for. A server that selects another is
+- TLS with the configuration the node built (`sc.TLSConfigWith`: TLS 1.3,
+  mutual authentication, the peer certificate verified as 135-2024 AB.7.4
+  asks with `NodeConfig.Verify`, ALPN `http/1.1`), then the WebSocket
+  handshake offering the one subprotocol the node asks for. A server that selects another is
   refused (`sc.ErrSubprotocol`). No proxy, no redirect, no HTTP/2, no
   compression.
 - Binary messages only: a text message ends the connection with status 1003
@@ -47,8 +48,8 @@ hub, err := sc.NewHub(sc.HubConfig{
 	DeviceUUID: uuid, // the hosting device's
 	TLS: &tls.Config{
 		Certificates: []tls.Certificate{operational},
-		RootCAs:      caCertificates,
 	},
+	Verify:   sc.VerifyOptions{Issuers: issuers},
 	Listener: scws.Listener{Address: ":4443"},
 	Admit: func(ctx context.Context, peer sc.ConnInfo) error {
 		return nil // the application's admission decision
@@ -58,7 +59,8 @@ hub, err := sc.NewHub(sc.HubConfig{
 
 What `scws.Listener` does:
 
-- TLS with the configuration the hub built (`sc.TLSConfig`), without ALPN:
+- TLS with the configuration the hub built (`sc.TLSConfigWith`, with
+  `HubConfig.Verify`), without ALPN:
   whatever protocol list a client offers is accepted rather than refused in
   the handshake (libwebsockets clients, bacnet-stack's among them, offer the
   single entry `h2;http/1.1`). Then the WebSocket upgrade on any path. An upgrade that does
@@ -72,7 +74,11 @@ What `scws.Listener` does:
   `Accept` then returns `scws.ErrListenerClosed`.
 
 The node and the hub verify the TLS state and the subprotocol of every
-connection again, whatever a transport did.
+connection again, whatever a transport did. The Hello header option, which
+the node and the hub send by default since go-bacnet v0.20.0, travels in
+the BVLC-SC messages and needs nothing of the transport; for a peer that
+predates it (protocol revision 29), set `LegacyHello` in `sc.NodeConfig` or
+`sc.HubConfig`.
 
 Tests: `make test-scws` in the repository root (vet, staticcheck,
 golangci-lint, govulncheck, `go test -race`). The module requires a published

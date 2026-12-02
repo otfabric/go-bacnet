@@ -26,9 +26,18 @@ func newPKI() pki {
 	return pki{ca: ca, node: sctest.MustIssue(sctest.Template{Name: "node"}, &ca), hub: sctest.MustIssue(sctest.Template{Name: "hub"}, &ca)}
 }
 
+// verify trusts the issuer certificates of cas (AB.7.4).
+func verify(cas ...sctest.Cert) sc.VerifyOptions {
+	opts := sc.VerifyOptions{}
+	for _, c := range cas {
+		opts.Issuers = append(opts.Issuers, c.Cert)
+	}
+	return opts
+}
+
 func (p pki) nodeTLS(t *testing.T) *tls.Config {
 	t.Helper()
-	c, err := sc.TLSConfig(sctest.Config(p.node.TLS(), p.ca))
+	c, err := sc.TLSConfigWith(sctest.Config(p.node.TLS(), p.ca), verify(p.ca))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +54,7 @@ type server struct {
 
 func newServer(t *testing.T, p pki, subprotocols []string, handle func(*websocket.Conn)) *server {
 	t.Helper()
-	cfg, err := sc.TLSConfig(sctest.Config(p.hub.TLS(), p.ca))
+	cfg, err := sc.TLSConfigWith(sctest.Config(p.hub.TLS(), p.ca), verify(p.ca))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +100,7 @@ func TestDialExchange(t *testing.T) {
 		cs.NegotiatedProtocol != "http/1.1" || c.RemoteAddr() != s.Listener.Addr().String() {
 		t.Fatalf("%s %x %v %q %s", c.Subprotocol(), cs.Version, cs.PeerCertificates[0].Subject, cs.NegotiatedProtocol, c.RemoteAddr())
 	}
-	if _, err := sc.VerifyState(cs, sctest.Pool(p.ca), time.Now()); err != nil {
+	if _, err := sc.VerifyStateWith(cs, nil, time.Now(), verify(p.ca)); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -164,7 +173,7 @@ func TestDialRefusals(t *testing.T) {
 	}
 	// The hub's certificate is not signed by the node's CA.
 	other := sctest.MustIssue(sctest.Template{Name: "other CA", CA: true}, nil)
-	rogue, _ := sc.TLSConfig(sctest.Config(p.node.TLS(), other))
+	rogue, _ := sc.TLSConfigWith(sctest.Config(p.node.TLS(), other), verify(other))
 	if _, err := dial(t, direct, rogue, 0); !errors.Is(err, sc.ErrPeerCertificate) {
 		t.Fatalf("rogue hub: %v", err)
 	}
@@ -175,7 +184,7 @@ func TestDialRefusals(t *testing.T) {
 		t.Fatal("TLS 1.2 accepted")
 	}
 	redirect := httptest.NewUnstartedServer(http.RedirectHandler("https://example.invalid/", http.StatusFound))
-	redirect.TLS, _ = sc.TLSConfig(sctest.Config(p.hub.TLS(), p.ca))
+	redirect.TLS, _ = sc.TLSConfigWith(sctest.Config(p.hub.TLS(), p.ca), verify(p.ca))
 	redirect.StartTLS()
 	defer redirect.Close()
 	if _, err := dial(t, &server{uri: "wss://" + redirect.Listener.Addr().String() + "/"}, p.nodeTLS(t), 0); err == nil {

@@ -457,18 +457,31 @@ func TestDirectConnect(t *testing.T) {
 }
 
 // TestRegressionOwnHub runs go-bacnet against go-bacnet: a regression test,
-// not interoperability evidence.
+// not interoperability evidence. Both sides use the default, the Hello
+// option in every Connect-Request and Connect-Accept, and record each
+// other's (capabilities 0).
 func TestRegressionOwnHub(t *testing.T) {
 	scenario{id: "sc.regression.node-to-own-hub", feature: "hub-forwarding", regression: true,
 		title: "go-bacnet client and server on two go-bacnet nodes through a go-bacnet hub function (regression)",
 		roles: map[string]string{"hub": ownName, "client": ownName, "server": ownName}}.run(t, func(s *sct) {
 		p := newPKI(s.T)
-		h := newGoHub(s.T, newIdentity(s.T, "gohub", p.site, p.site), 0)
+		h := newGoHub(s.T, newIdentity(s.T, "gohub", p.site, p.site), 0, func(c *sc.HubConfig) { c.LegacyHello = false })
 		id := newIdentity(s.T, "node", p.site, p.site)
-		a := newGoNode(s.T, id, h.uriForHost(), "", nil)
-		b := newGoNode(s.T, id, h.uriForHost(), "", nil)
+		a := newGoNode(s.T, id, h.uriForHost(), "", defaultHello)
+		b := newGoNode(s.T, id, h.uriForHost(), "", defaultHello)
 		a.waitConnected(s.T, 10*time.Second)
 		b.waitConnected(s.T, 10*time.Second)
+		hello := sc.Capabilities{Hello: true}
+		for _, n := range []*goNode{a, b} {
+			if f := mustAdmitted(s, n); f.Conn.PeerCapabilities != hello {
+				s.Fatalf("the node recorded %+v of the hub", f.Conn.PeerCapabilities)
+			}
+		}
+		for _, ci := range h.Connections() {
+			if ci.PeerCapabilities != hello {
+				s.Fatalf("the hub recorded %+v of %s", ci.PeerCapabilities, ci.PeerVMAC)
+			}
+		}
 		serveDevice(s.T, a.Node, 4194201)
 		mustReadName(s.T, newClient(s.T, b.Node), 4194201, "go-bacnet-4194201")
 	})

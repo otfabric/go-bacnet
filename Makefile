@@ -147,10 +147,6 @@ INTEROP_PIN     := interop/bacnet-interop-pin.json
 INTEROP_TIMEOUT ?= 30m
 INTEROP_RUN     ?=
 INTEROP_FLAGS   := -tags=interop -count=1 -timeout $(INTEROP_TIMEOUT) $(if $(INTEROP_RUN),-run '$(INTEROP_RUN)',)
-# The BACnet/SC suite builds against this working tree: tag scws_tree selects
-# its configuration for the tree's API (scws/interop/issuers_*_test.go).
-COMMA           := ,
-INTEROP_SC_FLAGS = $(subst -tags=interop,-tags=interop$(COMMA)scws_tree,$(INTEROP_FLAGS))
 
 interop: ## Peer assertions (-tags=interop); images from *_IMAGE or :local builds
 	@echo "Interop: go test $(INTEROP_FLAGS) ./interop/... (see INTEROP.md)"
@@ -191,8 +187,8 @@ INTEROP_SC_PIN := scws/interop/bacnet-interop-sc-pin.json
 interop-sc: ## BACnet/SC peer assertions (Docker); image from BACNET_STACK_SC_IMAGE or the :local build
 	@set -euo pipefail; work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; \
 	(cd "$$work" && go work init "$(CURDIR)" "$(CURDIR)/scws"); \
-	echo "Interop (BACnet/SC): go test $(INTEROP_SC_FLAGS) ./interop/... in scws, against the working tree"; \
-	cd scws && GOWORK="$$work/go.work" go test $(INTEROP_SC_FLAGS) ./interop/...
+	echo "Interop (BACnet/SC): go test $(INTEROP_FLAGS) ./interop/... in scws, against the working tree"; \
+	cd scws && GOWORK="$$work/go.work" go test $(INTEROP_FLAGS) ./interop/...
 
 interop-sc-pinned: ## Pull the pinned BACnet/SC image and run interop-sc against it (needs jq)
 	@command -v jq >/dev/null || { echo "interop-sc-pinned: jq is required"; exit 1; }

@@ -1,5 +1,46 @@
 # go-bacnet/scws Releases
 
+## v0.4.0
+
+**Date:** 2026-12-02
+**Previous release:** v0.3.0
+
+Requires **Go 1.26+**, [go-bacnet v0.20.0](../RELEASE.md#v0200) (was v0.18.0) and `github.com/coder/websocket` v1.8.15. The API of package `scws` does not change, but what it carries does: through go-bacnet v0.20.0, an `sc.Node` dialing through `scws.Dialer` and an `sc.Hub` on `scws.Listener` now behave as follows.
+
+- They verify the peer's certificate as ANSI/ASHRAE 135-2024, AB.7.4 asks, against the issuer certificates in `sc.NodeConfig.Verify` and `sc.HubConfig.Verify`.
+- They send the Hello header option in every Connect-Request and Connect-Accept (AB.2.3.1.2).
+
+See that release's notes, Breaking included.
+
+### Breaking
+
+- **A `RootCAs` pool alone no longer configures a node or a hub.** Set the issuer certificates:
+
+  ```go
+  node, err := sc.NewNode(sc.NodeConfig{ /* ... */
+  	TLS:    &tls.Config{Certificates: []tls.Certificate{operational}},
+  	Verify: sc.VerifyOptions{Issuers: issuers}, // x509.ParseCertificates of the site's CA certificates
+  	Dialer: scws.Dialer{},
+  })
+  ```
+
+  Alternatively, select `sc.StrictX509Validation` to keep verifying against the pool.
+- **The Hello option is sent by default.** For a peer that predates it (protocol revision 29), set `LegacyHello: true` in `sc.NodeConfig` or `sc.HubConfig`.
+
+### Changed
+
+- README: the examples set `Verify.Issuers` in place of `RootCAs`, `sc.TLSConfigWith` replaces `sc.TLSConfig`, and `LegacyHello` is mentioned. The package comment and tests use `sc.TLSConfigWith`.
+
+### Tests
+
+- The tests configure `Verify.Issuers` (`sc.TLSConfigWith`, `sc.VerifyStateWith`). 100% statement coverage, `-race`.
+- The BACnet/SC interop suite (`scws/interop`, bacnet-interop v0.17.0) passes both directions against bacnet-stack 1.7.0. That release predates the Hello option (protocol revision 29), so go-bacnet's node and hub run in the legacy compatibility mode towards it.
+- The suite sets `Verify.Issuers` and `LegacyHello` directly. The build-tag split for the working tree is gone (`make interop-sc` no longer adds a tag).
+- The regression scenario between go-bacnet's own peers (`sc.regression.node-to-own-hub`) uses the default and asserts that each side recorded the other's Hello (capabilities 0).
+- `scws/interop/results/pinned-v0.17.0.json` regenerated.
+
+---
+
 ## v0.3.0
 
 **Date:** 2026-12-01

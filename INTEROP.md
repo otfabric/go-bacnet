@@ -208,7 +208,7 @@ therefore split:
 | Behaviour | Evidence |
 |---|---|
 | bacnet-stack 1.7.0: legacy-mode BACnet/SC interoperability | The independent scenarios below, go-bacnet in the legacy compatibility mode, in both directions (go-bacnet node to the bacnet-stack hub, bacnet-stack device to the go-bacnet hub) |
-| Default Hello behaviour (the Hello option in every Connect-Request and Connect-Accept, AB.2.3.1.2) | go-bacnet's own node and hub (`sc.TestHelloNodeAndHub`, `sc.TestHubHelloCapabilities`, `sc.TestNodeHelloCapabilities`, `sc.TestHelloNoFallback`) and wire-level conformance tests of the encoded option; no independent peer yet |
+| Default Hello behaviour (the Hello option in every Connect-Request and Connect-Accept, AB.2.3.1.2) | go-bacnet's own node and hub (`sc.TestHelloNodeAndHub`, `sc.TestHubHelloCapabilities`, `sc.TestNodeHelloCapabilities`, `sc.TestHelloNoFallback`, and the regression scenario `sc.regression.node-to-own-hub` over `scws`) and wire-level conformance tests of the encoded option; no independent peer yet |
 
 No independent implementation has exchanged the Hello option with
 go-bacnet: go-bacnet claims no Hello interoperability.
@@ -232,7 +232,7 @@ inside Docker. Every go-bacnet connection is recorded message by message
 (decoded by `internal/bvlcsc`), and the assertions are on those messages
 and on the `sc.Fact`s the node and the hub report.
 
-Last run: `make interop-sc-pinned` on 2026-12-01 (go-bacnet `11262c6`, scws on go-bacnet v0.18.0, darwin/arm64,
+Last run: `make interop-sc-pinned` on 2026-12-02 (go-bacnet `611b4f5`, scws on go-bacnet v0.20.0, darwin/arm64,
 Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc.direct-connect`, outcome unsupported); the regression scenario passes. Each scenario with its outcome:
 [`scws/interop/results/pinned-v0.17.0.json`](scws/interop/results/pinned-v0.17.0.json)
 (interop-result-v1).
@@ -261,7 +261,7 @@ Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc
 | `sc.tls.peer-hub-tls13` | bacnet-stack | raw TLS client | ✅ | TLS 1.3 negotiated; Connect-Request answered with Connect-Accept |
 | `sc.tls.peer-hub-tls12-capability` | bacnet-stack | raw TLS client | ✅ | Capability record: TLS 1.2 negotiated as well (below) |
 | `sc.direct-connect` | — | — | — | Not covered: go-bacnet has no direct connections or node switch (AB.4); bacnet-stack 1.7.0 has them |
-| `sc.regression.node-to-own-hub` | go-bacnet | go-bacnet client and server | regression | go-bacnet against itself: a regression test, not interoperability evidence |
+| `sc.regression.node-to-own-hub` | go-bacnet | go-bacnet client and server | regression | go-bacnet against itself, both sides with the default Hello option, each recording the other's (capabilities 0): a regression test, not interoperability evidence |
 
 ### Capability differences
 
