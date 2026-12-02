@@ -675,7 +675,7 @@ func newGoNode(t *testing.T, id identity, primary, failover string, mod func(*sc
 		ConnectWait:    5 * time.Second,
 		Observer:       g.facts.observe,
 	}
-	nodeIssuers(&cfg, id.trust)
+	nodeTree(&cfg, id.trust)
 	if mod != nil {
 		mod(&cfg)
 	}
@@ -732,7 +732,7 @@ func newGoHub(t *testing.T, id identity, port int) *goHub {
 		Listener:   recListener{l: scws.Listener{Address: fmt.Sprintf(":%d", port)}, w: g.wire},
 		Observer:   g.facts.observe,
 	}
-	hubIssuers(&cfg, id.trust)
+	hubTree(&cfg, id.trust)
 	h, err := sc.NewHub(cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -174,8 +174,11 @@ certificates) into one that enforces this:
   or now, not revoked when that is known (`sc.VerifyOptions.Revoked`, the
   application's revocation information), and directly signed by one of
   the configured issuer certificates (`sc.VerifyOptions.Issuers`): its
-  signature validates with that certificate's public key. MD5 and SHA-1
-  signatures are refused (LIMITATIONS.md). Nothing else of either
+  signature validates with that certificate's public key. An MD5 or SHA-1
+  signature on the peer's certificate is refused with bad_certificate, as
+  RFC 8446, 4.4.2.4 has TLS 1.3 do (required for MD5, recommended for
+  SHA-1); an issuer certificate's own signature is never validated, so its
+  algorithm does not matter. Nothing else of either
   certificate is checked, so a peer whose issuer certificate is expired or
   not marked as a CA is accepted, as AB.7.4 asks by default. The issuer
   certificates are the only trust: the certificates the peer sends after

@@ -3,10 +3,19 @@
 package sc
 
 import (
+	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/md5" //nolint:gosec // G501: an MD5 signature under test
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +46,64 @@ func leafOf(name string, from, to time.Duration, issuer *sctest.Cert) sctest.Cer
 // siteCA is a CA certificate valid for three days either side of now.
 func siteCA() sctest.Cert {
 	return issueAt(sctest.Template{Name: "site CA", CA: true}, -3*day, 3*day, nil)
+}
+
+// sha1Issuer is a site CA certificate self-signed with ECDSA-SHA1: its own
+// signature is never validated, so it serves as an issuer like any other.
+func sha1Issuer() sctest.Cert {
+	return issueAt(sctest.Template{Name: "site CA, SHA-1", CA: true, SignatureAlgorithm: x509.ECDSAWithSHA1}, -3*day, 3*day, nil)
+}
+
+// md5Issuer is a site CA certificate with an ECDSA P-256 key, signed with
+// MD5WithRSA by an RSA key. It is not self-signed, as asked for SHA-1:
+// there is no ECDSA signature algorithm with MD5, and the operational
+// certificates it signs are ECDSA-SHA256. crypto/x509 refuses to sign
+// with MD5, so the certificate is signed with SHA1WithRSA, its algorithm
+// identifiers rewritten to MD5WithRSA, and its signature replaced by a
+// PKCS #1 v1.5 MD5 signature of the rewritten TBSCertificate. signer is the
+// RSA root that signed it.
+func md5Issuer() (ca sctest.Cert, signer *x509.Certificate) {
+	must := func(err error) {
+		if err != nil {
+			panic(err)
+		}
+	}
+	rk, err := rsa.GenerateKey(rand.Reader, 2048)
+	must(err)
+	ek, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(err)
+	now := time.Now()
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "RSA root"},
+		NotBefore: now.Add(-4 * day), NotAfter: now.Add(4 * day), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "site CA, MD5"},
+		NotBefore: now.Add(-3 * day), NotAfter: now.Add(3 * day), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, SignatureAlgorithm: x509.SHA1WithRSA}
+	rootDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &rk.PublicKey, rk)
+	must(err)
+	root, err := x509.ParseCertificate(rootDER)
+	must(err)
+	der, err := x509.CreateCertificate(rand.Reader, caTmpl, root, &ek.PublicKey, rk)
+	must(err)
+	// The DER of the OIDs sha1WithRSAEncryption and md5WithRSAEncryption
+	// (RFC 8017, A.2.4): same length, the last arc differs.
+	sha1OID := []byte{0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x05}
+	md5OID := []byte{0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x04}
+	if bytes.Count(der, sha1OID) != 2 {
+		panic("sha1WithRSAEncryption is not in the certificate twice")
+	}
+	der = bytes.ReplaceAll(der, sha1OID, md5OID)
+	c, err := x509.ParseCertificate(der)
+	must(err)
+	sum := md5.Sum(c.RawTBSCertificate) //nolint:gosec // G401: the MD5 signature under test
+	sig, err := rsa.SignPKCS1v15(nil, rk, crypto.MD5, sum[:])
+	must(err)
+	copy(der[len(der)-len(sig):], sig)
+	c, err = x509.ParseCertificate(der)
+	must(err)
+	if c.SignatureAlgorithm != x509.MD5WithRSA || !bytes.Equal(c.Signature, sig) {
+		panic("not an MD5WithRSA certificate")
+	}
+	return sctest.Cert{Cert: c, Key: ek}, root
 }
 
 // corrupt returns c with its signature altered: well formed, but not
@@ -127,6 +194,17 @@ var certCases = []certCase{
 	}},
 	{name: "missing peer certificate", missing: true, def: errAny, strict: errAny, build: func(g sctest.Cert) (sctest.Cert, []sctest.Cert, []sctest.Cert) {
 		return leafOf("subject", -time.Hour, day, &g), nil, []sctest.Cert{g}
+	}},
+	{name: "issuer self-signed with SHA-1", build: func(sctest.Cert) (sctest.Cert, []sctest.Cert, []sctest.Cert) {
+		ca := sha1Issuer()
+		return leafOf("subject", -time.Hour, day, &ca), nil, []sctest.Cert{ca}
+	}},
+	{name: "issuer signed with MD5", build: func(sctest.Cert) (sctest.Cert, []sctest.Cert, []sctest.Cert) {
+		ca, _ := md5Issuer()
+		return leafOf("subject", -time.Hour, day, &ca), nil, []sctest.Cert{ca}
+	}},
+	{name: "operational certificate signed with SHA-1", def: ErrPeerCertificate, strict: ErrPeerCertificate, build: func(g sctest.Cert) (sctest.Cert, []sctest.Cert, []sctest.Cert) {
+		return issueAt(sctest.Template{Name: "subject", SignatureAlgorithm: x509.ECDSAWithSHA1}, -time.Hour, day, &g), nil, []sctest.Cert{g}
 	}},
 	{name: "application hook refuses", hook: true, def: errHook, strict: errHook, build: func(g sctest.Cert) (sctest.Cert, []sctest.Cert, []sctest.Cert) {
 		return leafOf("subject", -time.Hour, day, &g), nil, []sctest.Cert{g}
@@ -273,6 +351,10 @@ func TestVerifyStateWith(t *testing.T) {
 		"SHA-1 signature": func() tc {
 			c := siteCA()
 			return tc{sent: []sctest.Cert{issueAt(sctest.Template{Name: "hub", SignatureAlgorithm: x509.ECDSAWithSHA1}, -time.Hour, day, &c)}, iss: []sctest.Cert{c}}
+		},
+		"MD5 signature": func() tc {
+			c, root := md5Issuer()
+			return tc{sent: []sctest.Cert{c}, iss: []sctest.Cert{{Cert: root}}}
 		},
 		"revocation hook panics": func() tc {
 			c := siteCA()

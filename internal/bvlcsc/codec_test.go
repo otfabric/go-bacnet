@@ -188,7 +188,7 @@ func messages(t testing.TB) []bvlcsc.Message {
 			DestOptions: []bvlcsc.HeaderOption{mu}},
 		{Function: bvlcsc.FunctionConnectRequest, MessageID: 8, Payload: conn},
 		{Function: bvlcsc.FunctionConnectAccept, MessageID: 8, Payload: conn},
-		// As NodeConfig.SendHello and the hub's answer send them.
+		// As the node and the hub function send them by default.
 		{Function: bvlcsc.FunctionConnectRequest, MessageID: 12, DestOptions: []bvlcsc.HeaderOption{bvlcsc.Hello{}.Option()}, Payload: conn},
 		{Function: bvlcsc.FunctionConnectAccept, MessageID: 12, DestOptions: []bvlcsc.HeaderOption{bvlcsc.Hello{}.Option()}, Payload: conn},
 		{Function: bvlcsc.FunctionDisconnectRequest, MessageID: 9},

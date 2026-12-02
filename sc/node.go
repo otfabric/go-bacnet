@@ -116,14 +116,24 @@ type NodeConfig struct {
 	// Rand is the source of Random-48 VMACs; crypto/rand.Reader when nil.
 	Rand io.Reader
 
-	// SendHello includes the Hello header option (AB.2.3.1.2, Addendum
-	// 135-2020cp, protocol revision 29) in the node's Connect-Request,
-	// announcing no capability: the node never advertises identity
-	// relay. It is off by default, for compatibility with hub functions
-	// that predate revision 29. A hub function that understands the
-	// option answers with its own in the Connect-Accept
-	// (ConnInfo.PeerCapabilities).
+	// SendHello asked for the Hello header option in v0.19.0, when the
+	// node sent none by default.
+	//
+	// Deprecated: Since v0.20.0 the node sends the Hello option unless
+	// LegacyHello is set; SendHello has no effect.
 	SendHello bool
+
+	// LegacyHello is the legacy compatibility mode for hub functions that
+	// predate the Hello header option (protocol revision 29): the node's
+	// Connect-Request carries no Hello option, a deviation from
+	// ANSI/ASHRAE 135-2024, AB.2.3.1.2 (printed p. 1467). Nothing else
+	// differs. By default every Connect-Request carries the Hello option,
+	// announcing the capabilities the node implements: none, since it
+	// relays no identity. A hub function's Hello is recorded either way
+	// (ConnInfo.PeerCapabilities). Set it only for a hub function that
+	// predates revision 29; the node never falls back to it on its own,
+	// whatever answer or failure a connection attempt meets.
+	LegacyHello bool
 }
 
 func (c *NodeConfig) normalize() (*tls.Config, error) {
@@ -507,7 +517,7 @@ func (n *Node) connect(uri string) *peer {
 	vmac := n.VMAC()
 	id := n.nextMsgID()
 	var opts []bvlcsc.HeaderOption
-	if n.cfg.SendHello {
+	if !n.cfg.LegacyHello {
 		opts = helloOptions()
 	}
 	req, _ := bvlcsc.Append(nil, bvlcsc.Message{ // a fixed-size message

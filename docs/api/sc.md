@@ -18,7 +18,7 @@ A Hub is a hub function: it accepts hub connections (AB.6.2.3), asks HubConfig.A
 
 The WebSocket transport is an interface (Dialer, Listener, Conn): this package uses the standard library only. The module github.com/otfabric/go-bacnet/scws implements it over github.com/coder/websocket (docs/adr/0001).
 
-A peer's Hello header option (Addendum 135-2020cp) in its Connect-Request or Connect-Accept is recorded as ConnInfo.PeerCapabilities, the peer's claim. The node sends a Hello option only with NodeConfig.SendHello (off by default); the hub answers one with its own.
+A peer's Hello header option (ANSI/ASHRAE 135-2024, AB.2.3.1.2) in its Connect-Request or Connect-Accept is recorded as ConnInfo.PeerCapabilities, the peer's claim. The node includes its own in every Connect-Request and the hub in every Connect-Accept, announcing no capability. The legacy compatibility mode for peers that predate the option (NodeConfig.LegacyHello, HubConfig.LegacyHello) omits it.
 
 Not implemented: direct connections (AB.4), address resolution (a node and a hub answer it with a NAK), header options other than Hello and those the codec checks (a destination option that must be understood is answered with HEADER\_NOT\_UNDERSTOOD; data options are not passed up), and the Identity, Hint and Token options of Addendum 135-2020cp.
 
@@ -570,6 +570,18 @@ type HubConfig struct {
 	// Rand is the source of a Random-48 VMAC; crypto/rand.Reader when
 	// nil.
 	Rand io.Reader
+
+	// LegacyHello is the legacy compatibility mode for nodes that predate
+	// the Hello header option (protocol revision 29): the hub's
+	// Connect-Accept carries no Hello option, a deviation from
+	// ANSI/ASHRAE 135-2024, AB.2.3.1.2 (printed p. 1467). Nothing else
+	// differs. By default every Connect-Accept carries the Hello option,
+	// whatever the Connect-Request held, announcing the capabilities the
+	// hub implements: none, since it relays no identity. A node's Hello is
+	// recorded either way (ConnInfo.PeerCapabilities). Set it only for a
+	// node that predates revision 29; the hub never falls back to it on its
+	// own.
+	LegacyHello bool
 }
 ```
 
@@ -801,14 +813,24 @@ type NodeConfig struct {
 	// Rand is the source of Random-48 VMACs; crypto/rand.Reader when nil.
 	Rand io.Reader
 
-	// SendHello includes the Hello header option (AB.2.3.1.2, Addendum
-	// 135-2020cp, protocol revision 29) in the node's Connect-Request,
-	// announcing no capability: the node never advertises identity
-	// relay. It is off by default, for compatibility with hub functions
-	// that predate revision 29. A hub function that understands the
-	// option answers with its own in the Connect-Accept
-	// (ConnInfo.PeerCapabilities).
+	// SendHello asked for the Hello header option in v0.19.0, when the
+	// node sent none by default.
+	//
+	// Deprecated: Since v0.20.0 the node sends the Hello option unless
+	// LegacyHello is set; SendHello has no effect.
 	SendHello bool
+
+	// LegacyHello is the legacy compatibility mode for hub functions that
+	// predate the Hello header option (protocol revision 29): the node's
+	// Connect-Request carries no Hello option, a deviation from
+	// ANSI/ASHRAE 135-2024, AB.2.3.1.2 (printed p. 1467). Nothing else
+	// differs. By default every Connect-Request carries the Hello option,
+	// announcing the capabilities the node implements: none, since it
+	// relays no identity. A hub function's Hello is recorded either way
+	// (ConnInfo.PeerCapabilities). Set it only for a hub function that
+	// predates revision 29; the node never falls back to it on its own,
+	// whatever answer or failure a connection attempt meets.
+	LegacyHello bool
 }
 ```
 
@@ -956,7 +978,7 @@ The verification, in both modes, of the peer's operational certificate:
 
   - well formed (AB.7.4 (a)): crypto/x509 parsed it (DER, the certificate structure of RFC 5280, the same signature algorithm inside and outside the signed part), which the TLS stack did;
   - valid at the current time (b): not before NotBefore, not after NotAfter;
-  - signed with an accepted algorithm: ECDSA or RSA (PKCS #1 v1.5 or PSS) with SHA-256, SHA-384 or SHA-512, or Ed25519. MD5 and SHA-1 signatures are refused, a local decision: Go's chain validation refuses them as insecure, and TLS 1.3 (RFC 8446), whose cipher suite application profile AB.7.4 requires, deprecates them;
+  - signed with an accepted algorithm: ECDSA or RSA (PKCS #1 v1.5 or PSS) with SHA-256, SHA-384 or SHA-512, or Ed25519. An MD5 or SHA-1 signature is refused, and the handshake aborted with bad\_certificate, as TLS 1.3, which AB.7.4 requires, has it: RFC 8446, 4.4.2.4 requires that for MD5 and recommends it for SHA-1. Only the signatures the verification validates are restricted: an issuer certificate's own signature, whatever its algorithm, is never validated, since its public key is the trust anchor;
   - directly signed by one of Issuers (d): its signature validates with the issuer certificate's public key (x509.Certificate.CheckSignature). The certificates the peer sends after its own are never used;
   - not revoked (c): Revoked, when set, reports it.
 

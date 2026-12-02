@@ -75,10 +75,13 @@ func (m ValidationMode) String() string {
 //   - valid at the current time (b): not before NotBefore, not after
 //     NotAfter;
 //   - signed with an accepted algorithm: ECDSA or RSA (PKCS #1 v1.5 or
-//     PSS) with SHA-256, SHA-384 or SHA-512, or Ed25519. MD5 and SHA-1
-//     signatures are refused, a local decision: Go's chain validation
-//     refuses them as insecure, and TLS 1.3 (RFC 8446), whose cipher suite
-//     application profile AB.7.4 requires, deprecates them;
+//     PSS) with SHA-256, SHA-384 or SHA-512, or Ed25519. An MD5 or SHA-1
+//     signature is refused, and the handshake aborted with bad_certificate,
+//     as TLS 1.3, which AB.7.4 requires, has it: RFC 8446, 4.4.2.4 requires
+//     that for MD5 and recommends it for SHA-1. Only the signatures the
+//     verification validates are restricted: an issuer certificate's own
+//     signature, whatever its algorithm, is never validated, since its
+//     public key is the trust anchor;
 //   - directly signed by one of Issuers (d): its signature validates with
 //     the issuer certificate's public key (x509.Certificate.CheckSignature).
 //     The certificates the peer sends after its own are never used;
@@ -345,7 +348,8 @@ func verifyState(cs tls.ConnectionState, roots *x509.CertPool, now func() time.T
 }
 
 // signatureAlgorithms are the signature algorithms accepted for a peer's
-// operational certificate.
+// operational certificate, the one signature the default verification
+// validates: no MD5 or SHA-1 (RFC 8446, 4.4.2.4).
 var signatureAlgorithms = []x509.SignatureAlgorithm{
 	x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512,
 	x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,

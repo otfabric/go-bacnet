@@ -130,21 +130,32 @@ and the hub:
   application profile) and AB.2.3.1.2 Hello Header Option (printed
   p. 1467, unchanged from Addendum 135-2020cp). The rest is not yet
   checked against it.
-- Header options: only the Hello option of Addendum 135-2020cp is read,
-  from a Connect-Request or Connect-Accept, into
-  `sc.ConnInfo.PeerCapabilities`. Any other destination option that must
-  be understood is answered with HEADER_NOT_UNDERSTOOD (or ignores a
-  broadcast); data options (Secure Path among them) are not passed to the
-  network layer. The hub forwards a message's header options unchanged.
-- The Hello option that AB.2.3.1.2 has included in Connect-Request and
-  Connect-Accept is sent only on request. The node sends it only with
-  `NodeConfig.SendHello`, which is off by default for compatibility with
-  hub functions that predate protocol revision 29. The hub sends it only
-  in answer to a node's well-formed Hello. No other header option is
-  sent. Sending it has been tested against go-bacnet's own node and hub
-  only, not against an independent implementation (INTEROP.md). None of
-  the Identity, Hint and Token options of 135-2020cp is implemented, so
+- Header options: only the Hello option is read, from a Connect-Request
+  or Connect-Accept, into `sc.ConnInfo.PeerCapabilities`, kept for the
+  connection's lifetime, the reserved capability bits ignored. A Hello
+  option in any other message is handled like any other header option.
+  Any destination option that must be understood is answered with
+  HEADER_NOT_UNDERSTOOD (or ignores a broadcast); data options (Secure
+  Path among them) are not passed to the network layer. The hub forwards a
+  message's header options unchanged.
+- The Hello option (135-2024, AB.2.3.1.2, printed p. 1467) is sent as
+  that clause has it: the node includes it in every Connect-Request and
+  the hub function in every Connect-Accept, as a destination option with
+  'Must Understand' clear, announcing the capabilities implemented: none,
+  since identity is never relayed. Those capabilities never change, so
+  the reconnection AB.2.3.1.2 asks for after a change of capabilities
+  never arises. No other header option is sent. The default has been
+  tested against go-bacnet's own node and hub and at the wire level only,
+  not against an independent implementation (INTEROP.md). None of the
+  Identity, Hint and Token options of 135-2020cp is implemented, so
   identity is neither attached, relayed nor accepted.
+- **Deviation from AB.2.3.1.2, opt-in:** the legacy compatibility mode
+  (`sc.NodeConfig.LegacyHello`, `sc.HubConfig.LegacyHello`) omits the
+  Hello option from the node's Connect-Request or from the hub's
+  Connect-Accept; nothing else differs. It is meant only for a peer that
+  predates the Hello option (protocol revision 29), such as bacnet-stack
+  1.7.0, which the interoperability suite runs in this mode. Neither side
+  falls back to it on its own, whatever a connection attempt meets.
 - Address-Resolution is answered with OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED
   by the node and by the hub: there are no direct connections to resolve
   for.
@@ -174,15 +185,22 @@ and the hub:
   - "well formed" is what `crypto/x509` parses (DER, the structure of RFC
     5280, the same signature algorithm inside and outside the signed
     part); a certificate it refuses fails the handshake;
-  - the signature must be ECDSA or RSA (PKCS #1 v1.5 or PSS) with SHA-256,
-    SHA-384 or SHA-512, or Ed25519. MD5 and SHA-1 signatures, and
-    algorithms Go does not implement (DSA among them), are refused: a
-    local decision, because Go's chain validation refuses MD5 and SHA-1 as
-    insecure and TLS 1.3 (RFC 8446), whose profile AB.7.4 requires,
-    deprecates them. `crypto/rsa` refuses RSA keys below 1024 bits;
+  - signature algorithms Go does not implement (DSA among them) are
+    refused, and `crypto/rsa` refuses RSA keys below 1024 bits;
   - a peer certificate that is itself a configured issuer certificate is
     accepted when it is self-signed: its signature validates with a
     configured issuer certificate's public key.
+- An operational certificate signed with MD5 or SHA-1 is refused, with
+  the bad_certificate alert, in both modes. This is TLS 1.3, which AB.7.4
+  requires, not a check beyond it: RFC 8446, 4.4.2.4 requires it for an
+  MD5 signature the endpoint validates and recommends it for SHA-1. The
+  accepted algorithms are ECDSA or RSA (PKCS #1 v1.5 or PSS) with SHA-256,
+  SHA-384 or SHA-512, and Ed25519. The restriction covers only signatures
+  the verification validates: an issuer certificate's own signature is
+  never validated, so an issuer certificate self-signed with SHA-1 or
+  signed with MD5 serves as an issuer like any other, in both modes (Go's
+  chain validation does not check the signature of the certificate it
+  ends at).
 - `sc.StrictX509Validation`, opt-in, adds Go's chain validation
   (`x509.Certificate.Verify`): the issuer certificate's validity period,
   basic constraints and key usage, name constraints, unhandled critical

@@ -5,7 +5,7 @@
 **Date:** 2026-12-02
 **Previous release:** v0.19.0
 
-Requires **Go 1.26+**. BACnet/SC verifies a peer's operational certificate as ANSI/ASHRAE 135-2024, AB.7.4 (printed pp. 1488-1489), asks: well formed, valid at the current time, not revoked when that is known, and directly signed by one of the locally configured issuer certificates, meaning its signature validates with that certificate's public key. By default nothing else is checked of either certificate. Go's chain validation, the verification of v0.19.0, becomes opt-in hardening (`sc.StrictX509Validation`). The issuer certificates must now be given as certificates, since an `x509.CertPool` cannot list them. A configuration with only a `RootCAs` pool is refused, with a message that says what to set. The advertised protocol revision does not change.
+Requires **Go 1.26+**. BACnet/SC verifies a peer's operational certificate as ANSI/ASHRAE 135-2024, AB.7.4 (printed pp. 1488-1489), asks: well formed, valid at the current time, not revoked when that is known, and directly signed by one of the locally configured issuer certificates, meaning its signature validates with that certificate's public key. By default nothing else is checked of either certificate. Go's chain validation, the verification of v0.19.0, becomes opt-in hardening (`sc.StrictX509Validation`). The issuer certificates must now be given as certificates, since an `x509.CertPool` cannot list them. A configuration with only a `RootCAs` pool is refused, with a message that says what to set. The node and the hub function send the Hello header option as 135-2024, AB.2.3.1.2 (printed p. 1467), asks: in every Connect-Request and every Connect-Accept. A legacy compatibility mode omits it for peers that predate it. The advertised protocol revision does not change.
 
 ### Breaking
 
@@ -30,7 +30,13 @@ Requires **Go 1.26+**. BACnet/SC verifies a peer's operational certificate as AN
 
   `sc.HubConfig.Verify` works the same way. With a custom transport, call `sc.TLSConfigWith(base, opts)` in place of `sc.TLSConfig(base)`.
 - **The default accepts peers that v0.19.0 refused**: a peer whose issuer certificate is expired or not yet valid, is not marked as a CA, lacks the certificate-signing key usage, or has name constraints that exclude the peer, and a self-signed peer certificate that is itself configured as an issuer certificate. `StrictX509Validation` keeps refusing all of these.
-- **Both modes refuse** a peer certificate signed with MD5 or SHA-1, which `crypto/x509`'s `CheckSignature` would accept for SHA-1. This is a local decision, documented in LIMITATIONS.md; v0.19.0 refused both too.
+- **Both modes refuse** a peer certificate signed with MD5 or SHA-1, which `crypto/x509`'s `CheckSignature` would accept for SHA-1, and abort the handshake with bad_certificate. This is TLS 1.3, which AB.7.4 requires: RFC 8446, 4.4.2.4 requires it for MD5 and recommends it for SHA-1. v0.19.0 refused both too. Only the signature the verification validates is restricted: an issuer certificate self-signed with SHA-1, or signed with MD5, serves as an issuer in both modes, since its own signature is never validated.
+- **The Hello header option is sent by default.** The node includes it in every Connect-Request, and the hub function in every Connect-Accept, whatever the Connect-Request held (in v0.19.0 the node sent it only with `SendHello`, and the hub only in answer to a node's Hello). It is a destination option with 'Must Understand' clear and capabilities 0: identity relay is not implemented, so it is never advertised. Those capabilities never change, so the reconnection AB.2.3.1.2 asks for after a change of capabilities never arises. This affects peers that predate the Hello option (protocol revision 29), such as bacnet-stack 1.7.0. For those, restore the v0.18.0 wire behaviour with the legacy compatibility mode, which omits the option and changes nothing else. It is a documented deviation from AB.2.3.1.2 (LIMITATIONS.md), and neither side ever falls back to it on its own:
+
+  ```go
+  node := sc.NodeConfig{ /* ... */ LegacyHello: true} // the hub function predates revision 29
+  hub := sc.HubConfig{ /* ... */ LegacyHello: true}   // the nodes predate revision 29
+  ```
 - `sc.VerifyState(cs, roots, now)` is now `StrictX509Validation` against `roots`. A nil `roots` returns `sc.ErrTLSConfig` (was `sc.ErrPeerCertificate`).
 
 ### Added
@@ -42,6 +48,11 @@ Requires **Go 1.26+**. BACnet/SC verifies a peer's operational certificate as AN
 - `sc.TLSConfigWith(base, opts)` and `sc.VerifyStateWith(cs, roots, now, opts)`.
 - `sc.NodeConfig.Verify` and `sc.HubConfig.Verify`: the options of the handshake and of the check after it, the same in both.
 - `sc.ValidationMode` with `String`.
+- `sc.NodeConfig.LegacyHello` and `sc.HubConfig.LegacyHello`: the legacy compatibility mode for peers that predate the Hello option.
+
+### Deprecated
+
+- `sc.NodeConfig.SendHello` has no effect: the node sends the Hello option unless `LegacyHello` is set.
 
 ### Changed
 
@@ -61,12 +72,15 @@ Requires **Go 1.26+**. BACnet/SC verifies a peer's operational certificate as AN
   - revocation only through the application;
   - what strict mode adds;
   - the pool limitation;
-  - AB.7.4 and AB.2.3.1.2, the two clauses checked against the 135-2024 text.
-- ERRORS.md, API.md, INTEROP.md (135-2024 makes the Subject Alternative Name no criterion of a datalink connection), docs/adr/0001 (amended), `sc.ConnInfo.PeerCertificate`, the `sc` package comment; docs/api regenerated.
+  - AB.7.4 and AB.2.3.1.2, the two clauses checked against the 135-2024 text;
+  - MD5 and SHA-1 refused as RFC 8446, 4.4.2.4 has it, no longer listed as a check beyond AB.7.4;
+  - the Hello option sent as AB.2.3.1.2 has it, and the legacy compatibility mode as a deviation.
+- INTEROP.md: bacnet-stack 1.7.0 predates the Hello option and runs against go-bacnet in the legacy compatibility mode; the default Hello behaviour has own-stack and wire-level conformance tests only, no independent peer yet.
+- ERRORS.md, API.md (Peer capabilities: the Hello option, the legacy compatibility mode), INTEROP.md (135-2024 makes the Subject Alternative Name no criterion of a datalink connection), docs/adr/0001 (amended), `sc.ConnInfo.PeerCertificate`, the `sc` package comment; docs/api regenerated.
 
 ### Tests
 
-- `TestCertificateMatrix`, the release gate: a `sc.Node` and a `sc.Hub` over mutual TLS 1.3, with the node verifying the hub and the hub verifying the node, in both modes (52 runs, deterministic in a synctest bubble). Results as default/strict:
+- `TestCertificateMatrix`, the release gate: a `sc.Node` and a `sc.Hub` over mutual TLS 1.3, with the node verifying the hub and the hub verifying the node, in both modes (64 runs, deterministic in a synctest bubble). Results as default/strict:
 
   | Case | Default/strict |
   |---|---|
@@ -82,17 +96,32 @@ Requires **Go 1.26+**. BACnet/SC verifies a peer's operational certificate as AN
   | invalid signature | R/R |
   | only indirectly signed | R/R |
   | missing peer certificate | R/R |
+  | issuer self-signed with SHA-1, peer ECDSA-SHA256 | A/A |
+  | issuer signed with MD5, peer ECDSA-SHA256 | A/A |
+  | operational certificate signed with SHA-1 | R/R |
   | application hook refuses | R/R |
 
+  Strict mode accepts the SHA-1 and MD5 issuers because Go's chain validation does not check the signature of the certificate the chain ends at. Go cannot sign with MD5, nor is there an ECDSA algorithm with MD5, so the MD5 issuer is an ECDSA CA certificate signed with MD5WithRSA by an RSA key, built by the test, not self-signed.
+
 - `TestVerifyStateWith`:
-  - a SHA-1 signature;
+  - a SHA-1 and an MD5 signature;
   - a panicking revocation hook;
   - two issuers;
   - an issuer valid only in the future, or not overlapping the peer certificate;
   - a self-signed issuer;
   - the pool-only strict path and `sc.VerifyState`.
 - `TestVerifyStateWithErrors`, `TestTLSConfigWithRejects` (each configuration error and its message), `TestTLSConfigWithOptions` (`GetConfigForClient` gets the same options; `TLSConfigWith` and the node copy `Issuers`). `sc` stays at 100% statement coverage.
-- BACnet/SC interop against bacnet-stack 1.7.0 (bacnet-interop v0.17.0, `make interop-sc-pinned`) passes with `Issuers` configured. The suite in `scws/interop` builds against the working tree with the tag `scws_tree`, which sets `Verify.Issuers`, and against the published release without it, until `scws` requires v0.20.0.
+- Hello, between go-bacnet's own node and hub and at the wire level:
+  - `TestHelloNodeAndHub`: default node and hub (Hello both ways, capabilities 0 recorded on both sides), legacy node with default hub, default node with legacy hub, legacy with legacy.
+  - `TestNodeHelloCapabilities` and `TestHubHelloCapabilities`:
+    - the exact octets of the option sent (`0x22 0x00 0x01 0x00` after control octet `0x02`);
+    - a peer without Hello (none assumed), and received capabilities `0xFE` and `0xFF` with the reserved bits ignored;
+    - a malformed option;
+    - a Hello in a Heartbeat-Request, handled by the generic header option rules;
+    - the hub's Hello in every Connect-Accept, none in the legacy mode.
+  - `TestNodeLegacyHello`: no option in legacy mode, deprecated `SendHello` set or not.
+  - `TestHelloNoFallback`: after a closed connection and a HEADER_NOT_UNDERSTOOD refusal naming the Hello option, the next Connect-Request still carries it.
+- BACnet/SC interop against bacnet-stack 1.7.0 (bacnet-interop v0.17.0, `make interop-sc-pinned`) passes, both directions, with `Issuers` configured and go-bacnet in the legacy compatibility mode, because bacnet-stack 1.7.0 predates the Hello option (protocol revision 29). The default Hello behaviour has no independent peer yet: no Hello interoperability is claimed. The suite in `scws/interop` builds against the working tree with the tag `scws_tree`, which sets `Verify.Issuers` and `LegacyHello`, and against the published release without it, until `scws` requires v0.20.0.
 
 ---
 
