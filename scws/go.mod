@@ -4,5 +4,5 @@ go 1.26
 
 require (
 	github.com/coder/websocket v1.8.15
-	github.com/otfabric/go-bacnet v0.18.0
+	github.com/otfabric/go-bacnet v0.20.0
 )

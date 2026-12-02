@@ -1,4 +1,4 @@
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
 github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
-github.com/otfabric/go-bacnet v0.18.0 h1:7s5g24AFLI5FnyaGW8RkTYuAMRgmuT5u/YDKWa18NkQ=
-github.com/otfabric/go-bacnet v0.18.0/go.mod h1:0Kd5QJ0o7uo+hpOGzeYyXL+1LPK3RKQETI3cjGR3Nts=
+github.com/otfabric/go-bacnet v0.20.0 h1:lv72W6XSzrYjTqIxszuZnwJ5inTm4d42FYAx8EMS8jk=
+github.com/otfabric/go-bacnet v0.20.0/go.mod h1:0Kd5QJ0o7uo+hpOGzeYyXL+1LPK3RKQETI3cjGR3Nts=

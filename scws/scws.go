@@ -9,7 +9,7 @@
 // A connection carries binary messages only: a text message received ends
 // it with status 1003 (AB.7.3). There is no compression. A message longer
 // than the limit of the request ends it with status 1009. The TLS
-// configuration is the one sc.TLSConfig built: TLS 1.3, mutual
+// configuration is the one sc.TLSConfigWith built: TLS 1.3, mutual
 // authentication, ALPN "http/1.1"; the node verifies the TLS state again
 // whatever this transport did.
 package scws
@@ -67,7 +67,7 @@ func (d Dialer) Dial(ctx context.Context, r sc.DialRequest) (sc.Conn, error) {
 	cfg := r.TLS.Clone()
 	if cfg.ServerName == "" {
 		// For server name indication only: AB.7.4 asks for no host name
-		// check, and sc.TLSConfig makes none.
+		// check, and sc.TLSConfigWith makes none.
 		cfg.ServerName = u.Hostname()
 	}
 	nd := d.NetDialer

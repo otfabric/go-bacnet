@@ -25,7 +25,7 @@ import (
 
 func (p pki) hubTLS(t *testing.T) *tls.Config {
 	t.Helper()
-	c, err := sc.TLSConfig(sctest.Config(p.hub.TLS(), p.ca))
+	c, err := sc.TLSConfigWith(sctest.Config(p.hub.TLS(), p.ca), verify(p.ca))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestHubOverWebSocket(t *testing.T) {
 	p := newPKI()
 	var mu sync.Mutex
 	admitted, left := 0, 0
-	h, err := sc.NewHub(sc.HubConfig{DeviceUUID: sc.DeviceUUID{0x10}, TLS: sctest.Config(p.hub.TLS(), p.ca),
+	h, err := sc.NewHub(sc.HubConfig{DeviceUUID: sc.DeviceUUID{0x10}, TLS: sctest.Config(p.hub.TLS(), p.ca), Verify: verify(p.ca),
 		Listener: Listener{Address: "127.0.0.1:0"},
 		Observer: func(f sc.Fact) {
 			mu.Lock()
@@ -90,7 +90,7 @@ func TestHubOverWebSocket(t *testing.T) {
 	defer func() { _ = h.Close() }()
 	node := func(id byte) *sc.Node {
 		n, err := sc.NewNode(sc.NodeConfig{DeviceUUID: sc.DeviceUUID{0x42, id}, PrimaryHubURI: "wss://" + h.Addr() + "/",
-			TLS: sctest.Config(p.node.TLS(), p.ca), Dialer: Dialer{}})
+			TLS: sctest.Config(p.node.TLS(), p.ca), Verify: verify(p.ca), Dialer: Dialer{}})
 		if err != nil {
 			t.Fatal(err)
 		}

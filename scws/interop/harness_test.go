@@ -375,7 +375,7 @@ func issue(t *testing.T, name string, sans []string, parent *issuer, ca bool, no
 type identity struct {
 	dir   string
 	tls   *tls.Config
-	trust *x509.Certificate // the issuer certificate in tls.RootCAs
+	trust *x509.Certificate // the issuer certificate (sc.VerifyOptions.Issuers)
 }
 
 // newIdentity issues an operational certificate for name, signed by
@@ -662,6 +662,20 @@ type goNode struct {
 	facts *facts
 }
 
+// legacyHello is the legacy compatibility mode of go-bacnet's peers
+// towards bacnet-stack 1.7.0, which predates the Hello header option
+// (protocol revision 29): no Hello option in a Connect-Request or
+// Connect-Accept (sc.NodeConfig.LegacyHello, sc.HubConfig.LegacyHello).
+// Only the regression scenario between go-bacnet's own peers uses the
+// default (defaultHello).
+const legacyHello = true
+
+// defaultHello selects go-bacnet's default for a node: the Hello option
+// in every Connect-Request (AB.2.3.1.2).
+func defaultHello(c *sc.NodeConfig) { c.LegacyHello = false }
+
+// newGoNode starts a node towards primary and failover, in the legacy
+// compatibility mode unless mod changes it.
 func newGoNode(t *testing.T, id identity, primary, failover string, mod func(*sc.NodeConfig)) *goNode {
 	t.Helper()
 	g := &goNode{wire: &wire{}, facts: &facts{}}
@@ -674,8 +688,9 @@ func newGoNode(t *testing.T, id identity, primary, failover string, mod func(*sc
 		Reconnect:      time.Second,
 		ConnectWait:    5 * time.Second,
 		Observer:       g.facts.observe,
+		Verify:         sc.VerifyOptions{Issuers: []*x509.Certificate{id.trust}},
+		LegacyHello:    legacyHello,
 	}
-	nodeTree(&cfg, id.trust)
 	if mod != nil {
 		mod(&cfg)
 	}
@@ -719,20 +734,24 @@ func (g *goHub) close() error {
 }
 
 // newGoHub starts a hub function on all addresses of port (0: a free
-// port).
-func newGoHub(t *testing.T, id identity, port int) *goHub {
+// port), in the legacy compatibility mode unless mod changes it.
+func newGoHub(t *testing.T, id identity, port int, mod ...func(*sc.HubConfig)) *goHub {
 	t.Helper()
 	if port == 0 {
 		port = freePort(t)
 	}
 	g := &goHub{port: port, wire: &wire{}, facts: &facts{}}
 	cfg := sc.HubConfig{
-		DeviceUUID: randomUUID(t),
-		TLS:        id.tls,
-		Listener:   recListener{l: scws.Listener{Address: fmt.Sprintf(":%d", port)}, w: g.wire},
-		Observer:   g.facts.observe,
+		DeviceUUID:  randomUUID(t),
+		TLS:         id.tls,
+		Listener:    recListener{l: scws.Listener{Address: fmt.Sprintf(":%d", port)}, w: g.wire},
+		Observer:    g.facts.observe,
+		Verify:      sc.VerifyOptions{Issuers: []*x509.Certificate{id.trust}},
+		LegacyHello: legacyHello,
 	}
-	hubTree(&cfg, id.trust)
+	for _, m := range mod {
+		m(&cfg)
+	}
 	h, err := sc.NewHub(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -834,7 +853,7 @@ func mustReadName(t *testing.T, c *client.Client, inst uint32, want string) {
 }
 
 // rawDial opens a WebSocket connection to a hub with cfg as it is (no
-// sc.TLSConfig), for the TLS scenarios that go-bacnet's own configuration
+// sc.TLSConfigWith), for the TLS scenarios that go-bacnet's own configuration
 // refuses to produce.
 func rawDial(ctx context.Context, uri string, cfg *tls.Config) (sc.Conn, error) {
 	cfg = cfg.Clone()
