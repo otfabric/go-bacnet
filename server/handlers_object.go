@@ -38,6 +38,9 @@ func (s *Server) changeList(ctx context.Context, req *apdu.ConfirmedRequest, add
 		if err := h(ctx, o.Identifier(), object.Write{Property: r.Property, Value: bacnet.ApplicationValue{Kind: bacnet.ValueConstructed, Elements: r.Elements}}); err != nil {
 			return fail(listFailure(err, 0))
 		}
+		if s.late(ctx, "BeforeWrite", false) {
+			return fail(listFailure(errLateHook, 0))
+		}
 	}
 	if add {
 		err = lm.AddListElements(ctx, r.Property, r.Elements)
@@ -168,6 +171,9 @@ func (s *Server) deleteObject(ctx context.Context, req *apdu.ConfirmedRequest, _
 	if h := s.cfg.hooks.BeforeDelete; h != nil {
 		if err := h(ctx, o.Identifier()); err != nil {
 			return fail(err)
+		}
+		if s.late(ctx, "BeforeDelete", false) {
+			return fail(errLateHook)
 		}
 	}
 	if err := s.dev.Remove(o.Identifier()); err != nil {

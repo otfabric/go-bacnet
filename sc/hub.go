@@ -16,7 +16,7 @@ import (
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/internal/bvlcsc"
-	"github.com/otfabric/go-bacnet/internal/guard"
+	"github.com/otfabric/go-bacnet/internal/goid"
 )
 
 // Defaults of a HubConfig.
@@ -53,7 +53,9 @@ type HubConfig struct {
 	// arrived, before the duplicate checks of AB.6.2.3. A non-nil error,
 	// a panic or runtime.Goexit, or an answer after ctx ended (the connect
 	// wait timeout, Close) refuses the connection: it is closed without a
-	// Connect-Accept (ErrRefused). Nil admits every such connection.
+	// Connect-Accept (ErrRefused). Nil admits every such connection. It
+	// runs on the connection's serve goroutine and may call Close
+	// (Hub.Close).
 	Admit func(ctx context.Context, peer ConnInfo) error
 
 	// ConnectWait bounds the wait for the Connect-Request, and the
@@ -167,14 +169,22 @@ type Hub struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	slots  chan struct{}
-	ids    atomic.Uint64
-	msgID  atomic.Uint32
+	// gr counts the hub's goroutines: the accept loop, each connection's
+	// serve goroutine, reader, idle timer and writer, and those that end
+	// a replaced connection. Close waits for them, but for the one it is
+	// called on.
+	gr    goid.Group
+	slots chan struct{}
+	ids   atomic.Uint64
+	msgID atomic.Uint32
 
 	mu     sync.Mutex
 	byVMAC map[VMAC]*peer
 	byUUID map[DeviceUUID]*peer
+	// owner is the connection each serve goroutine runs, by its share of
+	// gr: Close called on that goroutine ends the connection, which the
+	// goroutine would end.
+	owner map[*goid.Share]*peer
 }
 
 // NewHub starts a hub function: it validates cfg, starts listening and
@@ -193,16 +203,16 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 		cfg:    cfg,
 		roots:  tlsCfg.RootCAs,
 		now:    clock(tlsCfg.Time),
-		obs:    observer(cfg.Observer),
 		acc:    acc,
 		ctx:    ctx,
 		cancel: cancel,
 		slots:  make(chan struct{}, cfg.MaxConnections),
 		byVMAC: map[VMAC]*peer{},
 		byUUID: map[DeviceUUID]*peer{},
+		owner:  map[*goid.Share]*peer{},
 	}
-	h.wg.Add(1)
-	go h.accept()
+	h.obs = observer{fn: cfg.Observer, gr: &h.gr}
+	h.gr.Go(h.accept)
 	return h, nil
 }
 
@@ -226,10 +236,30 @@ func (h *Hub) Connections() []ConnInfo {
 // Close stops accepting, disconnects every node (Disconnect-Request, then
 // the Disconnect-ACK or the disconnect wait timeout) and returns when
 // every goroutine of the hub has ended.
+//
+// Close may be called from the application's code that the hub runs: Admit,
+// the Observer, the Conn or VerifyOptions.Revoked. It then waits for every
+// goroutine of the hub but the one it was called on, and returns. That
+// goroutine ends by itself once the code that called Close returns.
 func (h *Hub) Close() error {
+	// On one of the hub's own goroutines: give its count back first, so
+	// that the wait below (in this call or in a Close that is already
+	// waiting) does not include it.
+	if sh := h.gr.Release(); sh != nil {
+		// Called on a serve goroutine, which cannot disconnect while it
+		// waits for this call: its connection ends at once, without a
+		// Disconnect-Request.
+		h.mu.Lock()
+		p := h.owner[sh]
+		h.mu.Unlock()
+		if p != nil {
+			p.end(nil)
+		}
+	}
+	h.gr.Stop()
 	h.cancel()
 	err := h.acc.Close()
-	h.wg.Wait()
+	h.gr.Wait()
 	return err
 }
 
@@ -237,7 +267,6 @@ func (h *Hub) nextMsgID() uint16 { return uint16(h.msgID.Add(1)) }
 
 // accept accepts connections until the hub is closed.
 func (h *Hub) accept() {
-	defer h.wg.Done()
 	for {
 		c, err := h.acc.Accept(h.ctx)
 		if err != nil {
@@ -251,12 +280,15 @@ func (h *Hub) accept() {
 			h.obs.observe(Fact{Kind: FactLimit, Conn: info, Err: ErrTooManyConnections})
 			continue
 		}
-		h.wg.Add(1)
-		go func() {
-			defer h.wg.Done()
+		if !h.gr.Go(func() {
 			defer func() { <-h.slots }()
 			h.serve(c, info)
-		}()
+		}) {
+			// Close has begun.
+			<-h.slots
+			c.Abort()
+			return
+		}
 	}
 }
 
@@ -270,12 +302,24 @@ func (h *Hub) serve(c Conn, info ConnInfo) {
 		return
 	}
 	info.PeerCertificate = cert
-	p := newPeer(c, info, h.cfg.SendQueue, h.cfg.WriteTimeout)
+	p := newPeer(c, info, h.cfg.SendQueue, h.cfg.WriteTimeout, &h.gr)
+	if sh := h.gr.Current(); sh != nil {
+		h.mu.Lock()
+		h.owner[sh] = p
+		h.mu.Unlock()
+		defer func() {
+			h.mu.Lock()
+			delete(h.owner, sh)
+			h.mu.Unlock()
+		}()
+	}
 	if !h.await(p) {
 		return
 	}
-	go h.idle(p)
-	go h.read(p)
+	if !h.gr.GoFrom(func() { h.idle(p) }) || !h.gr.GoFrom(func() { h.read(p) }) {
+		// Close was called on this goroutine: no Disconnect-Request.
+		p.end(nil)
+	}
 	select {
 	case <-p.ctx.Done():
 	case <-h.ctx.Done():
@@ -341,7 +385,7 @@ func (h *Hub) decide(ctx context.Context, info ConnInfo) error {
 		return nil
 	}
 	var err error
-	res := guard.Call(func() { err = h.cfg.Admit(ctx, info) })
+	res := h.gr.Call(func() { err = h.cfg.Admit(ctx, info) })
 	switch {
 	case !res.Returned:
 		err = fmt.Errorf("%w: the decision did not return: %s", ErrRefused, res)
@@ -407,11 +451,10 @@ func (h *Hub) admit(p *peer, m bvlcsc.Message) bool {
 
 // replace disconnects a connection a new one of the same device replaced.
 func (h *Hub) replace(old *peer) {
-	h.wg.Add(1)
-	go func() {
-		defer h.wg.Done()
-		h.disconnectFor(old, ErrReplaced)
-	}()
+	if !h.gr.GoFrom(func() { h.disconnectFor(old, ErrReplaced) }) {
+		// Close was called on this goroutine: no Disconnect-Request.
+		old.end(ErrReplaced)
+	}
 }
 
 // disconnect is a local disconnection (AB.6.2.3, DISCONNECTING).

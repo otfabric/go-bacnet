@@ -130,7 +130,18 @@ func (s *subscription) tryStoreState(next SubscriptionState) bool {
 	}
 }
 
+// send queues ev for the consumer. A dropped notification is reported
+// after s.mu is released: the diagnostic function and the logger are the
+// application's code, and may call Close, which takes s.mu.
 func (s *subscription) send(ev SubscriptionEvent) {
+	if s.enqueue(ev) {
+		s.c.diag.Report(diag.Event{Kind: diag.KindQueueDrop, Message: "COV event dropped"})
+	}
+}
+
+// enqueue queues ev under s.mu and reports whether a notification was
+// dropped because the consumer fell behind.
+func (s *subscription) enqueue(ev SubscriptionEvent) (dropped bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -146,7 +157,7 @@ func (s *subscription) send(ev SubscriptionEvent) {
 
 	if !isTerminal && len(s.events) >= s.capacity {
 		s.gapPending = true
-		s.c.diag.Report(diag.Event{Kind: diag.KindQueueDrop, Message: "COV event dropped"})
+		dropped = true
 		s.tryMarkDegraded()
 		return
 	}
@@ -172,9 +183,10 @@ func (s *subscription) send(ev SubscriptionEvent) {
 			return
 		}
 		s.gapPending = true
-		s.c.diag.Report(diag.Event{Kind: diag.KindQueueDrop, Message: "COV event dropped"})
+		dropped = true
 		s.tryMarkDegraded()
 	}
+	return
 }
 
 type subscriptionManager struct {

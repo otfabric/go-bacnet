@@ -98,7 +98,7 @@ compares the server's answers with the devices', and the fuzz targets are
 seeded with the recorded octets. `make captures-extended` downloads the two
 captures over 50 MB and runs the corpus suites over them too.
 
-`internal/leak` fails `client`, `server`, `bbmd`, `internal/clock` and `e2e` when a test leaves a
+`internal/leak` fails `client`, `server`, `bbmd`, `sc`, `internal/clock` and `e2e` when a test leaves a
 goroutine behind; it compares goroutine stacks, so the failure names it.
 
 The codecs and the capture reader convert 32-bit wire and file lengths to
@@ -145,6 +145,31 @@ for the server: `TestApplicationCodeThatDoesNotReturnNormally`,
 
 Open rows: L9 and L10 for `client.Subscription`, where the documented
 answer is "not allowed" and no test shows what happens.
+
+The BACnet/SC node and hub function (`sc/close_reentry_test.go`; the
+tests of `sc` run in `testing/synctest` bubbles):
+
+| Row | `sc.Node` | `sc.Hub` |
+|---|---|---|
+| L1 Close twice | `TestNodeCloseFromApplicationCode` (a second `Close`) | `TestHubCloseFromApplicationCode` (a second `Close`) |
+| L2 Two goroutines close | `TestNodeAndHubCloseFromTwoGoroutines` | the same |
+| L3 Close while a callback holds a goroutine | `TestNodeCloseJoinsTheReader`: `Close` joins the reader, heartbeat and writer; no goroutine of the node is left | `TestHubCloseJoinsTheReader`: the same for the accept loop and each connection's serve goroutine, reader, idle timer and writer |
+| L10 Callback calls Close (C4) | `TestNodeCloseFromApplicationCode`: the observer on the hub connector (refused, admitted) and on the reader, the `Dialer` | `TestHubCloseFromApplicationCode`: `Admit` and the observer on a serve goroutine, the observer on the accept loop |
+| Nothing started once Close began | `TestNothingStartedAfterClose` (writer, replaced failover connection) | `TestNothingStartedAfterClose` (serve goroutine, replaced connection) |
+
+## Callback regression evidence
+
+Rows C1 to C12 of the organisation's callback regression evidence
+(otfabric/engineering `standards/concurrency.md`, policy 1.8), where a
+test covers them so far. The other rows are open; they are not n/a.
+
+| Row | Test |
+|---|---|
+| C2 Callback re-enters the API that called it | `TestDiagnosticClosesSubscriptionOnDrop` (`client`): the diagnostic function of a dropped COV notification closes the subscription; the drop is reported after the subscription's lock is released (also `TestCOVDropAtAFullChannelIsReported`) |
+| C4 Callback calls Close | `TestDiagnosticClosesClientOnDrop` (`client`): the diagnostic function of a COV drop or an event dispatcher overflow starts `Client.Close`, which reaches the transport; `TestCloseFromApplicationCode` (`server`); the `sc` rows above |
+| C7 Result after its deadline or Close | `TestLateHookAllowAfterDeadline`, `TestLateHookAllowAfterClose`, `TestLateHookAllowScheduleWrite` (`server`): nothing applied, a `transaction` diagnostic; `TestQueuedRequestDeadlineFromArrival`: the deadline counts from arrival, a request whose APDU timeout passed in the queue is dropped; `TestAuthorizerLateAllow` |
+| C10 Panic or Goexit | `TestApplicationCodeThatDoesNotReturnNormally`, `TestApplicationGoexitKeepsServer` (`server`), `TestApplicationCallbacksCannotStopTheClient` (`client`), `TestObserverRobust` (`sc`) |
+| C12 No callback configured | `TestUnsetPathAllocations` (`server`), `sc/fuzz_test.go`, `sc/hub_fuzz_test.go` |
 
 ## Waiting in tests
 

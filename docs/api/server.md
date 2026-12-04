@@ -210,7 +210,8 @@ Hooks are the application's part in services that act on the device rather than 
 The contract of a hook, and of every other piece of the application's code that the server calls (API.md, "Hooks"):
 
   - Goroutine: a request worker, so several hooks run at the same time. BeforeWrite also runs on the housekeeping goroutine, for the writes a Schedule makes.
-  - Blocking: a hook that waits holds its worker; with every worker held, requests wait in the queue and then get Abort out-of-resources. On the housekeeping goroutine it delays expiry, polling and event time delays. The context ends at the APDU timeout and at Close.
+  - Blocking: a hook that waits holds its worker; with every worker held, requests wait in the queue and then get Abort out-of-resources. On the housekeeping goroutine it delays expiry, polling and event time delays. The context ends at the APDU timeout, counted from when the request arrived, and at Close.
+  - Late result: a hook that returns after its context ended has its result discarded. What it allowed is not applied (the request is answered with services/service-request-denied); what it did itself (Reinitialize, TextMessage, PrivateTransfer) is not acknowledged. A diagnostic of kind "transaction" reports it.
   - Calling back: a hook may call the Server, the Device and its objects.
   - Close: a hook may call Server.Close; Close then does not wait for the goroutine the hook runs on.
   - A hook that does not return normally is stopped at the server: a confirmed request is answered with Abort (other), a diagnostic of kind "callback" carries what the hook ended with and its stack, and the server goes on.
@@ -582,9 +583,8 @@ SegmentLimits bound the server's segmented transactions as a whole. A zero field
 ```go
 type Server struct {
 
-	// gr counts the server's goroutines for Close. gmu guards closing,
-	// which stops new goroutines once Close has begun, so that none is
-	// added while Close waits.
+	// gr counts the server's goroutines for Close, and stops new ones
+	// once Close has begun, so that none is added while Close waits.
 
 	// ids numbers the requests (Request.ID).
 

@@ -180,6 +180,9 @@ func (s *Server) write(ctx context.Context, id bacnet.ObjectIdentifier, w object
 		if err := h(ctx, o.Identifier(), w); err != nil {
 			return err
 		}
+		if s.late(ctx, "BeforeWrite", false) {
+			return errLateHook
+		}
 	}
 	return o.WriteProperty(ctx, w)
 }

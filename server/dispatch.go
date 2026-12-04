@@ -241,14 +241,16 @@ func (s *Server) dispatch(pdu apdu.PDU, p peer) {
 	}
 }
 
-// handleConfirmed runs on a worker.
-func (s *Server) handleConfirmed(ctx context.Context, req *apdu.ConfirmedRequest, p peer) result {
+// handleConfirmed runs on a worker. The request's deadline is the APDU
+// timeout after arrived, when the request was complete: time spent in the
+// queue counts.
+func (s *Server) handleConfirmed(ctx context.Context, req *apdu.ConfirmedRequest, p peer, arrived time.Time) result {
 	h, ok := confirmedServices[req.ServiceChoice]
 	if !ok || !s.serviceEnabled(true, req.ServiceChoice) {
 		return fail(&rejectError{bacnet.RejectReasonUnrecognizedService})
 	}
 	id := s.ids.Add(1)
-	ctx, cancel := context.WithTimeout(withRequester(ctx, p, id), s.cfg.apduTimeout)
+	ctx, cancel := context.WithDeadline(withRequester(ctx, p, id), arrived.Add(s.cfg.apduTimeout))
 	defer cancel()
 	if s.cfg.authorizer != nil {
 		if err := s.authorize(ctx, confirmedRequest(id, req, p)); err != nil {
@@ -305,7 +307,12 @@ func (r runtimeInfo) ActiveCOVSubscriptions() []bacnet.Element { return r.s.cov.
 // checked like a remote WriteProperty.
 func (r runtimeInfo) BeforeWrite(ctx context.Context, obj bacnet.ObjectIdentifier, w object.Write) error {
 	if h := r.s.cfg.hooks.BeforeWrite; h != nil {
-		return h(ctx, obj, w)
+		if err := h(ctx, obj, w); err != nil {
+			return err
+		}
+		if r.s.late(ctx, "BeforeWrite", false) {
+			return errLateHook
+		}
 	}
 	return nil
 }

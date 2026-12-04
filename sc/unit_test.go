@@ -104,7 +104,7 @@ func TestNodeQueues(t *testing.T) {
 		n := isolated(t, &f, func(c *NodeConfig) { c.SendQueue, c.ReceiveQueue = 1, 1 })
 		defer func() { _ = n.Close() }()
 		c := newStuckConn()
-		p := newPeer(c, ConnInfo{ID: 1}, 1, time.Hour)
+		p := newPeer(c, ConnInfo{ID: 1}, 1, time.Hour, nil)
 		n.setCurrent(p, HubPrimary)
 		frame, _ := bvlc.Append(nil, bvlc.Message{Function: bvlc.FunctionOriginalBroadcastNPDU, Payload: npdu})
 		ctx := context.Background()
@@ -138,7 +138,7 @@ func TestNodeQueues(t *testing.T) {
 		n.disconnect(p) // returns at once
 
 		// Receiving: one packet waits, the next is dropped.
-		q := newPeer(newStuckConn(), ConnInfo{ID: 2}, 1, time.Hour)
+		q := newPeer(newStuckConn(), ConnInfo{ID: 2}, 1, time.Hour, nil)
 		defer q.fail(nil)
 		in := encode(t, bvlcsc.Message{Function: bvlcsc.FunctionEncapsulatedNPDU, MessageID: 5, Payload: npdu})
 		n.handle(q, in)
@@ -230,7 +230,7 @@ func TestPeerWriteFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newStuckConn()
 		c.werr = errors.New("broken pipe")
-		p := newPeer(c, ConnInfo{}, 1, time.Hour)
+		p := newPeer(c, ConnInfo{}, 1, time.Hour, nil)
 		p.send([]byte{1})
 		if err := p.reason(); err != c.werr {
 			t.Fatal(err)
@@ -268,7 +268,7 @@ func TestNAKFor(t *testing.T) {
 
 func TestNewVMACWithoutRandomness(t *testing.T) {
 	var f facts
-	n := &Node{cfg: NodeConfig{Rand: iotest.ErrReader(errors.New("empty"))}, obs: f.observe, vmac: VMAC{2, 0, 0, 0, 0, 1}}
+	n := &Node{cfg: NodeConfig{Rand: iotest.ErrReader(errors.New("empty"))}, obs: observer{fn: f.observe}, vmac: VMAC{2, 0, 0, 0, 0, 1}}
 	n.newVMAC(ConnInfo{})
 	if n.vmac != (VMAC{2, 0, 0, 0, 0, 1}) || len(f.of(FactVMAC)) != 0 {
 		t.Fatal("VMAC changed")
@@ -279,7 +279,7 @@ func TestObserverRobust(t *testing.T) {
 	cert := newPKI(t).hub.Cert
 	var got Fact
 	calls := 0
-	obs := observer(func(f Fact) {
+	obs := observer{fn: func(f Fact) {
 		calls++
 		got = f
 		f.Conn.PeerCertificate.Subject.CommonName = "changed"
@@ -287,11 +287,11 @@ func TestObserverRobust(t *testing.T) {
 			panic("observer bug")
 		}
 		runtime.Goexit()
-	})
+	}}
 	obs.observe(Fact{Kind: FactAdmitted, Conn: ConnInfo{PeerCertificate: cert}})
 	obs.observe(Fact{Kind: FactAdmitted, Conn: ConnInfo{PeerCertificate: cert}})
 	if calls != 2 || got.Conn.PeerCertificate == cert || cert.Subject.CommonName != "hub" {
 		t.Fatalf("calls %d, certificate %s", calls, cert.Subject.CommonName)
 	}
-	observer(nil).observe(Fact{})
+	observer{}.observe(Fact{})
 }

@@ -58,12 +58,9 @@ type Server struct {
 	closed atomic.Bool
 	once   sync.Once
 
-	// gr counts the server's goroutines for Close. gmu guards closing,
-	// which stops new goroutines once Close has begun, so that none is
-	// added while Close waits.
-	gr      goroutines
-	gmu     sync.Mutex
-	closing bool
+	// gr counts the server's goroutines for Close, and stops new ones
+	// once Close has begun, so that none is added while Close waits.
+	gr goid.Group
 
 	resp   *responder
 	req    *requester
@@ -110,8 +107,7 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 		jobs:   make(chan job, cfg.queue),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.gr.byID = make(map[uint64]*share)
-	s.diag = newDiagSink(cfg.logger, cfg.diagFn, s.gr.call)
+	s.diag = newDiagSink(cfg.logger, cfg.diagFn, s.gr.Call)
 	s.resp = newResponder(s)
 	s.req = newRequester(s)
 	s.cov = newCOVEngine(s)
@@ -132,107 +128,13 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 	return s, nil
 }
 
-// goroutines counts the goroutines a server started and knows each by its
-// goroutine identifier, so that Close can leave out the one it is called on.
-type goroutines struct {
-	wg   sync.WaitGroup
-	mu   sync.Mutex
-	byID map[uint64]*share
-}
-
-// share is the count one goroutine holds in goroutines.wg.
-type share struct {
-	wg   *sync.WaitGroup
-	once sync.Once
-}
-
-// done gives the count back, once: when the goroutine ends, or earlier when
-// Close is called on it.
-func (sh *share) done() { sh.once.Do(sh.wg.Done) }
-
-// start runs fn on a new goroutine counted in wg.
-func (g *goroutines) start(fn func()) {
-	sh := &share{wg: &g.wg}
-	g.wg.Add(1)
-	go func() {
-		id := goid.ID()
-		if id != 0 {
-			g.mu.Lock()
-			g.byID[id] = sh
-			g.mu.Unlock()
-		}
-		defer func() {
-			if id != 0 {
-				g.mu.Lock()
-				delete(g.byID, id)
-				g.mu.Unlock()
-			}
-			sh.done()
-		}()
-		fn()
-	}()
-}
-
-// release gives back the count of the calling goroutine when it is one of
-// the counted ones, so that a wait on that goroutine does not wait for
-// itself.
-func (g *goroutines) release() {
-	id := goid.ID()
-	if id == 0 {
-		return
-	}
-	g.mu.Lock()
-	sh := g.byID[id]
-	g.mu.Unlock()
-	if sh != nil {
-		sh.done()
-	}
-}
-
-// current returns the share of the calling goroutine, nil when it is not
-// one of the counted ones (start never records identifier 0).
-func (g *goroutines) current() *share {
-	id := goid.ID()
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.byID[id]
-}
-
-// adopt makes the calling goroutine stand for sh until the returned
-// function is called: Close called on it gives back sh's count.
-func (g *goroutines) adopt(sh *share) (leave func()) {
-	id := goid.ID()
-	if id == 0 || sh == nil {
-		return func() {}
-	}
-	g.mu.Lock()
-	g.byID[id] = sh
-	g.mu.Unlock()
-	return func() {
-		g.mu.Lock()
-		delete(g.byID, id)
-		g.mu.Unlock()
-	}
-}
-
-// call runs fn, the application's code, on a goroutine of its own
-// (guard.Call) and waits for it. That goroutine stands for the caller's, so
-// that fn may call Server.Close as the caller could.
-func (g *goroutines) call(fn func()) guard.Result {
-	sh := g.current()
-	return guard.Call(func() {
-		defer g.adopt(sh)()
-		fn()
-	})
-}
-
 // call runs the application's code named name on a goroutine of its own
 // and reports whether it returned. When it panics or calls runtime.Goexit,
 // call reports a callback diagnostic and the server's goroutine goes on.
 // The decision points, the event observer and the diagnostic sink are
 // called this way.
 func (s *Server) call(name string, fields map[string]any, fn func()) bool {
-	r := s.gr.call(fn)
+	r := s.gr.Call(fn)
 	if !r.Returned {
 		s.diag.Report(callbackEvent(name, r.String(), r.Stack, fields))
 	}
@@ -260,13 +162,7 @@ func (s *Server) loop(name string, fn func()) {
 // spawn runs fn on a goroutine that Close waits for. It reports false, and
 // starts nothing, once Close has begun.
 func (s *Server) spawn(fn func()) bool {
-	s.gmu.Lock()
-	defer s.gmu.Unlock()
-	if s.closing {
-		return false
-	}
-	s.gr.start(fn)
-	return true
+	return s.gr.Go(fn)
 }
 
 // guard runs fn, which calls the application's code named name (a hook, an
@@ -329,17 +225,15 @@ func (s *Server) Close() error {
 	// On one of the server's own goroutines: give its count back first, so
 	// that the wait below (in this call or in a Close that is already
 	// waiting) does not include it.
-	s.gr.release()
+	s.gr.Release()
 	var err error
 	s.once.Do(func() {
 		s.closed.Store(true)
-		s.gmu.Lock()
-		s.closing = true
-		s.gmu.Unlock()
+		s.gr.Stop()
 		s.unobs()
 		s.cancel()
 		err = s.tr.Close()
-		s.gr.wg.Wait()
+		s.gr.Wait()
 		s.resp.close()
 		s.cov.close()
 		s.dev.Bind(nil)

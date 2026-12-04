@@ -771,7 +771,7 @@ func TestUnsetPathAllocations(t *testing.T) {
 		budget float64
 		fn     func()
 	}{
-		{"confirmed ReadProperty", confirmedBudget, func() { _ = s.handleConfirmed(ctx, req, p) }},
+		{"confirmed ReadProperty", confirmedBudget, func() { _ = s.handleConfirmed(ctx, req, p, time.Now()) }},
 		{"unconfirmed Who-Is", unconfirmedBudget, func() { s.handleUnconfirmed(ctx, (*Server).whoIs, ureq, p) }},
 		{"I-Am-Router-To-Network", 2, func() { s.handlePacket(pkt) }},
 		{"facts", 0, func() {

@@ -88,7 +88,13 @@ func (c *config) invalid(format string, a ...any) {
 //   - Blocking: a hook that waits holds its worker; with every worker held,
 //     requests wait in the queue and then get Abort out-of-resources. On the
 //     housekeeping goroutine it delays expiry, polling and event time
-//     delays. The context ends at the APDU timeout and at Close.
+//     delays. The context ends at the APDU timeout, counted from when the
+//     request arrived, and at Close.
+//   - Late result: a hook that returns after its context ended has its
+//     result discarded. What it allowed is not applied (the request is
+//     answered with services/service-request-denied); what it did itself
+//     (Reinitialize, TextMessage, PrivateTransfer) is not acknowledged. A
+//     diagnostic of kind "transaction" reports it.
 //   - Calling back: a hook may call the Server, the Device and its objects.
 //   - Close: a hook may call Server.Close; Close then does not wait for the
 //     goroutine the hook runs on.

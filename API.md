@@ -702,7 +702,8 @@ methods of an application `object.Object` (and of `Poller`, `FileAccessor`,
 | Question | Answer |
 |---|---|
 | Which goroutine | A request worker for a request (hooks, object reads and writes). `BeforeWrite` also runs on the housekeeping goroutine, once a second, for the writes a Schedule makes, as `Poller.Poll` does. `EventReporter.EvaluateEvents` runs on the event goroutine, the objects read for a COV notification on that notification's goroutine, the diagnostic function and the logger wherever the condition was noticed, the receive loop included. Several of them run at the same time: the code must be safe for concurrent use. |
-| Blocking | A hook or object that waits holds its goroutine and nothing else. On a worker that is one of `WithWorkers` workers: with all of them held, requests wait in the queue and then get Abort out-of-resources. On the housekeeping goroutine it delays COV and DeviceCommunicationControl expiry, reassembly expiry, polling and time delays of events; on the receive loop (diagnostic function, logger, BBMD) it delays every frame. The request's context ends at the APDU timeout and at `Close`: return when it is done. |
+| Blocking | A hook or object that waits holds its goroutine and nothing else. On a worker that is one of `WithWorkers` workers: with all of them held, requests wait in the queue and then get Abort out-of-resources. On the housekeeping goroutine it delays COV and DeviceCommunicationControl expiry, reassembly expiry, polling and time delays of events; on the receive loop (diagnostic function, logger, BBMD) it delays every frame. The request's context ends at the APDU timeout, counted from when the request arrived (time in the queue counts), and at `Close`: return when it is done. A request that waited in the queue for its whole APDU timeout is dropped unanswered (a `queue_drop` diagnostic); its retransmission is served. |
+| Late result | A hook that returns after its request's context ended (the APDU timeout, `Close`) has its result discarded: a write, list change, file write or delete it allowed is not applied and is answered with services/service-request-denied (nothing is sent after `Close`); a ReinitializeDevice, ConfirmedTextMessage or ConfirmedPrivateTransfer whose hook returned late is not answered, since the requester's request timed out and what the hook did is not known to it. A `transaction` diagnostic reports each ([OBSERVABILITY.md](OBSERVABILITY.md#server)). A Schedule's write whose `BeforeWrite` returns after `Close` is not made. |
 | Calling back | The code may call `Server.IAm`, `Device` and `Local`, and any method of the Device and its objects, with one exception: a `Property.Get` or `Set` function runs with its object's lock held and must not call that object, nor `Device.Remove` or `Rename` for it. |
 | `Close` | Allowed. `Close` then waits for every goroutine of the server but the one it was called on, and returns. That goroutine finishes what it was doing when the code returns (the request is completed without an answer on the network, the transport being closed) and starts nothing new. Not from a `Property.Get` or `Set` function: the object's lock is held there, and the goroutines `Close` waits for may need it. |
 | Not returning normally | Code that ends another way than by returning (an index out of range, a nil map, `runtime.Goexit`) is stopped at the server. A confirmed request it was serving is answered with Abort (other); an unconfirmed one, a poll, an event evaluation or a COV notification is dropped. After `runtime.Goexit` the goroutine that called the code still ends, and the server starts a new receive loop, worker, housekeeping or event goroutine in its place; the `Authorizer`, the observer of `WithObserver`, the diagnostic function and the logger's handler run on a goroutine of their own, so the server's goroutine does not end at all. A diagnostic of kind `callback`, logged at Error level, carries the name of the call, what the code ended with and its stack ([OBSERVABILITY.md](OBSERVABILITY.md#server)). The server goes on with the next request; `object.Base` has released the object's lock. To end the process instead, do so in the code itself. |
@@ -914,8 +915,21 @@ failover hub the node retries the primary every reconnect timeout
 (doubling) and moves back to it when it answers, then disconnects from the
 failover hub (AB.5.2). `Close` sends a Disconnect-Request, waits for the
 Disconnect-ACK or the disconnect wait timeout, closes the WebSocket with
-status 1000 and returns when every goroutine of the node has ended. A
+status 1000 and returns when every goroutine of the node has ended: the
+hub connector and each connection's reader, heartbeat and writer. A
 client or server given the node closes it with its own `Close`.
+
+`Close` may be called from the application's code that the node runs on
+its own goroutines: the `Observer`, the `Dialer`, the `Conn` and
+`VerifyOptions.Revoked`. It then waits for every goroutine of the node but
+the one it was called on, and returns; that one ends when the code that
+called `Close` returns. Called on the hub connector (a refusal, an
+admission, the `Dialer`), which would disconnect, `Close` closes the hub
+connection at once, without a Disconnect-Request. Called on a connection's
+reader, `Close` still sends the Disconnect-Request, but the Disconnect-ACK
+cannot be read while the reader runs the observer: `Close` returns after
+the disconnect wait timeout. `Close` waits for the application's code that
+other goroutines of the node run (an observer that blocks holds it).
 
 ### Transport
 
@@ -971,7 +985,18 @@ for their Connect-Request included; one more is closed at once with a
 certificate, the claimed VMAC and Device UUID, the remote address). `Close`
 stops accepting, sends each node a Disconnect-Request, waits for its
 Disconnect-ACK or the disconnect wait timeout and returns when every
-goroutine of the hub has ended.
+goroutine of the hub has ended: the accept loop and each connection's
+serve goroutine, reader, idle timer and writer.
+
+`Close` may be called from the application's code that the hub runs on
+its own goroutines: `Admit`, the `Observer`, the `Conn` and
+`VerifyOptions.Revoked`. It then waits for every goroutine of the hub but
+the one it was called on, and returns; that one ends when the code that
+called `Close` returns. Called on a connection's serve goroutine (`Admit`,
+an admission or refusal fact), `Close` closes that connection at once,
+without a Disconnect-Request; an `Admit` that allows after `Close` began
+refuses, as any late answer does. `Close` waits for the application's code
+that other goroutines of the hub run (an observer that blocks holds it).
 
 `sc.Listener` and `sc.Acceptor` are the accepting side of the transport:
 `Listen(sc.ListenRequest)` gets the TLS configuration, the subprotocol and
