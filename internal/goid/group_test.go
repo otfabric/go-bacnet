@@ -127,7 +127,8 @@ func TestGroupWaitForInTime(t *testing.T) {
 
 // At the bound, WaitFor abandons the goroutine that runs the application's
 // code itself, counted until it ends; one that waits in Call stops waiting
-// and ends; and Call and Skip start nothing more, counted as discarded.
+// and ends, its call counted until it returns; and Call and Skip start
+// nothing more, counted as discarded, and neither do Go and GoFrom.
 func TestGroupWaitForAbandons(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var g Group
@@ -161,17 +162,63 @@ func TestGroupWaitForAbandons(t *testing.T) {
 		if !callResult.Abandoned || callResult.String() != "abandoned" {
 			t.Fatalf("waiting Call: %+v", callResult)
 		}
-		if r, tot, _ := g.Abandonment(); r != 1 || tot != 1 {
-			t.Fatalf("running %d total %d, want 1 1", r, tot)
+		// The inline goroutine and the call whose wait was abandoned.
+		if r, tot, _ := g.Abandonment(); r != 2 || tot != 2 {
+			t.Fatalf("running %d total %d, want 2 2", r, tot)
 		}
-		if !g.Skip() {
-			t.Fatal("Skip false after abandonment")
+		if !g.Skip() || !g.Abandoning() {
+			t.Fatal("Skip or Abandoning false after abandonment")
+		}
+		if g.GoFrom(func() {}) {
+			t.Fatal("GoFrom started a goroutine after abandonment")
 		}
 		close(inline)
 		close(inCall)
 		synctest.Wait()
-		if r, tot, d := g.Abandonment(); r != 0 || tot != 1 || d != 2 {
-			t.Fatalf("after release: running %d total %d discarded %d, want 0 1 2", r, tot, d)
+		if r, tot, d := g.Abandonment(); r != 0 || tot != 2 || d != 2 {
+			t.Fatalf("after release: running %d total %d discarded %d, want 0 2 2", r, tot, d)
+		}
+	})
+}
+
+// A call that returns just as its wait is abandoned is counted once at
+// most and not left running: whichever of the two comes second accounts
+// for it.
+func TestGroupCallAbandonedAfterReturn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		gate := make(chan struct{})
+		entered := make(chan struct{})
+		res := make(chan guard.Result, 1)
+		g.Go(func() { res <- g.Call(func() { close(entered); <-gate }) })
+		<-entered
+		g.Stop()
+		g.WaitFor(time.Second)
+		if r := <-res; !r.Abandoned {
+			t.Fatalf("Call: %+v", r)
+		}
+		close(gate)
+		synctest.Wait()
+		if r, tot, _ := g.Abandonment(); r != 0 || tot != 1 {
+			t.Fatalf("running %d total %d, want 0 1", r, tot)
+		}
+	})
+}
+
+// WaitFor abandons a goroutine that never called Call.
+func TestGroupWaitForAbandonsWithoutCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		gate := make(chan struct{})
+		g.Go(func() { <-gate })
+		g.Stop()
+		if n := g.WaitFor(time.Second); n != 1 {
+			t.Fatalf("abandoned %d", n)
+		}
+		close(gate)
+		synctest.Wait()
+		if r, tot, _ := g.Abandonment(); r != 0 || tot != 1 {
+			t.Fatalf("running %d total %d, want 0 1", r, tot)
 		}
 	})
 }
