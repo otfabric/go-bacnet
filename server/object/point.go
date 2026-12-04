@@ -173,17 +173,17 @@ func newPoint(t bacnet.ObjectType, kind pointKind, input, commandable bool, cfg 
 		p.defineCommandable(p.pa, p.checkValue, pvChanged)
 	} else {
 		p.pv = initial
-		p.Define(bacnet.PropertyPresentValue, &Property{Required: true, Writable: true,
+		p.define(bacnet.PropertyPresentValue, &Property{Required: true, Writable: true,
 			Get: func() bacnet.ApplicationValue { return p.pv },
 			Set: p.writePresentValue})
 	}
 	if cfg.Description != "" {
-		p.Define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+		p.define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
 	}
-	p.Define(bacnet.PropertyStatusFlags, &Property{Required: true, Get: p.statusFlags})
-	p.Define(bacnet.PropertyEventState, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(p.eventState) }})
-	p.Define(bacnet.PropertyReliability, &Property{Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(p.currentReliability()) }})
-	p.Define(bacnet.PropertyOutOfService, &Property{Required: true, Writable: true,
+	p.define(bacnet.PropertyStatusFlags, &Property{Required: true, Get: p.statusFlags})
+	p.define(bacnet.PropertyEventState, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(p.eventState) }})
+	p.define(bacnet.PropertyReliability, &Property{Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(p.currentReliability()) }})
+	p.define(bacnet.PropertyOutOfService, &Property{Required: true, Writable: true,
 		Get: func() bacnet.ApplicationValue { return bacnet.BoolValue(p.outOfService) },
 		Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 			if w.Property.ArrayIndex != nil {
@@ -200,8 +200,8 @@ func newPoint(t bacnet.ObjectType, kind pointKind, input, commandable bool, cfg 
 		}})
 	switch kind {
 	case kindAnalog:
-		p.Define(bacnet.PropertyUnits, &Property{Required: true, Value: bacnet.EnumValue(cfg.Units)})
-		p.Define(bacnet.PropertyCOVIncrement, &Property{Writable: true,
+		p.define(bacnet.PropertyUnits, &Property{Required: true, Value: bacnet.EnumValue(cfg.Units)})
+		p.define(bacnet.PropertyCOVIncrement, &Property{Writable: true,
 			Get: func() bacnet.ApplicationValue { return bacnet.RealValue(p.covIncrement) },
 			Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 				if w.Property.ArrayIndex != nil {
@@ -218,14 +218,14 @@ func newPoint(t bacnet.ObjectType, kind pointKind, input, commandable bool, cfg 
 			}})
 	case kindBinary:
 		if t != bacnet.ObjectTypeBinaryValue {
-			p.Define(bacnet.PropertyPolarity, &Property{Required: true, Value: bacnet.EnumValue(cfg.Polarity)})
+			p.define(bacnet.PropertyPolarity, &Property{Required: true, Value: bacnet.EnumValue(cfg.Polarity)})
 		}
 		if cfg.ActiveText != "" || cfg.InactiveText != "" {
-			p.Define(bacnet.PropertyInactiveText, &Property{Value: charString(cfg.InactiveText), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
-			p.Define(bacnet.PropertyActiveText, &Property{Value: charString(cfg.ActiveText), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+			p.define(bacnet.PropertyInactiveText, &Property{Value: charString(cfg.InactiveText), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+			p.define(bacnet.PropertyActiveText, &Property{Value: charString(cfg.ActiveText), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
 		}
 	case kindMultiState:
-		p.Define(bacnet.PropertyNumberOfStates, &Property{Required: true, Value: bacnet.UnsignedValue(uint64(cfg.NumberOfStates))})
+		p.define(bacnet.PropertyNumberOfStates, &Property{Required: true, Value: bacnet.UnsignedValue(uint64(cfg.NumberOfStates))})
 		if cfg.StateText != nil {
 			els := make([]bacnet.Element, len(cfg.StateText))
 			for i, s := range cfg.StateText {
@@ -242,7 +242,7 @@ func newPoint(t bacnet.ObjectType, kind pointKind, input, commandable bool, cfg 
 				}
 				return stateText.store(w)
 			}
-			p.Define(bacnet.PropertyStateText, stateText)
+			p.define(bacnet.PropertyStateText, stateText)
 		}
 	}
 	if cfg.Events != nil {

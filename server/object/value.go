@@ -71,16 +71,16 @@ func newValue(t bacnet.ObjectType, kind bacnet.ValueKind, initial bacnet.Applica
 		v.defineCommandable(v.pa, v.checkValue, pvChanged)
 	} else {
 		v.pv = initial
-		v.Define(bacnet.PropertyPresentValue, &Property{Required: true, Writable: true,
+		v.define(bacnet.PropertyPresentValue, &Property{Required: true, Writable: true,
 			Get: func() bacnet.ApplicationValue { return v.pv }, Set: v.writePresentValue})
 	}
 	if cfg.Description != "" {
-		v.Define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+		v.define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
 	}
-	v.Define(bacnet.PropertyStatusFlags, &Property{Required: true, Get: v.statusFlags})
-	v.Define(bacnet.PropertyEventState, &Property{Value: bacnet.EnumValue(EventStateNormal)})
-	v.Define(bacnet.PropertyReliability, &Property{Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(v.reliability) }})
-	v.Define(bacnet.PropertyOutOfService, &Property{Writable: true,
+	v.define(bacnet.PropertyStatusFlags, &Property{Required: true, Get: v.statusFlags})
+	v.define(bacnet.PropertyEventState, &Property{Value: bacnet.EnumValue(EventStateNormal)})
+	v.define(bacnet.PropertyReliability, &Property{Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(v.reliability) }})
+	v.define(bacnet.PropertyOutOfService, &Property{Writable: true,
 		Get: func() bacnet.ApplicationValue { return bacnet.BoolValue(v.outOfService) },
 		Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 			if w.Property.ArrayIndex != nil {
@@ -96,7 +96,7 @@ func newValue(t bacnet.ObjectType, kind bacnet.ValueKind, initial bacnet.Applica
 			return []bacnet.PropertyIdentifier{bacnet.PropertyOutOfService, bacnet.PropertyStatusFlags}, nil
 		}})
 	if kind != bacnet.ValueCharacterString {
-		v.Define(bacnet.PropertyUnits, &Property{Required: true, Value: bacnet.EnumValue(cfg.Units)})
+		v.define(bacnet.PropertyUnits, &Property{Required: true, Value: bacnet.EnumValue(cfg.Units)})
 	}
 	return v, nil
 }

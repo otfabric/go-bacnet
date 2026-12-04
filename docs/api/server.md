@@ -617,7 +617,7 @@ func (s *Server) Close() error
 
 Close stops the server: it stops receiving, ends in-flight transactions and subscriptions, waits for every goroutine and closes the transport. Close is idempotent and safe to call from several goroutines; every call returns once the server is closed. After Close, IAm returns an error that matches bacnet.ErrClosed.
 
-Close may be called from the application's code that the server runs: a hook, a method of an object, the diagnostic function, an observer. It then waits for every goroutine of the server but the one it was called on, and returns. That goroutine ends by itself when the code that called Close returns: the request it was serving is completed without an answer on the network (the transport is closed), and no further request, poll or event evaluation is started on it. Do not call Close from a Property Get or Set function: those run with the object's lock held, which the goroutines Close waits for may need.
+Close may be called from the application's code that the server runs: a hook, a method of an object, the diagnostic function, an observer. It then waits for every goroutine of the server but the one it was called on, and returns. That goroutine ends by itself when the code that called Close returns: the request it was serving is completed without an answer on the network (the transport is closed), and no further request, poll or event evaluation is started on it. Do not call Close from the function given to an object.Base's Update or View: it runs with the object's lock held, which the goroutines Close waits for may need.
 
 #### func (Server) Device
 

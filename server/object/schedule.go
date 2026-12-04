@@ -149,20 +149,20 @@ func NewSchedule(cfg ScheduleConfig) (*Schedule, error) {
 	s.refs = cloneReferences(cfg.References)
 	s.pv = s.def
 	if cfg.Description != "" {
-		s.Define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+		s.define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
 	}
-	s.Define(bacnet.PropertyPresentValue, &Property{Required: true, Writable: true, Get: func() bacnet.ApplicationValue { return s.pv }, Set: s.writePresentValue})
-	s.Define(bacnet.PropertyEffectivePeriod, &Property{Required: true, Writable: true,
+	s.define(bacnet.PropertyPresentValue, &Property{Required: true, Writable: true, Get: func() bacnet.ApplicationValue { return s.pv }, Set: s.writePresentValue})
+	s.define(bacnet.PropertyEffectivePeriod, &Property{Required: true, Writable: true,
 		Get: func() bacnet.ApplicationValue { return bacnet.EncodeDateRange(s.effective) }, Set: s.writeEffectivePeriod})
-	s.Define(bacnet.PropertyWeeklySchedule, &Property{Array: true, Writable: true,
+	s.define(bacnet.PropertyWeeklySchedule, &Property{Array: true, Writable: true,
 		Get: func() bacnet.ApplicationValue { return bacnet.EncodeWeeklySchedule(s.weekly) }, Set: s.writeWeekly})
-	s.Define(bacnet.PropertyExceptionSchedule, &Property{Array: true, Writable: true, Get: s.exceptionSchedule, Set: s.writeExceptions})
-	s.Define(bacnet.PropertyScheduleDefault, &Property{Required: true, Get: func() bacnet.ApplicationValue { return s.def }})
-	s.Define(bacnet.PropertyListOfObjectPropertyReferences, &Property{Required: true, Writable: true, Get: s.references, Set: s.writeReferences})
-	s.Define(bacnet.PropertyPriorityForWriting, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.UnsignedValue(uint64(s.priority)) }})
-	s.Define(bacnet.PropertyStatusFlags, &Property{Required: true, Get: func() bacnet.ApplicationValue { return statusFlags(false, false, false, s.oos) }})
-	s.Define(bacnet.PropertyReliability, &Property{Required: true, Value: bacnet.EnumValue(ReliabilityNoFaultDetected)})
-	s.Define(bacnet.PropertyOutOfService, &Property{Required: true, Writable: true,
+	s.define(bacnet.PropertyExceptionSchedule, &Property{Array: true, Writable: true, Get: s.exceptionSchedule, Set: s.writeExceptions})
+	s.define(bacnet.PropertyScheduleDefault, &Property{Required: true, Get: func() bacnet.ApplicationValue { return s.def }})
+	s.define(bacnet.PropertyListOfObjectPropertyReferences, &Property{Required: true, Writable: true, Get: s.references, Set: s.writeReferences})
+	s.define(bacnet.PropertyPriorityForWriting, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.UnsignedValue(uint64(s.priority)) }})
+	s.define(bacnet.PropertyStatusFlags, &Property{Required: true, Get: func() bacnet.ApplicationValue { return statusFlags(false, false, false, s.oos) }})
+	s.define(bacnet.PropertyReliability, &Property{Required: true, Value: bacnet.EnumValue(ReliabilityNoFaultDetected)})
+	s.define(bacnet.PropertyOutOfService, &Property{Required: true, Writable: true,
 		Get: func() bacnet.ApplicationValue { return bacnet.BoolValue(s.oos) }, Set: s.writeOutOfService})
 	return s, nil
 }

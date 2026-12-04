@@ -265,10 +265,10 @@ func NewNotificationClass(cfg NotificationClassConfig) (*NotificationClass, erro
 		nc.recipients = append(nc.recipients, d.clone())
 	}
 	if cfg.Description != "" {
-		nc.Define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+		nc.define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
 	}
-	nc.Define(bacnet.PropertyNotificationClass, &Property{Required: true, Value: bacnet.UnsignedValue(uint64(cfg.Instance))})
-	nc.Define(bacnet.PropertyPriority, &Property{Required: true, Array: true, Writable: true,
+	nc.define(bacnet.PropertyNotificationClass, &Property{Required: true, Value: bacnet.UnsignedValue(uint64(cfg.Instance))})
+	nc.define(bacnet.PropertyPriority, &Property{Required: true, Array: true, Writable: true,
 		Get: func() bacnet.ApplicationValue {
 			els := make([]bacnet.Element, 3)
 			for i, p := range nc.priority {
@@ -312,7 +312,7 @@ func NewNotificationClass(cfg NotificationClassConfig) (*NotificationClass, erro
 			nc.priority = next
 			return []bacnet.PropertyIdentifier{bacnet.PropertyPriority}, nil
 		}})
-	nc.Define(bacnet.PropertyAckRequired, &Property{Required: true, Writable: true,
+	nc.define(bacnet.PropertyAckRequired, &Property{Required: true, Writable: true,
 		Get: func() bacnet.ApplicationValue { return maskBits(3, nc.ackReq) },
 		Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 			if w.Property.ArrayIndex != nil {
@@ -324,7 +324,7 @@ func NewNotificationClass(cfg NotificationClassConfig) (*NotificationClass, erro
 			nc.ackReq = bitsOf(w.Value.BitString, 3)
 			return []bacnet.PropertyIdentifier{bacnet.PropertyAckRequired}, nil
 		}})
-	nc.Define(bacnet.PropertyRecipientList, &Property{Required: true, Writable: true,
+	nc.define(bacnet.PropertyRecipientList, &Property{Required: true, Writable: true,
 		Get: func() bacnet.ApplicationValue {
 			var els []bacnet.Element
 			for _, d := range nc.recipients {

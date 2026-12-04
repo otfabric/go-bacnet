@@ -1,15 +1,26 @@
 # go-bacnet Releases
 
-## v0.20.1
+## v0.21.0
 
 **Date:** 2026-12-04
 **Previous release:** v0.20.0
 
-Requires **Go 1.26+**. Interop pins unchanged. A patch release of three local deadlock and late-effect fixes, part of the policy 1.8 work (otfabric/engineering, CONC-R01 and CONC-R02). No exported API changes, and every documented contract is kept: `sc.Node.Close` and `sc.Hub.Close` now do what they say (return when every goroutine of the node or hub has ended) also when the application's code calls them, and a hook's context ends "at the APDU timeout and at Close" as `server.Hooks` says, so a result after that is no longer applied. The items under Fixed say who notices.
+Requires **Go 1.26+**. Interop pins unchanged. A minor release from the policy 1.8 work (otfabric/engineering, CONC-R01 and CONC-R02). It carries the fixes prepared as v0.20.1, which was not released on its own: `sc.Node.Close` and `sc.Hub.Close` now do what they say (return when every goroutine of the node or hub has ended) also when the application's code calls them, and a hook's context ends "at the APDU timeout and at Close" as `server.Hooks` says, so a result after that is no longer applied. On top of these, the application's `Property.Get` and `Set` functions no longer run under their object's lock. The item under Breaking changes when that code runs; read it and [docs/upgrading.md](docs/upgrading.md) before upgrading. The items under Fixed say who notices.
 
 This release **closes** BAC-7 and BAC-5 and the patch part of BAC-10 of the policy 1.8 assessment of go-bacnet: the reentrant `Close` of the node and the hub, on the existing goroutine-identifier mechanism of `server.Server`, which stays transitional, and their library goroutines joined. It **does not close** BAC-10's bounded `Close`, nor BAC-1 and BAC-8: `Server.Close`, `Client.Close`, `Node.Close` and `Hub.Close` still wait without a bound for application code that does not return, and `Client.Close` must still not be called on a callback's own goroutine. These follow in a minor release.
 
-Released with [`scws/v0.5.0`](scws/RELEASE.md#v050), which **closes** BAC-9: `scws.Listener` bounds and accounts for the connections in their opening (TLS handshake and upgrade request), and its `Close` no longer leaves their goroutines unaccounted. That module's release has `### Breaking` notes; go-bacnet's API and behaviour are unchanged by it. The other findings of the assessment stay open.
+Released with [`scws/v0.5.0`](scws/RELEASE.md#v050), which **closes** BAC-9: `scws.Listener` bounds and accounts for the connections in their opening (TLS handshake and upgrade request), and its `Close` no longer leaves their goroutines unaccounted. That module's release has `### Breaking` notes; go-bacnet's API and behaviour are unchanged by it.
+
+It **closes** BAC-2 for `Property.Get` and `Set`: they run without the object's lock, a write that meets a `Set` of the same object is refused at once instead of waiting, and `GetContext` and `SetContext` give them the request's context. `object.Base`'s `Update` and `View` still run their function under the object's lock, on the goroutine of the application that calls them, as documented. The other findings of the assessment stay open.
+
+### Breaking
+
+- **The application's `Property.Get` and `Set` run without the object's lock** (BAC-2). Up to v0.20.0 a `Get` ran with the object's lock held for reading and a `Set` with it held for writing, so a `Set` ran one at a time with every other write of the object and with `Update`, and neither could call its own object, nor `Server.Close`. Now both run after the lock is released. A `Get` runs alongside writes of its object, and a `Set` alongside its object's reads and the library's writes of it: each must guard what it reads and changes itself. One `Set` of an object runs at a time: a write to a property with a `Set` that meets a `Set` of the same object still running is refused at once with the new `object.ErrBusy`, which a peer receives as an Error PDU device/busy, where it used to wait. Both may now call any object, their own included, and `Server.Close`. The properties of the library's own objects are unchanged. Who notices: a `Get` or `Set` that relied on the object's lock to exclude other access to its state, and a peer that writes two such properties of one object at the same time. See [docs/upgrading.md](docs/upgrading.md).
+
+### Added
+
+- `object.Property.GetContext` and `SetContext`: `Get` and `Set` with the context of the read or write, which ends at the request's APDU timeout and when the server closes. When set, they are used instead of `Get` and `Set`.
+- `object.ErrBusy` (device, busy).
 
 ### Fixed
 
@@ -25,6 +36,7 @@ Released with [`scws/v0.5.0`](scws/RELEASE.md#v050), which **closes** BAC-9: `sc
 - `client/diagnostic_reentry_test.go`: the diagnostic function of a COV drop closes the subscription (C2), and the diagnostic function of a COV drop or a dispatcher overflow waits for `Client.Close` on another goroutine to reach the transport (C4). Without the fix each deadlocks.
 - `server/late_hook_internal_test.go`: every hook that allows after its deadline and after `Close`, for WriteProperty, AddListElement, AtomicWriteFile, DeleteObject, ReinitializeDevice, ConfirmedTextMessage and ConfirmedPrivateTransfer, and a Schedule's write (C7); the deadline of a queued request counts from its arrival, and a request whose APDU timeout passed in the queue is dropped (a queued variant of `TestSlowHookHoldsOnlyItsWorker`). `TestUnsetPathAllocations` keeps its budget: the deadline is set with `context.WithDeadline` where `context.WithTimeout` was.
 - `internal/goid`: the server's goroutine-identifier share moved there as `goid.Group`, now shared by `server`, `sc.Node` and `sc.Hub`, with tests of its own. A connection admitted just before `Close` began still starts its reader and gets its Disconnect-Request, as before (`TestHubRefusals`).
+- `server/object/provider_test.go`: a held `Get` leaves its object's other properties readable and writable and its `Update` running (C1); two `Set` functions that write each other's objects, run at the same time, both return, their inner writes refused with `ErrBusy` (C2, C3); a `Set` that panics or calls `runtime.Goexit` leaves the object writable (C10); a refused write does not wait for the object's lock; `GetContext` and `SetContext` receive the request's context. `TestCloseFromApplicationCode` (`server`) calls `Close` from a `Get` and a `Set` (C4).
 - TESTING.md: `sc.Node` and `sc.Hub` rows of the lifecycle matrix, and a table of the callback regression rows (C1 to C12) covered so far.
 
 ---

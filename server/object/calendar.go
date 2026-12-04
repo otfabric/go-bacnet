@@ -57,10 +57,10 @@ func NewCalendar(cfg CalendarConfig) (*Calendar, error) {
 		entries: append([]bacnet.CalendarEntry(nil), cfg.DateList...), today: dateOf(time.Now())}
 	c.pv = c.contains(c.today)
 	if cfg.Description != "" {
-		c.Define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+		c.define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
 	}
-	c.Define(bacnet.PropertyPresentValue, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.BoolValue(c.pv) }})
-	c.Define(bacnet.PropertyDateList, &Property{Required: true, Writable: true, Get: c.dateList, Set: c.writeDateList})
+	c.define(bacnet.PropertyPresentValue, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.BoolValue(c.pv) }})
+	c.define(bacnet.PropertyDateList, &Property{Required: true, Writable: true, Get: c.dateList, Set: c.writeDateList})
 	return c, nil
 }
 

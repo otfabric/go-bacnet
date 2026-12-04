@@ -291,6 +291,7 @@ Package `server/object` exports the errors its objects return:
 | `ErrNotCreatable` | object / dynamic-creation-not-supported |
 | `ErrUnsupportedType` | object / unsupported-object-type |
 | `ErrNoSpaceForObject` | resources / no-space-for-object |
+| `ErrBusy` | device / busy: a write to a property with the application's `Set` while another `Set` of the same object runs |
 | `ErrPropertyIsNotAList` | services / property-is-not-a-list |
 | `ErrListElementNotFound` | services / list-element-not-found |
 | `ErrNoSpaceForListElement` | resources / no-space-to-add-list-element |

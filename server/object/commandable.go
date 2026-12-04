@@ -74,8 +74,8 @@ func (pa *priorityArray) currentPriority() bacnet.ApplicationValue {
 // validates a written value (kind and range); notify lists what changes
 // when the present value changes.
 func (b *Base) defineCommandable(pa *priorityArray, check func(bacnet.ApplicationValue) error, onChange func() []bacnet.PropertyIdentifier) {
-	b.Define(bacnet.PropertyPriorityArray, &Property{Required: true, Array: true, Get: pa.value})
-	b.Define(bacnet.PropertyRelinquishDefault, &Property{Required: true, Writable: true,
+	b.define(bacnet.PropertyPriorityArray, &Property{Required: true, Array: true, Get: pa.value})
+	b.define(bacnet.PropertyRelinquishDefault, &Property{Required: true, Writable: true,
 		Get: func() bacnet.ApplicationValue { return pa.relinquish },
 		Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 			if w.Property.ArrayIndex != nil {
@@ -92,8 +92,8 @@ func (b *Base) defineCommandable(pa *priorityArray, check func(bacnet.Applicatio
 			}
 			return changed, nil
 		}})
-	b.Define(bacnet.PropertyCurrentCommandPriority, &Property{Required: true, Get: pa.currentPriority})
-	b.Define(bacnet.PropertyPresentValue, &Property{Required: true, Writable: true, Get: pa.present,
+	b.define(bacnet.PropertyCurrentCommandPriority, &Property{Required: true, Get: pa.currentPriority})
+	b.define(bacnet.PropertyPresentValue, &Property{Required: true, Writable: true, Get: pa.present,
 		Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 			if w.Property.ArrayIndex != nil {
 				return nil, ErrNotAnArray

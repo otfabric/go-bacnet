@@ -204,6 +204,26 @@ func TestCloseFromApplicationCode(t *testing.T) {
 			}
 			return h, func() { h.confirmed(1, apdu.ServiceReadProperty, readOf(t, app2)) }
 		}},
+		{"property Get of a Base on a worker", func(t *testing.T, call func()) (*harness, func()) {
+			h := newHarness(t)
+			h.av.Define(bacnet.PropertyDescription, &object.Property{Get: func() bacnet.ApplicationValue {
+				call()
+				return object.CharString("closing")
+			}})
+			return h, func() {
+				h.confirmed(1, apdu.ServiceReadProperty, mustEncode(t)(service.EncodeReadProperty(service.ReadPropertyRequest{
+					Object: av1, Property: bacnet.PropertyReference{Identifier: bacnet.PropertyDescription},
+				})))
+			}
+		}},
+		{"property Set of a Base on a worker", func(t *testing.T, call func()) (*harness, func()) {
+			h := newHarness(t)
+			h.av.Define(bacnet.PropertyPresentValue, &object.Property{Writable: true, Set: func(object.Write) ([]bacnet.PropertyIdentifier, error) {
+				call()
+				return nil, nil
+			}})
+			return h, func() { h.confirmed(1, apdu.ServiceWriteProperty, writeOf(t, av1, 5)) }
+		}},
 		{"diagnostic function on the receive loop", func(t *testing.T, call func()) (*harness, func()) {
 			h := newHarness(t, WithDiagnosticFunc(func(d Diagnostic) {
 				if d.Kind == "malformed" {

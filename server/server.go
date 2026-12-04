@@ -218,9 +218,9 @@ func (s *Server) Local() bip.Endpoint { return s.tr.Local() }
 // on, and returns. That goroutine ends by itself when the code that called
 // Close returns: the request it was serving is completed without an answer
 // on the network (the transport is closed), and no further request, poll
-// or event evaluation is started on it. Do not call Close from a Property
-// Get or Set function: those run with the object's lock held, which the
-// goroutines Close waits for may need.
+// or event evaluation is started on it. Do not call Close from the function
+// given to an object.Base's Update or View: it runs with the object's lock
+// held, which the goroutines Close waits for may need.
 func (s *Server) Close() error {
 	// On one of the server's own goroutines: give its count back first, so
 	// that the wait below (in this call or in a Close that is already

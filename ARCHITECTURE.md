@@ -240,7 +240,9 @@ When the queue is full a confirmed request is answered with Abort
 Objects are safe for concurrent use: a `Device` and its objects are read by
 workers and written by the application at the same time. Object changes are
 reported to observers (the COV and event engines) after the object's lock is
-released.
+released. The application's `Property.Get` and `Set` functions run without
+the object's lock; one `Set` of an object runs at a time, and a write that
+meets it is refused with device/busy instead of waiting.
 
 ### Server state and bounds
 

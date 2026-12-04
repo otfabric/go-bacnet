@@ -15,12 +15,25 @@ type Property struct {
 	// element per array item.
 	Value bacnet.ApplicationValue
 	// Get, when set, computes the value on every read instead of Value. It
-	// runs with the object's lock held for reading.
+	// runs without the object's lock, concurrently with other reads and
+	// writes of the object, so it may read other objects; it must guard
+	// what it reads itself.
 	Get func() bacnet.ApplicationValue
 	// Set, when set, handles writes instead of the default (which stores a
-	// value of one of Kinds). It runs with the object's lock held and returns
-	// the properties whose value changed.
+	// value of one of Kinds). It runs without the object's lock, one Set
+	// of the object at a time: a write to a property with a Set that meets
+	// a Set of the same object still running fails at once with ErrBusy
+	// (device, busy). Set may read and write any object, its own included;
+	// it must guard what it changes itself, and returns the properties
+	// whose value changed.
 	Set func(w Write) ([]bacnet.PropertyIdentifier, error)
+	// GetContext is Get with the context of the read: it ends at the
+	// request's APDU timeout and when the server closes. When set, it is
+	// used instead of Get.
+	GetContext func(ctx context.Context) bacnet.ApplicationValue
+	// SetContext is Set with the context of the write, as GetContext. When
+	// set, it is used instead of Set.
+	SetContext func(ctx context.Context, w Write) ([]bacnet.PropertyIdentifier, error)
 	// Writable makes the property writable through WriteProperty.
 	Writable bool
 	// Kinds are the value kinds a default write accepts.
@@ -29,6 +42,10 @@ type Property struct {
 	Array bool
 	// Required marks the property as required for the object type.
 	Required bool
+
+	// own marks a property of the library's own objects: its Get and Set
+	// are the library's and run under the object's lock.
+	own bool
 }
 
 // Base implements Object over a table of properties. Built-in objects embed
@@ -39,7 +56,10 @@ type Property struct {
 // Device's table may be read (a Get that calls Device.Object, for example),
 // and the Device never waits for mu while it holds its table lock.
 type Base struct {
-	mu        sync.RWMutex
+	mu sync.RWMutex
+	// setting is held while the application's Set function of a property
+	// runs: one at a time per object.
+	setting   sync.Mutex
 	id        bacnet.ObjectIdentifier
 	name      string
 	props     map[bacnet.PropertyIdentifier]*Property
@@ -51,17 +71,30 @@ type Base struct {
 // NewBase returns a Base with the four properties every object has.
 func NewBase(id bacnet.ObjectIdentifier, name string) *Base {
 	b := &Base{id: id, name: name, props: make(map[bacnet.PropertyIdentifier]*Property)}
-	b.Define(bacnet.PropertyObjectIdentifier, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.ObjectIDValue(b.id) }})
-	b.Define(bacnet.PropertyObjectName, &Property{Required: true, Get: func() bacnet.ApplicationValue { return charString(b.name) }})
-	b.Define(bacnet.PropertyObjectType, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(uint32(b.id.Type)) }})
-	b.Define(bacnet.PropertyPropertyList, &Property{Required: true, Array: true, Get: b.propertyList})
+	b.define(bacnet.PropertyObjectIdentifier, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.ObjectIDValue(b.id) }})
+	b.define(bacnet.PropertyObjectName, &Property{Required: true, Get: func() bacnet.ApplicationValue { return charString(b.name) }})
+	b.define(bacnet.PropertyObjectType, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(uint32(b.id.Type)) }})
+	b.define(bacnet.PropertyPropertyList, &Property{Required: true, Array: true, Get: b.propertyList})
 	return b
 }
 
 // Define adds or replaces a property. It is meant for construction; a
 // property added after the object was given to a Device changes what
-// ReadPropertyMultiple ALL returns from then on.
+// ReadPropertyMultiple ALL returns from then on. Its Get and Set are the
+// application's: they run without the object's lock (Property).
 func (b *Base) Define(id bacnet.PropertyIdentifier, p *Property) {
+	p.own = false
+	b.put(id, p)
+}
+
+// define is Define for a property of the library's own objects: its Get
+// and Set run under the object's lock.
+func (b *Base) define(id bacnet.PropertyIdentifier, p *Property) {
+	p.own = true
+	b.put(id, p)
+}
+
+func (b *Base) put(id bacnet.PropertyIdentifier, p *Property) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, ok := b.props[id]; !ok {
@@ -131,26 +164,37 @@ func (b *Base) propertyList() bacnet.ApplicationValue {
 	return bacnet.ApplicationValue{Kind: bacnet.ValueConstructed, Elements: els}
 }
 
-// ReadProperty implements Object.
-func (b *Base) ReadProperty(_ context.Context, ref bacnet.PropertyReference) (bacnet.ApplicationValue, error) {
+// ReadProperty implements Object. The application's Get function runs
+// after the object's lock is released.
+func (b *Base) ReadProperty(ctx context.Context, ref bacnet.PropertyReference) (bacnet.ApplicationValue, error) {
 	b.mu.RLock()
-	defer b.mu.RUnlock()
-	return b.readLocked(ref)
-}
-
-func (b *Base) readLocked(ref bacnet.PropertyReference) (bacnet.ApplicationValue, error) {
 	p, ok := b.props[ref.Identifier]
 	if !ok {
+		b.mu.RUnlock()
 		return bacnet.ApplicationValue{}, ErrUnknownProperty
 	}
+	if !p.own && (p.Get != nil || p.GetContext != nil) {
+		get, getCtx, array := p.Get, p.GetContext, p.Array
+		b.mu.RUnlock()
+		if getCtx != nil {
+			return shape(getCtx(ctx), ref, array)
+		}
+		return shape(get(), ref, array)
+	}
+	defer b.mu.RUnlock()
 	v := p.Value
 	if p.Get != nil {
 		v = p.Get()
 	}
+	return shape(v, ref, p.Array)
+}
+
+// shape returns v, or the item of v ref selects.
+func shape(v bacnet.ApplicationValue, ref bacnet.PropertyReference, array bool) (bacnet.ApplicationValue, error) {
 	if ref.ArrayIndex == nil {
 		return v.Clone(), nil
 	}
-	if !p.Array {
+	if !array {
 		return bacnet.ApplicationValue{}, ErrNotAnArray
 	}
 	return arrayItem(v, *ref.ArrayIndex)
@@ -176,24 +220,51 @@ func arrayItem(v bacnet.ApplicationValue, idx uint32) (bacnet.ApplicationValue, 
 }
 
 // WriteProperty implements Object.
-func (b *Base) WriteProperty(_ context.Context, w Write) error {
-	changed, notify, err := b.write(w)
+func (b *Base) WriteProperty(ctx context.Context, w Write) error {
+	changed, notify, err := b.write(ctx, w)
 	if err == nil && len(changed) > 0 && notify != nil {
 		notify(Change{Object: b.id, Properties: changed})
 	}
 	return err
 }
 
-// write applies w with the lock held. The lock is released by a deferred
-// call, so that a Set function of the application that does not return
-// normally leaves the object usable.
-func (b *Base) write(w Write) ([]bacnet.PropertyIdentifier, Notifier, error) {
+// write applies w. Whether the property exists and is writable is read
+// under the lock for reading. The application's Set function runs without
+// the lock, holding the object's setting reservation, which a write that
+// meets it does not wait for (ErrBusy); the library's own writes take the
+// lock, one after the other. Both are released by deferred calls, so that
+// a Set function that does not return normally leaves the object usable.
+func (b *Base) write(ctx context.Context, w Write) ([]bacnet.PropertyIdentifier, Notifier, error) {
+	b.mu.RLock()
+	p, ok := b.props[w.Property.Identifier]
+	notify := b.notify
+	var set func(context.Context, Write) ([]bacnet.PropertyIdentifier, error)
+	writable := ok && p.Writable
+	if writable && !p.own {
+		set = p.setter()
+	}
+	b.mu.RUnlock()
+	switch {
+	case !ok:
+		return nil, notify, ErrUnknownProperty
+	case !writable:
+		return nil, notify, ErrWriteAccessDenied
+	case set != nil:
+		if !b.setting.TryLock() {
+			return nil, notify, ErrBusy
+		}
+		defer b.setting.Unlock()
+		changed, err := set(ctx, w)
+		return changed, notify, err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	changed, err := b.writeLocked(w)
 	return changed, b.notify, err
 }
 
+// writeLocked is a write the library handles, under the lock. The property
+// may have been redefined since write looked: look again.
 func (b *Base) writeLocked(w Write) ([]bacnet.PropertyIdentifier, error) {
 	p, ok := b.props[w.Property.Identifier]
 	if !ok {
@@ -202,10 +273,26 @@ func (b *Base) writeLocked(w Write) ([]bacnet.PropertyIdentifier, error) {
 	if !p.Writable {
 		return nil, ErrWriteAccessDenied
 	}
+	if !p.own && p.setter() != nil {
+		return nil, ErrBusy // redefined with the application's Set meanwhile
+	}
 	if p.Set != nil {
 		return p.Set(w)
 	}
 	return p.store(w)
+}
+
+// setter returns the application's write function of p, nil when it has
+// none.
+func (p *Property) setter() func(context.Context, Write) ([]bacnet.PropertyIdentifier, error) {
+	switch {
+	case p.SetContext != nil:
+		return p.SetContext
+	case p.Set != nil:
+		set := p.Set
+		return func(_ context.Context, w Write) ([]bacnet.PropertyIdentifier, error) { return set(w) }
+	}
+	return nil
 }
 
 // store is the default write of a property without a Set function: it
