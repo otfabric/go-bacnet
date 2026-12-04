@@ -85,7 +85,9 @@ func newAcceptor(maxOpen, share int) *acceptor {
 // C5, C6: an opening that reaches its handshake timeout is closed and
 // gives its place back at once; its goroutine is overdue until it ends,
 // and keeps the share of its source. At most MaxHandshakes goroutines are
-// overdue: at that bound, new connections are refused.
+// overdue: past that, an opening closed at its timeout keeps its place
+// until its goroutine ends, so that at most twice MaxHandshakes goroutines
+// are in their opening.
 func TestOpeningOverdue(t *testing.T) {
 	a := newAcceptor(2, 1)
 	oc := a.open(from("192.0.2.1"))
@@ -104,26 +106,41 @@ func TestOpeningOverdue(t *testing.T) {
 		t.Fatal("no opening for another source while one goroutine is overdue")
 	}
 	a.expire(other)
-	if a.open(from("192.0.2.3")) != nil {
-		t.Fatal("an opening was counted with MaxHandshakes goroutines overdue")
+	// MaxHandshakes goroutines are overdue: the next two openings keep
+	// their places at their timeout, and then none is left.
+	var kept []*openingConn
+	for _, ip := range []string{"192.0.2.3", "192.0.2.4"} {
+		k := a.open(from(ip))
+		if k == nil {
+			t.Fatalf("no opening for %s with its places free", ip)
+		}
+		a.expire(k)
+		kept = append(kept, k)
+	}
+	if a.stats.Overdue() != 2 || a.stats.Opening() != 2 || a.stats.TimedOut() != 4 {
+		t.Fatalf("overdue %d, opening %d, timed out %d; want 2, 2, 4", a.stats.Overdue(), a.stats.Opening(), a.stats.TimedOut())
+	}
+	if a.open(from("192.0.2.5")) != nil {
+		t.Fatal("an opening was counted with every place kept")
 	}
 	if a.stats.Refused() != 1 || a.stats.RefusedSource() != 2 {
 		t.Fatalf("refused %d at the bound, %d at the share; want 1, 2", a.stats.Refused(), a.stats.RefusedSource())
 	}
 	a.expire(oc) // again: nothing changes
-	if a.stats.Overdue() != 2 || a.stats.TimedOut() != 2 {
-		t.Fatalf("overdue %d, timed out %d after a second expire; want 2, 2", a.stats.Overdue(), a.stats.TimedOut())
+	a.expire(kept[0])
+	if a.stats.Overdue() != 2 || a.stats.Opening() != 2 || a.stats.TimedOut() != 4 {
+		t.Fatalf("overdue %d, opening %d, timed out %d after a second expire; want 2, 2, 4", a.stats.Overdue(), a.stats.Opening(), a.stats.TimedOut())
 	}
-	if oc.ended() || other.ended() {
-		t.Fatal("an overdue opening ended in time")
+	if oc.ended() || other.ended() || kept[0].ended() || kept[1].ended() {
+		t.Fatal("an opening closed at its timeout ended in time")
 	}
 	a.expire(oc) // after its end: nothing changes
-	if a.stats.Overdue() != 0 || a.stats.TimedOut() != 2 || len(a.sources) != 0 {
-		t.Fatalf("overdue %d, timed out %d, sources %v after the end", a.stats.Overdue(), a.stats.TimedOut(), a.sources)
+	if a.stats.Overdue() != 0 || a.stats.Opening() != 0 || a.stats.TimedOut() != 4 || len(a.sources) != 0 {
+		t.Fatalf("overdue %d, opening %d, timed out %d, sources %v after the end", a.stats.Overdue(), a.stats.Opening(), a.stats.TimedOut(), a.sources)
 	}
-	next := a.open(from("192.0.2.3"))
+	next := a.open(from("192.0.2.5"))
 	if next == nil {
-		t.Fatal("no opening after the overdue goroutines ended")
+		t.Fatal("no opening after the goroutines ended")
 	}
 	next.ended()
 	if ended(fromConn{}) {

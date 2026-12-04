@@ -82,9 +82,11 @@ What `scws.Listener` does:
   IPv4 address mapped into IPv6 is the IPv4 address). One more is closed
   at once, before its TLS handshake. A goroutine still in a TLS callback
   when its connection was closed at the timeout holds no place, but it
-  keeps its source's share until the callback returns; at most
-  `MaxHandshakes` such goroutines are kept, and new connections are closed
-  at once while that many are. At most `AcceptQueue` connections
+  keeps its source's share until the callback returns. At most
+  `MaxHandshakes` such goroutines hold no place; past that, a connection
+  closed at the timeout keeps its place until its goroutine ends, so that
+  the goroutines of connections in their opening are at most twice
+  `MaxHandshakes` in total, whatever the number of sources. At most `AcceptQueue` connections
   (default 16) wait for the hub; one more is closed with status 1013.
 - `Close` stops accepting, closes the connections in their opening and
   aborts those still waiting; `Accept` then returns

@@ -44,8 +44,9 @@ type Listener struct {
 	// HandshakeTimeout bounds the opening of a connection, from the TCP
 	// accept: its TLS handshake, the TLS configuration's callbacks
 	// included, and its upgrade request together. A connection still in
-	// its opening then is closed and gives its place among MaxHandshakes
-	// back, whatever its goroutine is doing (see MaxHandshakes). Default
+	// its opening then is closed, whatever its goroutine is doing, and
+	// gives its place among MaxHandshakes back unless MaxHandshakes
+	// goroutines are overdue already (see MaxHandshakes). Default
 	// DefaultHandshakeTimeout.
 	HandshakeTimeout time.Duration
 	// AcceptQueue bounds the connections whose handshake completed and
@@ -63,9 +64,11 @@ type Listener struct {
 	// HandshakeTimeout whose goroutine is in a callback of the TLS
 	// configuration, such as GetCertificate, holds no place: its
 	// goroutine is overdue (Stats.Overdue) until the callback returns. At
-	// most MaxHandshakes goroutines are overdue; while that many are, a
-	// new connection is closed at once too, and counted (Stats.Refused).
-	// Default DefaultMaxHandshakes.
+	// most MaxHandshakes goroutines are overdue; past that, a connection
+	// closed at HandshakeTimeout keeps its place until its goroutine
+	// ends. So the goroutines of the connections in their opening are at
+	// most twice MaxHandshakes, whatever the number of sources and
+	// however long a callback blocks. Default DefaultMaxHandshakes.
 	MaxHandshakes int
 	// MaxHandshakesPerSource bounds the connections of one source in
 	// their opening, their overdue goroutines included. A source is an
@@ -94,12 +97,13 @@ type Stats struct {
 }
 
 // Opening returns the connections in their opening now: those that hold
-// one of MaxHandshakes. Since v0.6.0 an overdue goroutine is not counted
-// here (Overdue).
+// one of MaxHandshakes, including those closed at HandshakeTimeout while
+// MaxHandshakes goroutines were overdue. Since v0.6.0 an overdue goroutine
+// is not counted here (Overdue).
 func (s *Stats) Opening() int { return int(s.opening.Load()) }
 
 // Refused returns the connections closed at once because MaxHandshakes
-// were in their opening, or MaxHandshakes goroutines were overdue.
+// were in their opening.
 func (s *Stats) Refused() uint64 { return s.refused.Load() }
 
 // RefusedSource returns the connections closed at once because
@@ -112,8 +116,9 @@ func (s *Stats) RefusedSource() uint64 { return s.refusedSource.Load() }
 func (s *Stats) TimedOut() uint64 { return s.timedOut.Load() }
 
 // Overdue returns the goroutines of connections closed at
-// HandshakeTimeout that have not ended yet: each is in a callback of the
-// TLS configuration, or about to end. Since v0.6.0.
+// HandshakeTimeout that have not ended yet and hold no place: each is in a
+// callback of the TLS configuration, or about to end. At most
+// MaxHandshakes. Since v0.6.0.
 func (s *Stats) Overdue() int { return int(s.overdue.Load()) }
 
 // Abandoned returns the openings Close stopped waiting for that have not
@@ -220,8 +225,9 @@ type acceptor struct {
 	mu   sync.Mutex
 	done bool
 	// opening holds the connections whose goroutine has not ended its
-	// opening: inTime of them hold a place, overdue ones were closed at
-	// the handshake timeout. sources counts them per source. abandoned is
+	// opening: inTime of them hold a place, overdue ones (at most
+	// maxOpen) were closed at the handshake timeout and hold none. sources
+	// counts them per source. abandoned is
 	// how many of them Close stopped waiting for. idle, when set, is
 	// closed once opening is empty.
 	opening   map[*openingConn]struct{}
@@ -261,8 +267,9 @@ type openingConn struct {
 	hasSrc bool
 	timer  *time.Timer // the handshake timeout; expire
 
-	// overdue is set, under a.mu, when the timer closed the connection
-	// in its opening.
+	// expired is set, under a.mu, when the timer closed the connection
+	// in its opening; overdue too when it gave its place back then.
+	expired bool
 	overdue bool
 
 	once   sync.Once
@@ -314,7 +321,7 @@ func (a *acceptor) open(c net.Conn) *openingConn {
 		return nil
 	}
 	src, hasSrc := sourceOf(c.RemoteAddr())
-	if a.inTime >= a.maxOpen || a.overdue >= a.maxOpen {
+	if a.inTime >= a.maxOpen {
 		a.stats.refused.Add(1)
 		return nil
 	}
@@ -334,21 +341,26 @@ func (a *acceptor) open(c net.Conn) *openingConn {
 }
 
 // expire closes c when it is still in its opening at the handshake
-// timeout, and gives its place back: its goroutine, if it has not ended
-// yet, is overdue until it ends. It keeps the share of its source.
+// timeout. Unless maxOpen goroutines are overdue already, it gives its
+// place back, and its goroutine, if it has not ended yet, is overdue until
+// it ends; otherwise c keeps its place until then. Either way it keeps the
+// share of its source.
 func (a *acceptor) expire(c *openingConn) {
 	a.mu.Lock()
-	if _, ok := a.opening[c]; !ok || c.overdue || a.done {
-		// Ended, already overdue, or Close closes it.
+	if _, ok := a.opening[c]; !ok || c.expired || a.done {
+		// Ended, already expired, or Close closes it.
 		a.mu.Unlock()
 		return
 	}
-	c.overdue = true
-	a.inTime--
-	a.overdue++
-	a.stats.opening.Add(-1)
-	a.stats.overdue.Add(1)
+	c.expired = true
 	a.stats.timedOut.Add(1)
+	if a.overdue < a.maxOpen {
+		c.overdue = true
+		a.inTime--
+		a.overdue++
+		a.stats.opening.Add(-1)
+		a.stats.overdue.Add(1)
+	}
 	a.mu.Unlock()
 	_ = c.Close()
 }
@@ -380,7 +392,7 @@ func (a *acceptor) end(c *openingConn) bool {
 		close(a.idle)
 		a.idle = nil
 	}
-	return !c.overdue
+	return !c.expired
 }
 
 // ended ends the opening of the connection c of srv, a TLS connection

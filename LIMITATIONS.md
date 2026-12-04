@@ -222,9 +222,13 @@ and the hub:
   at most; a host with more /64s than that (an IPv6 /56 or /48) can do
   so. Raising `MaxHandshakesPerSource` lowers the number of sources it
   takes. A TLS callback of the application that does not return keeps
-  its goroutine and its source's share, not a place; at most
-  `MaxHandshakes` such goroutines are kept, and new connections are
-  closed while that many are.
+  its goroutine and its source's share, not a place, for at most
+  `MaxHandshakes` such goroutines; past that, a connection closed at the
+  timeout keeps its place until its goroutine ends. The goroutines of
+  connections in their opening are at most twice `MaxHandshakes` (128)
+  in total, whatever the number of sources: while the callback does not
+  return, sources enough to fill `MaxHandshakes` twice over (16 of the
+  default share) keep new connections out, and memory stays bounded.
 - TLS 1.3 only. Addendum 135-2020cd, AB.7.4 (printed p. 2), and
   135-2024, AB.7.4 (printed pp. 1488-1489), make other
   versions a local matter; a peer that offers TLS 1.2 only cannot connect.
