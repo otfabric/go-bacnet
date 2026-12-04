@@ -268,8 +268,17 @@ towards the rest.
 
 The hub bounds what nodes can make it hold: at most `MaxConnections`
 connections, those waiting for their Connect-Request included (one more
-is closed at once); the TLS handshake and the upgrade request bounded by
-`scws.Listener.HandshakeTimeout`, and at most `AcceptQueue` connections
+is closed at once); the opening of a connection, its TLS handshake (the
+TLS configuration's callbacks included) and its upgrade request together,
+bounded by `scws.Listener.HandshakeTimeout` from the TCP accept, after
+which the connection is closed and its place given back even while a
+callback such as `GetCertificate` has not returned, unless `MaxHandshakes`
+such goroutines are kept already: then the connection keeps its place
+until its goroutine ends, so that the goroutines of connections in their
+opening are at most twice `MaxHandshakes` whatever the number of sources;
+at most `MaxHandshakes` connections in their opening and
+`MaxHandshakesPerSource` of one source (an IPv4 address, or the /64
+prefix of an IPv6 address), one more closed at once; at most `AcceptQueue` connections
 waiting for the hub (one more is closed with status 1013); the
 Connect-Request and the admission decision bounded by `ConnectWait`;
 messages longer than `MaxBVLCLength` end the connection; a bounded send

@@ -67,7 +67,9 @@ func (c capturing) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 // listenWith is listen with the TLS configuration cfg.
 func listenWith(t *testing.T, cfg *tls.Config, l Listener) *acceptor {
 	t.Helper()
-	l.Address = "127.0.0.1:0"
+	if l.Address == "" {
+		l.Address = "127.0.0.1:0"
+	}
 	a, err := l.Listen(sc.ListenRequest{TLS: cfg, Subprotocol: sc.SubprotocolHub, MaxMessage: 1600})
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +116,7 @@ func TestListenerOpeningBound(t *testing.T) {
 	p := newPKI()
 	cfg, entered, gate := gatedTLS(t, p)
 	var st Stats
-	a := listenWith(t, cfg, Listener{MaxHandshakes: 2, Stats: &st, CloseTimeout: time.Minute})
+	a := listenWith(t, cfg, Listener{MaxHandshakes: 2, MaxHandshakesPerSource: 2, Stats: &st, CloseTimeout: time.Minute})
 	client := &tls.Config{InsecureSkipVerify: true} //nolint:gosec // G402: the test client does not verify the hub
 	h1 := startTLS(t, a.Addr(), client)
 	h2 := startTLS(t, a.Addr(), client)

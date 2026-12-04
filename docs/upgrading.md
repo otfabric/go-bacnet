@@ -4,6 +4,15 @@ What an application changes when it moves to a release with `### Breaking`
 notes in [RELEASE.md](../RELEASE.md). Releases without such notes need no
 change.
 
+## scws v0.5.0 to v0.6.0
+
+The `scws` module's release has notes of its own:
+[scws/RELEASE.md](../scws/RELEASE.md#v060). A hub whose nodes connect
+through one address (a NAT, a proxy), more than 8 of them at the same
+moment, sets `scws.Listener.MaxHandshakesPerSource`; one that read
+`scws.Stats.Opening` to see goroutines held in a TLS callback reads
+`scws.Stats.Overdue` as well.
+
 ## v0.20.0 to v0.21.0
 
 ### The application's `Property.Get` and `Set` run without the object's lock
