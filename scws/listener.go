@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,8 +23,8 @@ import (
 
 // Defaults of a Listener.
 const (
-	// DefaultHandshakeTimeout bounds the TLS handshake and the WebSocket
-	// upgrade request of an accepted connection.
+	// DefaultHandshakeTimeout bounds the opening of an accepted
+	// connection: its TLS handshake and its WebSocket upgrade request.
 	DefaultHandshakeTimeout = 10 * time.Second
 	// DefaultAcceptQueue bounds the connections waiting for Accept.
 	DefaultAcceptQueue = 16
@@ -40,8 +41,12 @@ type Listener struct {
 	// Address is the TCP address to listen on, "host:port"; ":0" chooses
 	// a port (Acceptor.Addr returns it).
 	Address string
-	// HandshakeTimeout bounds the TLS handshake and the upgrade request.
-	// Default DefaultHandshakeTimeout.
+	// HandshakeTimeout bounds the opening of a connection, from the TCP
+	// accept: its TLS handshake, the TLS configuration's callbacks
+	// included, and its upgrade request together. A connection still in
+	// its opening then is closed and gives its place among MaxHandshakes
+	// back, whatever its goroutine is doing (see MaxHandshakes). Default
+	// DefaultHandshakeTimeout.
 	HandshakeTimeout time.Duration
 	// AcceptQueue bounds the connections whose handshake completed and
 	// that wait for Accept; one more is closed with status 1013. Default
@@ -52,12 +57,25 @@ type Listener struct {
 	// DefaultCloseTimeout.
 	CloseTimeout time.Duration
 	// MaxHandshakes bounds the connections in their opening: from the TCP
-	// accept until the goroutine that runs their TLS handshake (the TLS
-	// configuration's callbacks included) and their upgrade request has
-	// ended, which may be after the connection was closed. One more is
-	// closed at once, before its TLS handshake, and counted
-	// (Stats.Refused). Default DefaultMaxHandshakes.
+	// accept until their TLS handshake and upgrade request end, or
+	// HandshakeTimeout has passed. One more is closed at once, before its
+	// TLS handshake, and counted (Stats.Refused). A connection closed at
+	// HandshakeTimeout whose goroutine is in a callback of the TLS
+	// configuration, such as GetCertificate, holds no place: its
+	// goroutine is overdue (Stats.Overdue) until the callback returns. At
+	// most MaxHandshakes goroutines are overdue; while that many are, a
+	// new connection is closed at once too, and counted (Stats.Refused).
+	// Default DefaultMaxHandshakes.
 	MaxHandshakes int
+	// MaxHandshakesPerSource bounds the connections of one source in
+	// their opening, their overdue goroutines included. A source is an
+	// IPv4 address, or the /64 prefix of an IPv6 address, since one IPv6
+	// host commonly has a whole /64; an IPv4 address mapped into IPv6 is
+	// the IPv4 address. One more connection of the source is closed at
+	// once, before its TLS handshake, and counted (Stats.RefusedSource).
+	// Default an eighth of MaxHandshakes, at least 1 (8 of the default
+	// 64); at most MaxHandshakes. Since v0.6.0.
+	MaxHandshakesPerSource int
 	// Stats, when set, counts what the acceptors Listen returns do; they
 	// share it.
 	Stats *Stats
@@ -68,16 +86,35 @@ type Listener struct {
 type Stats struct {
 	opening        atomic.Int64
 	refused        atomic.Uint64
+	refusedSource  atomic.Uint64
+	timedOut       atomic.Uint64
+	overdue        atomic.Int64
 	abandoned      atomic.Int64
 	abandonedTotal atomic.Uint64
 }
 
-// Opening returns the connections in their opening now.
+// Opening returns the connections in their opening now: those that hold
+// one of MaxHandshakes. Since v0.6.0 an overdue goroutine is not counted
+// here (Overdue).
 func (s *Stats) Opening() int { return int(s.opening.Load()) }
 
 // Refused returns the connections closed at once because MaxHandshakes
-// were in their opening.
+// were in their opening, or MaxHandshakes goroutines were overdue.
 func (s *Stats) Refused() uint64 { return s.refused.Load() }
+
+// RefusedSource returns the connections closed at once because
+// MaxHandshakesPerSource of their source were in their opening or
+// overdue. Since v0.6.0.
+func (s *Stats) RefusedSource() uint64 { return s.refusedSource.Load() }
+
+// TimedOut returns the connections closed because they were still in
+// their opening HandshakeTimeout after their TCP accept. Since v0.6.0.
+func (s *Stats) TimedOut() uint64 { return s.timedOut.Load() }
+
+// Overdue returns the goroutines of connections closed at
+// HandshakeTimeout that have not ended yet: each is in a callback of the
+// TLS configuration, or about to end. Since v0.6.0.
+func (s *Stats) Overdue() int { return int(s.overdue.Load()) }
 
 // Abandoned returns the openings Close stopped waiting for that have not
 // ended yet: their goroutine was still in the TLS configuration's
@@ -115,6 +152,11 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 	if maxOpen <= 0 {
 		maxOpen = DefaultMaxHandshakes
 	}
+	share := l.MaxHandshakesPerSource
+	if share <= 0 {
+		share = max(1, maxOpen/8)
+	}
+	share = min(share, maxOpen)
 	stats := l.Stats
 	if stats == nil {
 		stats = new(Stats)
@@ -129,10 +171,13 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 		closed:  make(chan struct{}),
 		served:  make(chan struct{}),
 		req:     r,
+		hs:      hs,
 		ct:      ct,
 		maxOpen: maxOpen,
+		share:   share,
 		stats:   stats,
 		opening: map[*openingConn]struct{}{},
+		sources: map[netip.Prefix]int{},
 	}
 	// No ALPN on the accepting side: a client's protocol list is not
 	// negotiated, so that a client offering one this side does not know is
@@ -143,7 +188,11 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 	cfg := r.TLS.Clone()
 	cfg.NextProtos = nil
 	a.srv = &http.Server{
-		Handler:           http.HandlerFunc(a.upgrade),
+		Handler: http.HandlerFunc(a.upgrade),
+		// net/http takes ReadHeaderTimeout as the read and write deadline
+		// of the TLS handshake, then of reading the upgrade request. A
+		// deadline does not end a callback of the TLS configuration: the
+		// timer of each opening (open) bounds the opening as a whole.
 		ReadHeaderTimeout: hs,
 		ErrorLog:          log.New(io.Discard, "", 0),
 		ConnState:         a.connState,
@@ -162,16 +211,23 @@ type acceptor struct {
 	closed  chan struct{}
 	served  chan struct{} // closed when the goroutine of srv.Serve ended
 	req     sc.ListenRequest
+	hs      time.Duration
 	ct      time.Duration
 	maxOpen int
+	share   int
 	stats   *Stats
 
 	mu   sync.Mutex
 	done bool
-	// opening holds the connections in their opening; abandoned is how
-	// many of them Close stopped waiting for. idle, when set, is closed
-	// once opening is empty.
+	// opening holds the connections whose goroutine has not ended its
+	// opening: inTime of them hold a place, overdue ones were closed at
+	// the handshake timeout. sources counts them per source. abandoned is
+	// how many of them Close stopped waiting for. idle, when set, is
+	// closed once opening is empty.
 	opening   map[*openingConn]struct{}
+	inTime    int
+	overdue   int
+	sources   map[netip.Prefix]int
 	abandoned int
 	idle      chan struct{}
 }
@@ -200,35 +256,122 @@ func (l openingListener) Accept() (net.Conn, error) {
 // the goroutine that serves it, when that goroutine is done with it.
 type openingConn struct {
 	net.Conn
-	a    *acceptor
-	once sync.Once
+	a      *acceptor
+	src    netip.Prefix
+	hasSrc bool
+	timer  *time.Timer // the handshake timeout; expire
+
+	// overdue is set, under a.mu, when the timer closed the connection
+	// in its opening.
+	overdue bool
+
+	once   sync.Once
+	inTime bool // the result of ended
 }
 
-func (c *openingConn) ended() { c.once.Do(func() { c.a.end(c) }) }
+// ended ends the opening of c and reports whether it ended before the
+// handshake timeout closed the connection.
+func (c *openingConn) ended() bool {
+	c.once.Do(func() { c.inTime = c.a.end(c) })
+	return c.inTime
+}
 
-// open counts c as in its opening; nil when the bound is reached or the
-// acceptor is closed.
+// sourceOf is the source whose share the connections from addr take: its
+// IPv4 address, or the /64 prefix of its IPv6 address. An address that is
+// no IP address and port has no source: its connections take only places
+// of MaxHandshakes.
+func sourceOf(addr net.Addr) (netip.Prefix, bool) {
+	var ap netip.AddrPort
+	switch addr := addr.(type) {
+	case nil:
+		return netip.Prefix{}, false
+	case *net.TCPAddr:
+		ap = addr.AddrPort()
+	default:
+		var err error
+		if ap, err = netip.ParseAddrPort(addr.String()); err != nil {
+			return netip.Prefix{}, false
+		}
+	}
+	ip := ap.Addr().Unmap().WithZone("")
+	if !ip.IsValid() {
+		return netip.Prefix{}, false
+	}
+	bits := 32
+	if ip.Is6() {
+		bits = 64
+	}
+	p, _ := ip.Prefix(bits) // cannot fail: bits is within the address
+	return p, true
+}
+
+// open counts c as in its opening, and starts its handshake timeout; nil
+// when a bound is reached or the acceptor is closed.
 func (a *acceptor) open(c net.Conn) *openingConn {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.done {
 		return nil
 	}
-	if len(a.opening) >= a.maxOpen {
+	src, hasSrc := sourceOf(c.RemoteAddr())
+	if a.inTime >= a.maxOpen || a.overdue >= a.maxOpen {
 		a.stats.refused.Add(1)
 		return nil
 	}
-	oc := &openingConn{Conn: c, a: a}
+	if hasSrc && a.sources[src] >= a.share {
+		a.stats.refusedSource.Add(1)
+		return nil
+	}
+	oc := &openingConn{Conn: c, a: a, src: src, hasSrc: hasSrc}
 	a.opening[oc] = struct{}{}
+	a.inTime++
+	if hasSrc {
+		a.sources[src]++
+	}
 	a.stats.opening.Add(1)
+	oc.timer = time.AfterFunc(a.hs, func() { a.expire(oc) })
 	return oc
 }
 
-func (a *acceptor) end(c *openingConn) {
+// expire closes c when it is still in its opening at the handshake
+// timeout, and gives its place back: its goroutine, if it has not ended
+// yet, is overdue until it ends. It keeps the share of its source.
+func (a *acceptor) expire(c *openingConn) {
+	a.mu.Lock()
+	if _, ok := a.opening[c]; !ok || c.overdue || a.done {
+		// Ended, already overdue, or Close closes it.
+		a.mu.Unlock()
+		return
+	}
+	c.overdue = true
+	a.inTime--
+	a.overdue++
+	a.stats.opening.Add(-1)
+	a.stats.overdue.Add(1)
+	a.stats.timedOut.Add(1)
+	a.mu.Unlock()
+	_ = c.Close()
+}
+
+// end removes c from the openings and reports whether it ended in time,
+// before expire closed it.
+func (a *acceptor) end(c *openingConn) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	c.timer.Stop()
 	delete(a.opening, c)
-	a.stats.opening.Add(-1)
+	if c.overdue {
+		a.overdue--
+		a.stats.overdue.Add(-1)
+	} else {
+		a.inTime--
+		a.stats.opening.Add(-1)
+	}
+	if c.hasSrc {
+		if a.sources[c.src]--; a.sources[c.src] == 0 {
+			delete(a.sources, c.src)
+		}
+	}
 	if a.abandoned > 0 {
 		a.abandoned--
 		a.stats.abandoned.Add(-1)
@@ -237,16 +380,18 @@ func (a *acceptor) end(c *openingConn) {
 		close(a.idle)
 		a.idle = nil
 	}
+	return !c.overdue
 }
 
 // ended ends the opening of the connection c of srv, a TLS connection
-// over an openingConn.
-func ended(c net.Conn) {
+// over an openingConn, and reports whether it ended in time.
+func ended(c net.Conn) bool {
 	if tc, ok := c.(*tls.Conn); ok {
 		if oc, ok := tc.NetConn().(*openingConn); ok {
-			oc.ended()
+			return oc.ended()
 		}
 	}
+	return false
 }
 
 // connState ends the opening of a connection whose goroutine is about to
@@ -310,6 +455,11 @@ func (a *acceptor) upgrade(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		return // coder/websocket answered with an error status
+	}
+	if !ended(hw.conn) {
+		// The handshake timeout closed the connection meanwhile.
+		_ = c.CloseNow()
+		return
 	}
 	tc, _ := hw.conn.(*tls.Conn) // ServeTLS: every connection is TLS
 	ws := &conn{c: c, raw: tc.NetConn(), tls: tc, closeTimeout: a.ct}
@@ -381,6 +531,7 @@ func (a *acceptor) Close() error {
 	// a handshake that is not in a callback ends at once.
 	a.mu.Lock()
 	for c := range a.opening {
+		c.timer.Stop()
 		_ = c.Close()
 	}
 	a.mu.Unlock()

@@ -1,5 +1,42 @@
 # go-bacnet/scws Releases
 
+## v0.6.0
+
+**Date:** 2026-12-04
+**Previous release:** v0.5.0
+
+Requires **Go 1.26+**, [go-bacnet v0.20.0](../RELEASE.md#v0200) and `github.com/coder/websocket` v1.8.15, unchanged. `scws.Listener` gives each source a share of the connections in their opening, and bounds the opening as a whole by `HandshakeTimeout`, also while a callback of the TLS configuration does not return (otfabric/engineering policy 1.8, CONC-R02). Additions to the API (gorelease against v0.5.0: compatible); three behaviours change, under Breaking.
+
+Closes GHSA-qm8j-ffjh-j6pp: one source could hold every opening of the listener, so that a node of another source was refused. A source now holds at most an eighth of the openings, IPv6 addresses grouped by their /64, and a connection holds its place for `HandshakeTimeout` at most, also while a TLS callback has not returned.
+
+### Breaking
+
+- **The connections of one source have a share of the openings.** Of the `MaxHandshakes` connections in their opening, at most `Listener.MaxHandshakesPerSource` (default an eighth of `MaxHandshakes`, at least 1: 8 of the default 64) are from one source: an IPv4 address, or the /64 prefix of an IPv6 address, since one IPv6 host commonly has a whole /64. An IPv4 address mapped into IPv6 counts as the IPv4 address. One more is closed at once, before its TLS handshake, and counted (`Stats.RefusedSource`). Up to v0.5.0 one source could hold every opening, and a node of another source was closed at once until they ended. A hub whose nodes connect through one address (a NAT, a proxy), more than 8 at the same moment, sets a larger share:
+
+  ```go
+  Listener: scws.Listener{Address: ":4443", MaxHandshakesPerSource: 32},
+  ```
+
+- **`HandshakeTimeout` bounds the opening as a whole, from the TCP accept.** The TLS handshake, the TLS configuration's callbacks included, and the upgrade request together take at most `HandshakeTimeout`; a connection still in its opening then is closed and gives its place among `MaxHandshakes` back, counted (`Stats.TimedOut`). Up to v0.5.0 net/http applied `HandshakeTimeout` (as `ReadHeaderTimeout`) as the read and write deadline of the TLS handshake, then again to reading the upgrade request, so an opening could take twice as long; and a deadline does not end a callback, so a connection whose `GetCertificate`, `GetConfigForClient` or verification did not return held its place until it did. The documentation said that `HandshakeTimeout` bounds the TLS handshake and the upgrade request, which did not hold for the callbacks.
+- **A goroutine still in a TLS callback at the timeout is overdue.** It holds no place among `MaxHandshakes` and is no longer counted by `Stats.Opening`, but by `Stats.Overdue` until its callback returns. It keeps its source's share. At most `MaxHandshakes` goroutines are overdue; while that many are, a new connection is closed at once and counted (`Stats.Refused`). Its connection is never served. A monitor that read `Stats.Opening` to see goroutines held in a callback reads `Stats.Overdue` as well.
+
+Who notices: a hub whose nodes connect through one address, many at once, and an application whose TLS callbacks take longer than `HandshakeTimeout`. bacnetctl's hub (`scws.Listener{Address: listen}`) and the interop suite `scws/interop` set neither field and need no code change.
+
+### Added
+
+- `Listener.MaxHandshakesPerSource`.
+- `Stats.RefusedSource`, `Stats.TimedOut` and `Stats.Overdue`.
+
+### Tests
+
+- `scws/source_test.go`: `TestListenerOneAddressLeavesOpeningsForOthers` (C5: `DefaultMaxHandshakes` connections from 127.0.0.1 that send nothing; a node from ::1 connects and is accepted, on a listener of both families); `TestOneSourceCappedAtItsShare` (C5: an IPv4 address, with its form mapped into IPv6, and three addresses of one /64 hold 8 openings each; one that ends gives its place back); `TestEightSourcesFillTheOpenings` (C5: 8 sources, IPv4 addresses and IPv6 /64s, each holding its share, fill the 64 openings; a ninth source gets none). All three fail on scws v0.5.0.
+- `scws/share_test.go`: `TestSourceOf` (IPv4 addresses are sources of their own, IPv6 addresses share their /64, mapped and zoned addresses); `TestOpeningOverdue` (C5, C6: an opening at its timeout gives its place back, its goroutine keeps the share, at most `MaxHandshakes` are overdue); `TestListenerOpeningBoundedWithACallbackThatBlocks` (C5, C6: connections held in `GetCertificate` give their places back at `HandshakeTimeout` while the callback still waits; another source's node connects, and the first source's once the callback returns; `internal/leak` checks it); `TestUpgradeAfterTheHandshakeTimeout` (an upgrade whose connection the timeout closed is not queued for `Accept`).
+- `TestListenerOpeningBound` sets `MaxHandshakesPerSource` to its bound: its connections all come from 127.0.0.1.
+- The tests that need a second loopback source skip on a host without an IPv6 loopback address.
+- 100% statement coverage, `-race`.
+
+---
+
 ## v0.5.0
 
 **Date:** 2026-12-04

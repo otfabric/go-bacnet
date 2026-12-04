@@ -67,20 +67,34 @@ What `scws.Listener` does:
   not offer the hub subprotocol gets HTTP 400; any other request an error
   status; every answer but a 101 closes the TCP connection. No HTTP/2, no
   compression.
-- The TLS handshake and the upgrade request are bounded by
-  `HandshakeTimeout` (default 10 s). At most `MaxHandshakes` connections
-  (default 64) are in this opening, counted from the TCP accept until the
-  goroutine that ran it (the TLS configuration's callbacks included) has
-  ended; one more is closed at once, before its TLS handshake. At most
-  `AcceptQueue` connections (default 16) wait for the hub; one more is
-  closed with status 1013.
+- The opening of a connection, its TLS handshake (the TLS configuration's
+  callbacks included) and its upgrade request together, is bounded by
+  `HandshakeTimeout` (default 10 s) from the TCP accept: a connection
+  still in its opening then is closed and gives its place back, whatever
+  its goroutine is doing. net/http also takes `HandshakeTimeout` as the
+  read and write deadline of the TLS handshake and of reading the upgrade
+  request, but a deadline does not end a callback such as a
+  `GetCertificate` that does not return; the listener's own timer does not
+  depend on it. At most `MaxHandshakes` connections (default 64) are in
+  their opening, and at most `MaxHandshakesPerSource` (default an eighth
+  of `MaxHandshakes`, 8) of one source: an IPv4 address, or the /64 prefix
+  of an IPv6 address, since one IPv6 host commonly has a whole /64 (an
+  IPv4 address mapped into IPv6 is the IPv4 address). One more is closed
+  at once, before its TLS handshake. A goroutine still in a TLS callback
+  when its connection was closed at the timeout holds no place, but it
+  keeps its source's share until the callback returns; at most
+  `MaxHandshakes` such goroutines are kept, and new connections are closed
+  at once while that many are. At most `AcceptQueue` connections
+  (default 16) wait for the hub; one more is closed with status 1013.
 - `Close` stops accepting, closes the connections in their opening and
   aborts those still waiting; `Accept` then returns
   `scws.ErrListenerClosed`. It waits up to `CloseTimeout` for the openings
   to end; one still in a TLS callback after that is abandoned: it ends when
   the callback returns, and is never served.
 - `Listener.Stats`, when set, counts the openings, the connections closed
-  at the bound, and the openings `Close` abandoned.
+  at the bound and at the share of their source, the openings closed at
+  the handshake timeout and their goroutines still in a callback, and the
+  openings `Close` abandoned.
 
 The node and the hub verify the TLS state and the subprotocol of every
 connection again, whatever a transport did. The Hello header option, which
