@@ -8,7 +8,7 @@ import "github.com/otfabric/go-bacnet/server"
 
 Package server is a BACnet/IP server: it serves one Device (package server/object) on one BACnet/IP endpoint.
 
-One receive loop parses every frame. Confirmed and unconfirmed requests are executed by a bounded pool of workers; the receive loop itself only answers what needs no handler (Reject, Abort, repeated requests) and drives segmentation. COV and event notifications are sent by the server's own requester, with retries for confirmed ones.
+One receive loop parses every frame. Confirmed and unconfirmed requests are executed by a bounded pool of workers; the receive loop itself only answers what needs no handler (Reject, Abort, repeated requests) and drives segmentation. The BBMD, the Authorizer for BVLC functions and network layer messages and the route decision run on a link goroutine with a bounded queue of its own. COV and event notifications are sent by the server's own requester, with retries for confirmed ones.
 
 The server is silent unless WithLogger or WithDiagnosticFunc is given, keeps no package-level state, and Close waits for every goroutine it started.
 
@@ -35,6 +35,10 @@ var (
 	ErrSegmentLimit    = errors.New("server: segmented transaction limits reached")
 	ErrCOVLimit        = errors.New("server: COV subscription limits reached")
 	ErrPasswordFailure = errors.New("server: password failure")
+	// ErrLinkBusy: the link goroutine, which runs the BBMD, the Authorizer
+	// for BVLC and network layer messages and the route decision, is busy
+	// and its queue full.
+	ErrLinkBusy = errors.New("server: link goroutine busy and its queue full")
 )
 ```
 
@@ -70,7 +74,7 @@ A decision grants one request: one confirmed or unconfirmed service, one BVLC fu
 
 The context carries the deadline the server gives the decision (the APDU timeout of WithTransactionOptions) and ends at Close. A decision that returns nil after its context ended or after Close refuses (ErrLateDecision). One that panics or calls runtime.Goexit refuses (ErrDecisionFailed); it runs on a goroutine of its own, so the server's goroutine goes on. While it has not returned nothing is carried out.
 
-The goroutine that waits for it: a request worker for a confirmed or unconfirmed request, so a blocking decision holds that worker (and with every worker held, requests wait in the queue and then get Abort out-of-resources); the receive loop for a BVLC function or a network layer message, so a blocking decision there holds every datagram.
+The goroutine that waits for it: a request worker for a confirmed or unconfirmed request, so a blocking decision holds that worker (and with every worker held, requests wait in the queue and then get Abort out-of-resources); the link goroutine for a BVLC function or a network layer message, so a blocking decision there holds the link-layer work behind it (BBMD functions, network layer messages, route decisions) and not the receive loop. With the link goroutine held and its queue full (64 datagrams), the next such work is refused at once: a BVLC function that has a NAK is answered with it, a broadcast, a network layer message or a route is dropped, each reported as a FactLimit with ErrLinkBusy and a queue\_drop diagnostic.
 
 The Request is the caller's: its Payload is borrowed for the call and must not be kept or changed.
 
@@ -149,9 +153,10 @@ const (
 	// sender) and, when they were read, Kind, Service and InvokeID.
 	FactMalformed
 	// FactLimit is input a limit refused: ErrWorkersBusy (the workers and
-	// their queue, WithWorkers), ErrSegmentLimit (WithSegmentLimits) or
-	// ErrCOVLimit (WithCOVLimits, WithCOVReferenceLimit). It is reported
-	// when the server refuses, before the Abort or Error is sent.
+	// their queue, WithWorkers), ErrLinkBusy (the link goroutine and its
+	// queue), ErrSegmentLimit (WithSegmentLimits) or ErrCOVLimit
+	// (WithCOVLimits, WithCOVReferenceLimit). It is reported when the
+	// server refuses, before the Abort, Error or NAK is sent.
 	FactLimit
 )
 ```
@@ -238,7 +243,7 @@ WithAuthorizer installs the application's decision point (see Authorizer). Witho
 func WithBBMD(b BBMD) Option
 ```
 
-WithBBMD makes the server also act as a BBMD.
+WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the server's link goroutine, in the order the datagrams arrived, and not on the receive loop; a broadcast it delivers is served from there. With the link goroutine held and its queue full, a BVLC function that has a NAK is answered with it and a broadcast is dropped (see Authorizer).
 
 #### func WithCOVLimits
 
@@ -354,7 +359,7 @@ WithRouteDecision installs a decision point for the server's router table: d is 
 
 Without it the table records every route it learns, as before; the Authorizer is not asked about routes. The decision is supplemental: the table's own rules (the answered route kept against observations, the limit of WithRecipientLimits) apply after an allow. It grants one route, which lasts until a newer route replaces it, the table makes room for another, Server.ForgetRoute removes it, or Close.
 
-It runs on the receive loop, on a goroutine of its own while the loop waits, so a blocking decision holds every datagram. The context carries the APDU timeout (WithTransactionOptions) and ends at Close. A decision that panics or calls runtime.Goexit refuses (ErrDecisionFailed), one that allows after its context ended or after Close refuses (ErrLateDecision). Each decision is reported as a FactDecided. A nil decision is invalid.
+It runs on the server's link goroutine, on a goroutine of its own while that one waits, so a blocking decision holds the link-layer work behind it, not the receive loop: the datagram that revealed the route is served meanwhile, and the route is recorded once the decision allows it. With the link goroutine held and its queue full, the route is not learnt (a FactLimit with ErrLinkBusy and a queue\_drop diagnostic), and the next NPDU that reveals it asks again (see Authorizer). The context carries the APDU timeout (WithTransactionOptions) and ends at Close. A decision that panics or calls runtime.Goexit refuses (ErrDecisionFailed), one that allows after its context ended or after Close refuses (ErrLateDecision). Each decision is reported as a FactDecided. A nil decision is invalid.
 
 #### func WithSegmentLimits
 
@@ -583,6 +588,10 @@ SegmentLimits bound the server's segmented transactions as a whole. A zero field
 ```go
 type Server struct {
 
+	// links queues the link-layer work that asks the application's code
+	// (the BBMD, the Authorizer for BVLC and network layer messages, the
+	// route decision) for the link goroutine; nil without any of them.
+
 	// gr counts the server's goroutines for Close, and stops new ones
 	// once Close has begun, so that none is added while Close waits.
 
@@ -617,7 +626,7 @@ func (s *Server) Close() error
 
 Close stops the server: it stops receiving, ends in-flight transactions and subscriptions, waits for every goroutine and closes the transport. Close is idempotent and safe to call from several goroutines; every call returns once the server is closed. After Close, IAm returns an error that matches bacnet.ErrClosed.
 
-Close may be called from the application's code that the server runs: a hook, a method of an object, the diagnostic function, an observer. It then waits for every goroutine of the server but the one it was called on, and returns. That goroutine ends by itself when the code that called Close returns: the request it was serving is completed without an answer on the network (the transport is closed), and no further request, poll or event evaluation is started on it. Do not call Close from a Property Get or Set function: those run with the object's lock held, which the goroutines Close waits for may need.
+Close may be called from the application's code that the server runs: a hook, a method of an object, the diagnostic function, an observer. It then waits for every goroutine of the server but the one it was called on, and returns. That goroutine ends by itself when the code that called Close returns: the request it was serving is completed without an answer on the network (the transport is closed), and no further request, poll or event evaluation is started on it. Do not call Close from the function given to an object.Base's Update or View: it runs with the object's lock held, which the goroutines Close waits for may need.
 
 #### func (Server) Device
 

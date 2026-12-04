@@ -165,11 +165,16 @@ test covers them so far. The other rows are open; they are not n/a.
 
 | Row | Test |
 |---|---|
-| C2 Callback re-enters the API that called it | `TestDiagnosticClosesSubscriptionOnDrop` (`client`): the diagnostic function of a dropped COV notification closes the subscription; the drop is reported after the subscription's lock is released (also `TestCOVDropAtAFullChannelIsReported`) |
+| C1 Callback blocks indefinitely | `TestGetRunsWithoutTheObjectLock` (`server/object`): while an application `Property.Get` is held, the object's other properties are read and written and its `Update` runs; `TestHeldLinkDecisionLeavesOtherPeersServed` (`server`): while the `Authorizer` of a BVLC function or a network layer message, or the route decision, is held, a client's ReadProperty is answered |
+| C2 Callback re-enters the API that called it | `TestDiagnosticClosesSubscriptionOnDrop` (`client`): the diagnostic function of a dropped COV notification closes the subscription; the drop is reported after the subscription's lock is released (also `TestCOVDropAtAFullChannelIsReported`); `TestSetFunctionsThatWriteEachOther` (`server/object`): two application `Set` functions that write each other's objects, run at the same time, both return, the inner writes refused with `ErrBusy` |
+| C3 Callback calls another API of the library | `TestSetFunctionsThatWriteEachOther` (`server/object`), as above; `TestRefusedWriteDoesNotTakeTheObjectLock`: a write of an unknown or read-only property is refused while the object's lock is held |
 | C4 Callback calls Close | `TestDiagnosticClosesClientOnDrop` (`client`): the diagnostic function of a COV drop or an event dispatcher overflow starts `Client.Close`, which reaches the transport; `TestCloseFromApplicationCode` (`server`); the `sc` rows above |
+| C5 Every execution reservation is occupied | `TestListenerOpeningBound` (`scws`): with `MaxHandshakes` connections held in the TLS configuration's callback, one more is closed at once and counted; `TestLinkQueueFullRefusesAtOnce` (`server`): with the link goroutine held and its queue full, a BVLC function is answered with its NAK at once, a broadcast, a network layer message and a route are dropped, each a `FactLimit` with `ErrLinkBusy` |
+| C6 Timeouts repeat under sustained load | `TestListenerOpeningsAfterHandshakeTimeouts` (`scws`): openings that end at the handshake timeout give their place back |
 | C7 Result after its deadline or Close | `TestLateHookAllowAfterDeadline`, `TestLateHookAllowAfterClose`, `TestLateHookAllowScheduleWrite` (`server`): nothing applied, a `transaction` diagnostic; `TestQueuedRequestDeadlineFromArrival`: the deadline counts from arrival, a request whose APDU timeout passed in the queue is dropped; `TestAuthorizerLateAllow` |
-| C10 Panic or Goexit | `TestApplicationCodeThatDoesNotReturnNormally`, `TestApplicationGoexitKeepsServer` (`server`), `TestApplicationCallbacksCannotStopTheClient` (`client`), `TestObserverRobust` (`sc`) |
-| C12 No callback configured | `TestUnsetPathAllocations` (`server`), `sc/fuzz_test.go`, `sc/hub_fuzz_test.go` |
+| C10 Panic or Goexit | `TestApplicationCodeThatDoesNotReturnNormally`, `TestApplicationGoexitKeepsServer` (`server`), `TestSetThatDoesNotReturnLeavesTheObjectWritable` (`server/object`), `TestApplicationCallbacksCannotStopTheClient` (`client`), `TestObserverRobust` (`sc`) |
+| C11 Shutdown while a callback is abandoned | `TestHubCloseAbandonsOpenings` (`scws`): `Hub.Close` returns after the listener's `CloseTimeout` with the openings held in the TLS callback counted as abandoned; released, they reach nothing and no goroutine is left |
+| C12 No callback configured | `TestUnsetPathAllocations`, `TestRouteLearningAllocations`, `TestNoLinkGoroutineWithoutDecisions` (`server`), `sc/fuzz_test.go`, `sc/hub_fuzz_test.go` |
 
 ## Waiting in tests
 

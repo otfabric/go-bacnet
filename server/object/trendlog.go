@@ -99,9 +99,9 @@ func NewTrendLog(cfg TrendLogConfig) (*TrendLog, error) {
 	}
 	tl := &TrendLog{Base: NewBase(bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeTrendLog, Instance: cfg.Instance}, cfg.Name), cfg: cfg, enable: cfg.Enable}
 	if cfg.Description != "" {
-		tl.Define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+		tl.define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
 	}
-	tl.Define(bacnet.PropertyEnable, &Property{Required: true, Writable: true,
+	tl.define(bacnet.PropertyEnable, &Property{Required: true, Writable: true,
 		Get: func() bacnet.ApplicationValue { return bacnet.BoolValue(tl.enable) },
 		Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 			if w.Property.ArrayIndex != nil {
@@ -113,10 +113,10 @@ func NewTrendLog(cfg TrendLogConfig) (*TrendLog, error) {
 			tl.enable = w.Value.Boolean
 			return []bacnet.PropertyIdentifier{bacnet.PropertyEnable}, nil
 		}})
-	tl.Define(bacnet.PropertyStopWhenFull, &Property{Required: true, Value: bacnet.BoolValue(cfg.StopWhenFull)})
-	tl.Define(bacnet.PropertyBufferSize, &Property{Required: true, Value: bacnet.UnsignedValue(uint64(cfg.BufferSize))})
-	tl.Define(bacnet.PropertyLogBuffer, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.ApplicationValue{} }})
-	tl.Define(bacnet.PropertyRecordCount, &Property{Required: true, Writable: true,
+	tl.define(bacnet.PropertyStopWhenFull, &Property{Required: true, Value: bacnet.BoolValue(cfg.StopWhenFull)})
+	tl.define(bacnet.PropertyBufferSize, &Property{Required: true, Value: bacnet.UnsignedValue(uint64(cfg.BufferSize))})
+	tl.define(bacnet.PropertyLogBuffer, &Property{Required: true})
+	tl.define(bacnet.PropertyRecordCount, &Property{Required: true, Writable: true,
 		Get: func() bacnet.ApplicationValue { return bacnet.UnsignedValue(uint64(len(tl.records))) },
 		Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 			// Only zero may be written: it empties the buffer (clause 12.25).
@@ -129,15 +129,15 @@ func NewTrendLog(cfg TrendLogConfig) (*TrendLog, error) {
 			tl.records = nil
 			return []bacnet.PropertyIdentifier{bacnet.PropertyRecordCount}, nil
 		}})
-	tl.Define(bacnet.PropertyTotalRecordCount, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.UnsignedValue(uint64(tl.total)) }})
+	tl.define(bacnet.PropertyTotalRecordCount, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.UnsignedValue(uint64(tl.total)) }})
 	logging := LoggingTriggered
 	if cfg.Source != nil {
 		logging = LoggingPolled
-		tl.Define(bacnet.PropertyLogInterval, &Property{Value: bacnet.UnsignedValue(uint64(cfg.LogInterval / (10 * time.Millisecond)))})
+		tl.define(bacnet.PropertyLogInterval, &Property{Value: bacnet.UnsignedValue(uint64(cfg.LogInterval / (10 * time.Millisecond)))})
 	}
-	tl.Define(bacnet.PropertyLoggingType, &Property{Required: true, Value: bacnet.EnumValue(logging)})
-	tl.Define(bacnet.PropertyStatusFlags, &Property{Required: true, Get: func() bacnet.ApplicationValue { return statusFlags(false, false, false, false) }})
-	tl.Define(bacnet.PropertyEventState, &Property{Required: true, Value: bacnet.EnumValue(EventStateNormal)})
+	tl.define(bacnet.PropertyLoggingType, &Property{Required: true, Value: bacnet.EnumValue(logging)})
+	tl.define(bacnet.PropertyStatusFlags, &Property{Required: true, Get: func() bacnet.ApplicationValue { return statusFlags(false, false, false, false) }})
+	tl.define(bacnet.PropertyEventState, &Property{Required: true, Value: bacnet.EnumValue(EventStateNormal)})
 	return tl, nil
 }
 

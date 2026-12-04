@@ -55,7 +55,10 @@ func Err(class, code uint16) error {
 
 // Common errors.
 var (
-	ErrUnknownProperty   = Err(bacnet.ErrorClassProperty, bacnet.ErrorCodeUnknownProperty)
+	ErrUnknownProperty = Err(bacnet.ErrorClassProperty, bacnet.ErrorCodeUnknownProperty)
+	// ErrBusy answers a write that meets another write of the same object
+	// in the application's Set function (Property.Set, SetContext).
+	ErrBusy              = Err(bacnet.ErrorClassDevice, bacnet.ErrorCodeBusy)
 	ErrWriteAccessDenied = Err(bacnet.ErrorClassProperty, bacnet.ErrorCodeWriteAccessDenied)
 	ErrReadAccessDenied  = Err(bacnet.ErrorClassProperty, bacnet.ErrorCodeReadAccessDenied)
 	ErrInvalidDataType   = Err(bacnet.ErrorClassProperty, bacnet.ErrorCodeInvalidDataType)

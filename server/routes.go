@@ -163,27 +163,11 @@ func (t *routeTable) ask(network uint16, now time.Time, every time.Duration) boo
 
 // learnRoutes records the routes an inbound NPDU reveals; p is the peer
 // that sent it, and p.origin the router. With WithRouteDecision a route
-// that would change the table is decided first.
-func (s *Server) learnRoutes(n npdu.NPDU, p peer) {
-	now, router := s.clock.Now(), p.origin
-	record := func(network uint16, announced bool) {
-		decided := s.cfg.routeDecision == nil
-		l := s.routes.learnIf(network, router, now, announced, s.answerWindow(), decided)
-		if l.decide {
-			if s.decideRoute(network, n, p, announced) != nil {
-				return
-			}
-			l = s.routes.learnIf(network, router, now, announced, s.answerWindow(), true)
-		}
-		if l.evicted {
-			s.report(diag.KindRegistryEviction, "route dropped for a newer one: table full", map[string]any{"network": l.network, "limit": s.routes.limit})
-		}
-		if l.recheck && s.routes.ask(network, now, s.routes.recheck) {
-			s.whoIsRouter(network)
-		}
-	}
+// that would change the table is decided first, on the link goroutine:
+// onLink reports that the caller runs there.
+func (s *Server) learnRoutes(n npdu.NPDU, p peer, onLink bool) {
 	if n.Source.Scope() == bacnet.AddressRemoteStation {
-		record(n.Source.Network(), false)
+		s.learnRoute(n.Source.Network(), n.Source, p, false, onLink)
 	}
 	if n.NetworkMessage && n.NetMsgType == npdu.NetMsgIAmRouterToNetwork {
 		nets, err := npdu.DecodeNetworkList(n.NetMsgData)
@@ -191,8 +175,36 @@ func (s *Server) learnRoutes(n npdu.NPDU, p peer) {
 			return
 		}
 		for _, net := range nets {
-			record(net, true)
+			s.learnRoute(net, bacnet.Address{}, p, true, onLink)
 		}
+	}
+}
+
+// learnRoute records that p.origin routes to network; source is the
+// station the NPDU came from when it was not announced. A route the
+// decision has to be asked about is queued for the link goroutine when the
+// caller is not on it, and dropped, reported, when that queue is full.
+func (s *Server) learnRoute(network uint16, source bacnet.Address, p peer, announced, onLink bool) {
+	router := p.origin
+	l := s.routes.learnIf(network, router, s.clock.Now(), announced, s.answerWindow(), s.cfg.routeDecision == nil)
+	if l.decide {
+		if !onLink {
+			if !s.toLink(func() { s.learnRoute(network, source, p, announced, true) }) {
+				r := Request{Kind: RequestRoute, Network: network, Requester: Requester{Endpoint: p.origin, Via: p.immediate}, Broadcast: p.broadcast}
+				s.linkBusy("route decision", r)
+			}
+			return
+		}
+		if s.decideRoute(network, source, p, announced) != nil {
+			return
+		}
+		l = s.routes.learnIf(network, router, s.clock.Now(), announced, s.answerWindow(), true)
+	}
+	if l.evicted {
+		s.report(diag.KindRegistryEviction, "route dropped for a newer one: table full", map[string]any{"network": l.network, "limit": s.routes.limit})
+	}
+	if l.recheck && s.routes.ask(network, s.clock.Now(), s.routes.recheck) {
+		s.whoIsRouter(network)
 	}
 }
 
@@ -237,8 +249,13 @@ func (s *Server) whoIsRouter(network uint16) {
 // which lasts until a newer route replaces it, the table makes room for
 // another, Server.ForgetRoute removes it, or Close.
 //
-// It runs on the receive loop, on a goroutine of its own while the loop
-// waits, so a blocking decision holds every datagram. The context carries
+// It runs on the server's link goroutine, on a goroutine of its own while
+// that one waits, so a blocking decision holds the link-layer work behind
+// it, not the receive loop: the datagram that revealed the route is served
+// meanwhile, and the route is recorded once the decision allows it. With
+// the link goroutine held and its queue full, the route is not learnt
+// (a FactLimit with ErrLinkBusy and a queue_drop diagnostic), and the next
+// NPDU that reveals it asks again (see Authorizer). The context carries
 // the APDU timeout (WithTransactionOptions) and ends at Close. A decision
 // that panics or calls runtime.Goexit refuses (ErrDecisionFailed), one
 // that allows after its context ended or after Close refuses
@@ -253,12 +270,12 @@ func WithRouteDecision(d Authorizer) Option {
 	}
 }
 
-// decideRoute asks the route decision about the route to network that n,
-// received from p, reveals.
-func (s *Server) decideRoute(network uint16, n npdu.NPDU, p peer, announced bool) error {
+// decideRoute asks the route decision about the route to network that an
+// NPDU from p (from source, when not announced) reveals.
+func (s *Server) decideRoute(network uint16, source bacnet.Address, p peer, announced bool) error {
 	r := Request{ID: s.ids.Add(1), Kind: RequestRoute, Network: network, Requester: Requester{Endpoint: p.origin, Via: p.immediate}, Broadcast: p.broadcast}
 	if !announced {
-		r.Requester.Source = n.Source
+		r.Requester.Source = source
 	}
 	return s.decide(s.ctx, "route decision", s.cfg.routeDecision, r)
 }

@@ -171,7 +171,10 @@ List errors (clause 15.1, 15.2).
 
 ```go
 var (
-	ErrUnknownProperty   = Err(bacnet.ErrorClassProperty, bacnet.ErrorCodeUnknownProperty)
+	ErrUnknownProperty = Err(bacnet.ErrorClassProperty, bacnet.ErrorCodeUnknownProperty)
+	// ErrBusy answers a write that meets another write of the same object
+	// in the application's Set function (Property.Set, SetContext).
+	ErrBusy              = Err(bacnet.ErrorClassDevice, bacnet.ErrorCodeBusy)
 	ErrWriteAccessDenied = Err(bacnet.ErrorClassProperty, bacnet.ErrorCodeWriteAccessDenied)
 	ErrReadAccessDenied  = Err(bacnet.ErrorClassProperty, bacnet.ErrorCodeReadAccessDenied)
 	ErrInvalidDataType   = Err(bacnet.ErrorClassProperty, bacnet.ErrorCodeInvalidDataType)
@@ -236,7 +239,10 @@ TimeStampOf returns a time as a BACnetTimeStamp dateTime.
 
 ```go
 type Base struct {
-	// contains filtered or unexported fields
+
+	// setting is held while the application's Set function of a property
+	// runs: one at a time per object.
+
 }
 ```
 
@@ -258,7 +264,7 @@ NewBase returns a Base with the four properties every object has.
 func (b *Base) Define(id bacnet.PropertyIdentifier, p *Property)
 ```
 
-Define adds or replaces a property. It is meant for construction; a property added after the object was given to a Device changes what ReadPropertyMultiple ALL returns from then on.
+Define adds or replaces a property. It is meant for construction; a property added after the object was given to a Device changes what ReadPropertyMultiple ALL returns from then on. Its Get and Set are the application's: they run without the object's lock (Property).
 
 #### func (Base) Deletable
 
@@ -295,10 +301,10 @@ Properties implements Object.
 #### func (Base) ReadProperty
 
 ```go
-func (b *Base) ReadProperty(_ context.Context, ref bacnet.PropertyReference) (bacnet.ApplicationValue, error)
+func (b *Base) ReadProperty(ctx context.Context, ref bacnet.PropertyReference) (bacnet.ApplicationValue, error)
 ```
 
-ReadProperty implements Object.
+ReadProperty implements Object. The application's Get function runs after the object's lock is released.
 
 #### func (Base) SetDeletable
 
@@ -335,7 +341,7 @@ View runs fn with the object's lock held for reading.
 #### func (Base) WriteProperty
 
 ```go
-func (b *Base) WriteProperty(_ context.Context, w Write) error
+func (b *Base) WriteProperty(ctx context.Context, w Write) error
 ```
 
 WriteProperty implements Object.
@@ -1291,12 +1297,25 @@ type Property struct {
 	// element per array item.
 	Value bacnet.ApplicationValue
 	// Get, when set, computes the value on every read instead of Value. It
-	// runs with the object's lock held for reading.
+	// runs without the object's lock, concurrently with other reads and
+	// writes of the object, so it may read other objects; it must guard
+	// what it reads itself.
 	Get func() bacnet.ApplicationValue
 	// Set, when set, handles writes instead of the default (which stores a
-	// value of one of Kinds). It runs with the object's lock held and returns
-	// the properties whose value changed.
+	// value of one of Kinds). It runs without the object's lock, one Set
+	// of the object at a time: a write to a property with a Set that meets
+	// a Set of the same object still running fails at once with ErrBusy
+	// (device, busy). Set may read and write any object, its own included;
+	// it must guard what it changes itself, and returns the properties
+	// whose value changed.
 	Set func(w Write) ([]bacnet.PropertyIdentifier, error)
+	// GetContext is Get with the context of the read: it ends at the
+	// request's APDU timeout and when the server closes. When set, it is
+	// used instead of Get.
+	GetContext func(ctx context.Context) bacnet.ApplicationValue
+	// SetContext is Set with the context of the write, as GetContext. When
+	// set, it is used instead of Set.
+	SetContext func(ctx context.Context, w Write) ([]bacnet.PropertyIdentifier, error)
 	// Writable makes the property writable through WriteProperty.
 	Writable bool
 	// Kinds are the value kinds a default write accepts.
@@ -1305,6 +1324,10 @@ type Property struct {
 	Array bool
 	// Required marks the property as required for the object type.
 	Required bool
+
+	// own marks a property of the library's own objects: its Get and Set
+	// are the library's and run under the object's lock.
+
 }
 ```
 

@@ -74,17 +74,17 @@ func NewStructuredView(cfg StructuredViewConfig) (*StructuredView, error) {
 	sv := &StructuredView{Base: NewBase(id, cfg.Name), nodeType: cfg.NodeType, max: cfg.MaxSubordinates,
 		subs: append([]DeviceObjectReference(nil), cfg.Subordinates...)}
 	if cfg.Description != "" {
-		sv.Define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+		sv.define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
 	}
-	sv.Define(bacnet.PropertyNodeType, &Property{Required: true, Writable: true,
+	sv.define(bacnet.PropertyNodeType, &Property{Required: true, Writable: true,
 		Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(sv.nodeType) }, Set: sv.writeNodeType})
 	if cfg.NodeSubtype != "" {
-		sv.Define(bacnet.PropertyNodeSubtype, &Property{Value: charString(cfg.NodeSubtype), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+		sv.define(bacnet.PropertyNodeSubtype, &Property{Value: charString(cfg.NodeSubtype), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
 	}
-	sv.Define(bacnet.PropertySubordinateList, &Property{Required: true, Array: true, Writable: true, Get: sv.subordinateList, Set: sv.writeSubordinates})
+	sv.define(bacnet.PropertySubordinateList, &Property{Required: true, Array: true, Writable: true, Get: sv.subordinateList, Set: sv.writeSubordinates})
 	if cfg.Annotations != nil {
 		sv.annotations = append([]string{}, cfg.Annotations...)
-		sv.Define(bacnet.PropertySubordinateAnnotations, &Property{Array: true, Writable: true, Get: sv.annotationList, Set: sv.writeAnnotations})
+		sv.define(bacnet.PropertySubordinateAnnotations, &Property{Array: true, Writable: true, Get: sv.annotationList, Set: sv.writeAnnotations})
 	}
 	return sv, nil
 }

@@ -44,8 +44,14 @@ import (
 // The goroutine that waits for it: a request worker for a confirmed or
 // unconfirmed request, so a blocking decision holds that worker (and with
 // every worker held, requests wait in the queue and then get Abort
-// out-of-resources); the receive loop for a BVLC function or a network
-// layer message, so a blocking decision there holds every datagram.
+// out-of-resources); the link goroutine for a BVLC function or a network
+// layer message, so a blocking decision there holds the link-layer work
+// behind it (BBMD functions, network layer messages, route decisions) and
+// not the receive loop. With the link goroutine held and its queue full
+// (64 datagrams), the next such work is refused at once: a BVLC function
+// that has a NAK is answered with it, a broadcast, a network layer message
+// or a route is dropped, each reported as a FactLimit with ErrLinkBusy and
+// a queue_drop diagnostic.
 //
 // The Request is the caller's: its Payload is borrowed for the call and
 // must not be kept or changed.

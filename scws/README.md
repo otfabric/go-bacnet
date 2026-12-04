@@ -68,10 +68,19 @@ What `scws.Listener` does:
   status; every answer but a 101 closes the TCP connection. No HTTP/2, no
   compression.
 - The TLS handshake and the upgrade request are bounded by
-  `HandshakeTimeout` (default 10 s). At most `AcceptQueue` connections
-  (default 16) wait for the hub; one more is closed with status 1013.
-- `Close` stops accepting and aborts the connections still waiting;
-  `Accept` then returns `scws.ErrListenerClosed`.
+  `HandshakeTimeout` (default 10 s). At most `MaxHandshakes` connections
+  (default 64) are in this opening, counted from the TCP accept until the
+  goroutine that ran it (the TLS configuration's callbacks included) has
+  ended; one more is closed at once, before its TLS handshake. At most
+  `AcceptQueue` connections (default 16) wait for the hub; one more is
+  closed with status 1013.
+- `Close` stops accepting, closes the connections in their opening and
+  aborts those still waiting; `Accept` then returns
+  `scws.ErrListenerClosed`. It waits up to `CloseTimeout` for the openings
+  to end; one still in a TLS callback after that is abandoned: it ends when
+  the callback returns, and is never served.
+- `Listener.Stats`, when set, counts the openings, the connections closed
+  at the bound, and the openings `Close` abandoned.
 
 The node and the hub verify the TLS state and the subprotocol of every
 connection again, whatever a transport did. The Hello header option, which

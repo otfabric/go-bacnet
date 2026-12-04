@@ -418,7 +418,7 @@ func testRouteTableInvalidRoutes(t *testing.T) {
 	}
 	// A malformed network list teaches nothing.
 	h := newHarness(t)
-	h.s.learnRoutes(npdu.NPDU{NetworkMessage: true, NetMsgType: npdu.NetMsgIAmRouterToNetwork, NetMsgData: []byte{0}}, peer{immediate: router, origin: router})
+	h.s.learnRoutes(npdu.NPDU{NetworkMessage: true, NetMsgType: npdu.NetMsgIAmRouterToNetwork, NetMsgData: []byte{0}}, peer{immediate: router, origin: router}, false)
 	if len(h.s.routes.routes) != 0 {
 		t.Fatal("malformed I-Am-Router-To-Network learnt")
 	}

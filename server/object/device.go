@@ -164,51 +164,51 @@ func NewDevice(cfg DeviceConfig) (*Device, error) {
 
 func (d *Device) defineProperties() {
 	str := func(s string) *Property { return &Property{Required: true, Value: charString(s)} }
-	d.Define(bacnet.PropertySystemStatus, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(d.systemStatus()) }})
-	d.Define(bacnet.PropertyVendorName, str(d.cfg.VendorName))
-	d.Define(bacnet.PropertyVendorIdentifier, &Property{Required: true, Value: bacnet.UnsignedValue(uint64(d.cfg.VendorID))})
-	d.Define(bacnet.PropertyModelName, str(d.cfg.ModelName))
-	d.Define(bacnet.PropertyFirmwareRevision, str(d.cfg.FirmwareRevision))
-	d.Define(bacnet.PropertyApplicationSoftwareVersion, str(d.cfg.ApplicationSoftwareVersion))
+	d.define(bacnet.PropertySystemStatus, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(d.systemStatus()) }})
+	d.define(bacnet.PropertyVendorName, str(d.cfg.VendorName))
+	d.define(bacnet.PropertyVendorIdentifier, &Property{Required: true, Value: bacnet.UnsignedValue(uint64(d.cfg.VendorID))})
+	d.define(bacnet.PropertyModelName, str(d.cfg.ModelName))
+	d.define(bacnet.PropertyFirmwareRevision, str(d.cfg.FirmwareRevision))
+	d.define(bacnet.PropertyApplicationSoftwareVersion, str(d.cfg.ApplicationSoftwareVersion))
 	if d.cfg.Location != "" {
-		d.Define(bacnet.PropertyLocation, &Property{Value: charString(d.cfg.Location), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+		d.define(bacnet.PropertyLocation, &Property{Value: charString(d.cfg.Location), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
 	}
 	if d.cfg.Description != "" {
-		d.Define(bacnet.PropertyDescription, &Property{Value: charString(d.cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+		d.define(bacnet.PropertyDescription, &Property{Value: charString(d.cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
 	}
 	if d.cfg.SerialNumber != "" {
-		d.Define(bacnet.PropertySerialNumber, &Property{Value: charString(d.cfg.SerialNumber)})
+		d.define(bacnet.PropertySerialNumber, &Property{Value: charString(d.cfg.SerialNumber)})
 	}
-	d.Define(bacnet.PropertyProtocolVersion, &Property{Required: true, Value: bacnet.UnsignedValue(ProtocolVersion)})
-	d.Define(bacnet.PropertyProtocolRevision, &Property{Required: true, Value: bacnet.UnsignedValue(uint64(d.cfg.ProtocolRevision))})
-	d.Define(bacnet.PropertyProtocolServicesSupported, &Property{Required: true, Get: d.servicesSupported})
-	d.Define(bacnet.PropertyProtocolObjectTypesSupported, &Property{Required: true, Get: d.objectTypesSupported})
-	d.Define(bacnet.PropertyObjectList, &Property{Required: true, Array: true, Get: d.objectList})
-	d.Define(bacnet.PropertyMaxAPDULength, &Property{Required: true, Get: func() bacnet.ApplicationValue {
+	d.define(bacnet.PropertyProtocolVersion, &Property{Required: true, Value: bacnet.UnsignedValue(ProtocolVersion)})
+	d.define(bacnet.PropertyProtocolRevision, &Property{Required: true, Value: bacnet.UnsignedValue(uint64(d.cfg.ProtocolRevision))})
+	d.define(bacnet.PropertyProtocolServicesSupported, &Property{Required: true, Get: d.servicesSupported})
+	d.define(bacnet.PropertyProtocolObjectTypesSupported, &Property{Required: true, Get: d.objectTypesSupported})
+	d.define(bacnet.PropertyObjectList, &Property{Required: true, Array: true, Get: d.objectList})
+	d.define(bacnet.PropertyMaxAPDULength, &Property{Required: true, Get: func() bacnet.ApplicationValue {
 		return bacnet.UnsignedValue(uint64(d.runtimeOr(func(r Runtime) any { return r.MaxAPDULengthAccepted() }, uint16(1476)).(uint16)))
 	}})
-	d.Define(bacnet.PropertySegmentation, &Property{Required: true, Get: func() bacnet.ApplicationValue {
+	d.define(bacnet.PropertySegmentation, &Property{Required: true, Get: func() bacnet.ApplicationValue {
 		return bacnet.EnumValue(d.runtimeOr(func(r Runtime) any { return r.Segmentation() }, uint32(3)).(uint32))
 	}})
-	d.Define(bacnet.PropertyMaxSegmentsAccepted, &Property{Get: func() bacnet.ApplicationValue {
+	d.define(bacnet.PropertyMaxSegmentsAccepted, &Property{Get: func() bacnet.ApplicationValue {
 		return bacnet.UnsignedValue(uint64(d.runtimeOr(func(r Runtime) any { return r.MaxSegmentsAccepted() }, uint32(0)).(uint32)))
 	}})
-	d.Define(bacnet.PropertyAPDUSegmentTimeout, &Property{Get: func() bacnet.ApplicationValue {
+	d.define(bacnet.PropertyAPDUSegmentTimeout, &Property{Get: func() bacnet.ApplicationValue {
 		return bacnet.UnsignedValue(uint64(d.runtimeOr(func(r Runtime) any { return r.APDUSegmentTimeout() }, 2*time.Second).(time.Duration).Milliseconds()))
 	}})
-	d.Define(bacnet.PropertyAPDUTimeout, &Property{Required: true, Get: func() bacnet.ApplicationValue {
+	d.define(bacnet.PropertyAPDUTimeout, &Property{Required: true, Get: func() bacnet.ApplicationValue {
 		return bacnet.UnsignedValue(uint64(d.runtimeOr(func(r Runtime) any { return r.APDUTimeout() }, 3*time.Second).(time.Duration).Milliseconds()))
 	}})
-	d.Define(bacnet.PropertyNumberOfAPDURetries, &Property{Required: true, Get: func() bacnet.ApplicationValue {
+	d.define(bacnet.PropertyNumberOfAPDURetries, &Property{Required: true, Get: func() bacnet.ApplicationValue {
 		return bacnet.UnsignedValue(uint64(d.runtimeOr(func(r Runtime) any { return r.APDURetries() }, 3).(int)))
 	}})
-	d.Define(bacnet.PropertyDeviceAddressBinding, &Property{Required: true, Value: bacnet.ApplicationValue{Kind: bacnet.ValueConstructed}})
-	d.Define(bacnet.PropertyDatabaseRevision, &Property{Required: true, Get: func() bacnet.ApplicationValue {
+	d.define(bacnet.PropertyDeviceAddressBinding, &Property{Required: true, Value: bacnet.ApplicationValue{Kind: bacnet.ValueConstructed}})
+	d.define(bacnet.PropertyDatabaseRevision, &Property{Required: true, Get: func() bacnet.ApplicationValue {
 		return bacnet.UnsignedValue(uint64(d.DatabaseRevision()))
 	}})
-	d.Define(bacnet.PropertyLocalDate, &Property{Get: func() bacnet.ApplicationValue { return bacnet.DateValue(dateOf(d.now())) }})
-	d.Define(bacnet.PropertyLocalTime, &Property{Get: func() bacnet.ApplicationValue { return bacnet.TimeValue(timeOf(d.now())) }})
-	d.Define(bacnet.PropertyActiveCOVSubscriptions, &Property{Get: func() bacnet.ApplicationValue {
+	d.define(bacnet.PropertyLocalDate, &Property{Get: func() bacnet.ApplicationValue { return bacnet.DateValue(dateOf(d.now())) }})
+	d.define(bacnet.PropertyLocalTime, &Property{Get: func() bacnet.ApplicationValue { return bacnet.TimeValue(timeOf(d.now())) }})
+	d.define(bacnet.PropertyActiveCOVSubscriptions, &Property{Get: func() bacnet.ApplicationValue {
 		var els []bacnet.Element
 		if r := d.runtime(); r != nil {
 			els = r.ActiveCOVSubscriptions()

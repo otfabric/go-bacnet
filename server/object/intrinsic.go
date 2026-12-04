@@ -137,7 +137,7 @@ func (p *Point) defineEvents(cfg EventConfig) {
 	in := &intrinsic{cfg: cfg, enabled: true, acked: 7, pending: EventStateNormal}
 	p.intrinsic = in
 	unsigned := func(id bacnet.PropertyIdentifier, get func() uint32, set func(uint32) error) {
-		p.Define(id, &Property{Writable: true,
+		p.define(id, &Property{Writable: true,
 			Get: func() bacnet.ApplicationValue { return bacnet.UnsignedValue(uint64(get())) },
 			Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 				if w.Property.ArrayIndex != nil {
@@ -156,7 +156,7 @@ func (p *Point) defineEvents(cfg EventConfig) {
 			}})
 	}
 	bits := func(id bacnet.PropertyIdentifier, n int, field *uint8) {
-		p.Define(id, &Property{Writable: true,
+		p.define(id, &Property{Writable: true,
 			Get: func() bacnet.ApplicationValue { return maskBits(n, *field) },
 			Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 				if w.Property.ArrayIndex != nil {
@@ -170,7 +170,7 @@ func (p *Point) defineEvents(cfg EventConfig) {
 			}})
 	}
 	real := func(id bacnet.PropertyIdentifier, field *float32, nonNegative bool) {
-		p.Define(id, &Property{Writable: true,
+		p.define(id, &Property{Writable: true,
 			Get: func() bacnet.ApplicationValue { return bacnet.RealValue(*field) },
 			Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 				if w.Property.ArrayIndex != nil {
@@ -190,7 +190,7 @@ func (p *Point) defineEvents(cfg EventConfig) {
 	unsigned(bacnet.PropertyNotificationClass, func() uint32 { return in.cfg.NotificationClass }, func(v uint32) error { in.cfg.NotificationClass = v; return nil })
 	unsigned(bacnet.PropertyTimeDelay, func() uint32 { return in.cfg.TimeDelay }, func(v uint32) error { in.cfg.TimeDelay = v; return nil })
 	bits(bacnet.PropertyEventEnable, 3, &in.cfg.EventEnable)
-	p.Define(bacnet.PropertyNotifyType, &Property{Writable: true,
+	p.define(bacnet.PropertyNotifyType, &Property{Writable: true,
 		Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(in.cfg.NotifyType) },
 		Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 			if w.Property.ArrayIndex != nil {
@@ -205,7 +205,7 @@ func (p *Point) defineEvents(cfg EventConfig) {
 			in.cfg.NotifyType = w.Value.Enumerated
 			return []bacnet.PropertyIdentifier{bacnet.PropertyNotifyType}, nil
 		}})
-	p.Define(bacnet.PropertyEventDetectionEnable, &Property{Writable: true,
+	p.define(bacnet.PropertyEventDetectionEnable, &Property{Writable: true,
 		Get: func() bacnet.ApplicationValue { return bacnet.BoolValue(in.enabled) },
 		Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 			if w.Property.ArrayIndex != nil {
@@ -217,8 +217,8 @@ func (p *Point) defineEvents(cfg EventConfig) {
 			in.enabled = w.Value.Boolean
 			return []bacnet.PropertyIdentifier{bacnet.PropertyEventDetectionEnable}, nil
 		}})
-	p.Define(bacnet.PropertyAckedTransitions, &Property{Get: func() bacnet.ApplicationValue { return maskBits(3, in.acked) }})
-	p.Define(bacnet.PropertyEventTimeStamps, &Property{Array: true, Get: func() bacnet.ApplicationValue {
+	p.define(bacnet.PropertyAckedTransitions, &Property{Get: func() bacnet.ApplicationValue { return maskBits(3, in.acked) }})
+	p.define(bacnet.PropertyEventTimeStamps, &Property{Array: true, Get: func() bacnet.ApplicationValue {
 		els := make([]bacnet.Element, 3)
 		for i, t := range in.stamps {
 			els[i] = timeStampElement(t)
@@ -232,7 +232,7 @@ func (p *Point) defineEvents(cfg EventConfig) {
 		real(bacnet.PropertyDeadband, &in.cfg.Deadband, true)
 		bits(bacnet.PropertyLimitEnable, 2, &in.cfg.LimitEnable)
 	case kindBinary:
-		p.Define(bacnet.PropertyAlarmValue, &Property{Writable: true,
+		p.define(bacnet.PropertyAlarmValue, &Property{Writable: true,
 			Get: func() bacnet.ApplicationValue { return bacnet.EnumValue(in.cfg.AlarmValue) },
 			Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 				if w.Property.ArrayIndex != nil {
@@ -257,7 +257,7 @@ func (p *Point) defineEvents(cfg EventConfig) {
 // (Alarm_Values, Fault_Values). A write replaces the list; every value must
 // be a state of the object.
 func states(p *Point, id bacnet.PropertyIdentifier, field *[]uint32) {
-	p.Define(id, &Property{Writable: true,
+	p.define(id, &Property{Writable: true,
 		Get: func() bacnet.ApplicationValue {
 			els := make([]bacnet.Element, len(*field))
 			for i, v := range *field {

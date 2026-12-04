@@ -127,10 +127,10 @@ func NewFile(cfg FileConfig) (*File, error) {
 	}
 	f.modified = f.now()
 	if cfg.Description != "" {
-		f.Define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
+		f.define(bacnet.PropertyDescription, &Property{Value: charString(cfg.Description), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueCharacterString}})
 	}
-	f.Define(bacnet.PropertyFileType, &Property{Required: true, Value: charString(cfg.FileType)})
-	f.Define(bacnet.PropertyFileSize, &Property{Required: true, Get: func() bacnet.ApplicationValue {
+	f.define(bacnet.PropertyFileType, &Property{Required: true, Value: charString(cfg.FileType)})
+	f.define(bacnet.PropertyFileSize, &Property{Required: true, Get: func() bacnet.ApplicationValue {
 		if f.cfg.Record {
 			n := 0
 			for _, r := range f.records {
@@ -140,12 +140,12 @@ func NewFile(cfg FileConfig) (*File, error) {
 		}
 		return bacnet.UnsignedValue(uint64(len(f.data)))
 	}})
-	f.Define(bacnet.PropertyModificationDate, &Property{Required: true, Get: func() bacnet.ApplicationValue {
+	f.define(bacnet.PropertyModificationDate, &Property{Required: true, Get: func() bacnet.ApplicationValue {
 		return bacnet.ApplicationValue{Kind: bacnet.ValueConstructed, Elements: []bacnet.Element{
 			{Value: bacnet.DateValue(dateOf(f.modified))}, {Value: bacnet.TimeValue(timeOf(f.modified))},
 		}}
 	}})
-	f.Define(bacnet.PropertyArchive, &Property{Required: true, Writable: true,
+	f.define(bacnet.PropertyArchive, &Property{Required: true, Writable: true,
 		Get: func() bacnet.ApplicationValue { return bacnet.BoolValue(f.archive) },
 		Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
 			if w.Property.ArrayIndex != nil {
@@ -157,13 +157,13 @@ func NewFile(cfg FileConfig) (*File, error) {
 			f.archive = w.Value.Boolean
 			return []bacnet.PropertyIdentifier{bacnet.PropertyArchive}, nil
 		}})
-	f.Define(bacnet.PropertyReadOnly, &Property{Required: true, Value: bacnet.BoolValue(cfg.ReadOnly)})
+	f.define(bacnet.PropertyReadOnly, &Property{Required: true, Value: bacnet.BoolValue(cfg.ReadOnly)})
 	method := FileStreamAccess
 	if cfg.Record {
 		method = FileRecordAccess
-		f.Define(bacnet.PropertyRecordCount, &Property{Get: func() bacnet.ApplicationValue { return bacnet.UnsignedValue(uint64(len(f.records))) }})
+		f.define(bacnet.PropertyRecordCount, &Property{Get: func() bacnet.ApplicationValue { return bacnet.UnsignedValue(uint64(len(f.records))) }})
 	}
-	f.Define(bacnet.PropertyFileAccessMethod, &Property{Required: true, Value: bacnet.EnumValue(method)})
+	f.define(bacnet.PropertyFileAccessMethod, &Property{Required: true, Value: bacnet.EnumValue(method)})
 	return f, nil
 }
 

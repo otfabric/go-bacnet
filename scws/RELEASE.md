@@ -1,5 +1,37 @@
 # go-bacnet/scws Releases
 
+## v0.5.0
+
+**Date:** 2026-12-04
+**Previous release:** v0.4.0
+
+Requires **Go 1.26+**, [go-bacnet v0.20.0](../RELEASE.md#v0200) and `github.com/coder/websocket` v1.8.15, unchanged. `scws.Listener` bounds and accounts for the connections in their opening, from the TCP accept to the end of the goroutine that ran the TLS handshake (the TLS configuration's callbacks included) and the upgrade request. Its `Close` no longer returns while such goroutines run unaccounted. This release closes finding BAC-9 of the policy 1.8 assessment of go-bacnet (CONC-R01, CONC-R02).
+
+### Breaking
+
+- **Connections beyond `MaxHandshakes` in their opening are closed at once.** Up to v0.4.0 every accepted TCP connection was served. Now at most `Listener.MaxHandshakes` (default `DefaultMaxHandshakes`, 64) are in their opening, and one more is closed before its TLS handshake and counted. A hub that expects more nodes to connect at the same moment sets a larger bound:
+
+  ```go
+  Listener: scws.Listener{Address: ":4443", MaxHandshakes: 256},
+  ```
+
+- **`Close` waits for the openings, up to `CloseTimeout`.** Up to v0.4.0 `Close` (and so `sc.Hub.Close`) returned at once and left the goroutines of connections in their opening running. Now it closes their connections and waits for those goroutines, up to `Listener.CloseTimeout` (default 5 s, the bound of a closing handshake). One still in a TLS callback, such as `GetCertificate` or `GetConfigForClient`, after that is abandoned and counted. It ends when the callback returns, and its connection is never served.
+
+### Added
+
+- `Listener.MaxHandshakes` and `DefaultMaxHandshakes`.
+- `Listener.Stats` and the type `Stats`: `Opening`, `Refused`, `Abandoned` and `AbandonedTotal`, safe to read at any time. Each acceptor of the `Listener` counts into it.
+
+### Tests
+
+- `scws/opening_test.go` (`internal/leak` checks each test):
+  - C5: with `MaxHandshakes` openings held in `GetCertificate`, one more connection is closed at once and counted.
+  - C6: openings that end at the handshake timeout give their place back, and the next connection is served.
+  - C11: `sc.Hub.Close` with openings held in `GetCertificate` returns after `CloseTimeout` with both counted as abandoned; no connection is accepted after it. Once released, the openings end, nothing is admitted, and no goroutine is left.
+- 100% statement coverage, `-race`.
+
+---
+
 ## v0.4.0
 
 **Date:** 2026-12-02

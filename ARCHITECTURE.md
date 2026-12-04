@@ -205,7 +205,9 @@ server on separate ports.
 ```text
  UDP ──► Transport ──► receive loop: bvlc.Parse ─► npdu.Parse ─► apdu.Parse
                           │            │
-                          │         BBMD functions (bbmd, optional)
+                          │         link goroutine (bounded queue): BBMD
+                          │         functions, Authorizer of BVLC and network
+                          │         layer messages, route decision
                           ├─► responder: duplicates, segment reassembly,
                           │   SegmentACKs, Reject / Abort without a handler
                           │        │ complete request
@@ -225,6 +227,7 @@ server on separate ports.
 | Goroutine | Started by | Ends |
 |---|---|---|
 | Receive loop | `New` | `Close` |
+| Link goroutine, queue 64: the BBMD, the `Authorizer` of BVLC functions and network layer messages, the route decision | `New`, with any of them | `Close` |
 | Workers (`WithWorkers`, default 4, queue 64) | `New` | `Close` |
 | Housekeeping, every second: COV and DCC expiry, stale reassemblies, Trend Log polling, event time delays | `New` | `Close` |
 | Event engine | `New` | `Close` |
@@ -240,7 +243,9 @@ When the queue is full a confirmed request is answered with Abort
 Objects are safe for concurrent use: a `Device` and its objects are read by
 workers and written by the application at the same time. Object changes are
 reported to observers (the COV and event engines) after the object's lock is
-released.
+released. The application's `Property.Get` and `Set` functions run without
+the object's lock; one `Set` of an object runs at a time, and a write that
+meets it is refused with device/busy instead of waiting.
 
 ### Server state and bounds
 

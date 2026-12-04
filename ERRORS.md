@@ -291,6 +291,7 @@ Package `server/object` exports the errors its objects return:
 | `ErrNotCreatable` | object / dynamic-creation-not-supported |
 | `ErrUnsupportedType` | object / unsupported-object-type |
 | `ErrNoSpaceForObject` | resources / no-space-for-object |
+| `ErrBusy` | device / busy: a write to a property with the application's `Set` while another `Set` of the same object runs |
 | `ErrPropertyIsNotAList` | services / property-is-not-a-list |
 | `ErrListElementNotFound` | services / list-element-not-found |
 | `ErrNoSpaceForListElement` | resources / no-space-to-add-list-element |
@@ -343,7 +344,7 @@ function with a result code gets its NAK.
 `server.ErrDecisionFailed` (the decision panicked or called
 `runtime.Goexit`), `server.ErrLateDecision` (it allowed after its context
 ended or after `Close`), and the `Fact.Err` values `server.ErrWorkersBusy`,
-`ErrSegmentLimit`, `ErrCOVLimit` and `ErrPasswordFailure` are sentinels
+`server.ErrLinkBusy` (the link goroutine and its queue full), `ErrSegmentLimit`, `ErrCOVLimit` and `ErrPasswordFailure` are sentinels
 for `errors.Is`; they reach the application in a `server.Fact`, never the
 network as text. `bbmd.ErrRegistrationsRejected`, `ErrPeerRegistration`,
 `ErrTableFull`, `ErrNotRegistered` and `ErrConfirmedBroadcast` are the

@@ -62,7 +62,7 @@ type Config struct {
 	// Observe receives the BBMD's admission facts (Fact): registrations
 	// made, refused and ended, and Distribute-Broadcast-To-Network refused.
 	// It is called synchronously on the goroutine that handed the message
-	// to the BBMD (the server's receive loop) or called FDT or
+	// to the BBMD (the server's link goroutine) or called FDT or
 	// DeleteForeignDevice, on a goroutine of its own while that one waits:
 	// it must return at once. Its return, a panic or runtime.Goexit in it
 	// change nothing the BBMD does. Facts are not queued. nil reports
