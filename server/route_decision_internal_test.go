@@ -38,6 +38,7 @@ func TestRouteDecisionRefusesEveryRoute(t *testing.T) {
 		if got.pkt.Destination != router || got.npdu.Destination != bacnet.RemoteStation(10, bacnet.MustMAC([]byte{4})) {
 			t.Fatalf("answer to %v, DNET %v", got.pkt.Destination, got.npdu.Destination)
 		}
+		idle() // the route is decided on the link goroutine, not before the answer
 		if len(h.s.routes.routes) != 0 {
 			t.Fatalf("routes %v", h.s.routes.routes)
 		}
