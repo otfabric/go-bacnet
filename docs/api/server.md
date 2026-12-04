@@ -14,6 +14,14 @@ The server is silent unless WithLogger or WithDiagnosticFunc is given, keeps no 
 
 The application's code (Hooks, objects, the diagnostic function) runs on the server's goroutines. Code that does not return normally is stopped there, reported as a diagnostic with its stack, and the server goes on (see Hooks). Close may be called from such code.
 
+## Constants
+
+```go
+const DefaultCloseTimeout = 5 * time.Second
+```
+
+DefaultCloseTimeout is how long Close waits for the application's code that the server runs unless WithCloseTimeout sets another bound.
+
 ## Variables
 
 ```go
@@ -61,6 +69,25 @@ func RequestIDOf(ctx context.Context) (id uint64, ok bool)
 RequestIDOf returns the ID (Request.ID) of the request whose context ctx is, as RequesterOf does: it joins what Hooks and objects see of a request with the Authorizer's decision and the Facts about it. ok is false for any other context.
 
 ## Types
+
+### type Abandonment
+
+```go
+type Abandonment struct {
+	// Running counts the executions of the application's code that Close
+	// stopped waiting for and that have not returned yet.
+	Running int
+	// Total counts the executions Close stopped waiting for, returned or
+	// not.
+	Total uint64
+	// Discarded counts the calls of the application's code not made once
+	// Close had abandoned the server's goroutines: hooks, objects,
+	// decisions, facts for the observer, diagnostics.
+	Discarded uint64
+}
+```
+
+Abandonment is what Close left behind (Server.Abandoned).
 
 ### type Authorizer
 
@@ -263,6 +290,14 @@ func WithCOVReferenceLimit(n int) Option
 ```
 
 WithCOVReferenceLimit bounds the monitored references that all COV subscriptions hold together (default 4096): a SubscribeCOV counts two (Present\_Value and Status\_Flags), a SubscribeCOVProperty one or two, a SubscribeCOVPropertyMultiple one per listed property. A subscription beyond it fails with resources/no-space-to-add-list-element, as one beyond WithCOVLimits does.
+
+#### func WithCloseTimeout
+
+```go
+func WithCloseTimeout(d time.Duration) Option
+```
+
+WithCloseTimeout bounds how long Close waits, once it has cancelled the server's context, for the application's code that the server runs: the hooks, the objects, the Authorizer, the route decision, the BBMD, the observer, the diagnostic function and the logger. Code still running then is abandoned and counted (Server.Abandoned). The default is DefaultCloseTimeout; a bound that is not positive makes New fail.
 
 #### func WithDecodeLimits
 
@@ -614,6 +649,14 @@ func New(dev *object.Device, opts ...Option) (*Server, error)
 
 New starts a server for dev. It opens a UDP socket unless WithTransport is given, and starts the receive loop and the workers.
 
+#### func (Server) Abandoned
+
+```go
+func (s *Server) Abandoned() Abandonment
+```
+
+Abandoned reports what Close left behind. It is zero until Close has returned without waiting for some of the application's code.
+
 #### func (Server) CancelSubscriptions
 
 ```go
@@ -629,6 +672,8 @@ func (s *Server) Close() error
 ```
 
 Close stops the server: it stops receiving, ends in-flight transactions and subscriptions, waits for every goroutine and closes the transport. Close is idempotent and safe to call from several goroutines; every call returns once the server is closed. After Close, IAm returns an error that matches bacnet.ErrClosed.
+
+Close cancels the context that hooks, the Authorizer, the route decision and the BBMD get, then waits for the server's goroutines and for the application's code they run (hooks, objects, the Authorizer, the route decision, the BBMD, the observer, the diagnostic function and the logger) up to the close timeout (WithCloseTimeout, DefaultCloseTimeout). Code that has not returned by then is abandoned: Close returns without it, and Abandoned counts it until it returns. No more of the application's code is started after that; Abandoned counts what is not. A request whose code was abandoned is not answered, and what its code allows once it returns is not applied (see Hooks).
 
 Close may be called from the application's code that the server runs: a hook, a method of an object, the diagnostic function, an observer. It then waits for every goroutine of the server but the one it was called on, and returns. That goroutine ends by itself when the code that called Close returns: the request it was serving is completed without an answer on the network (the transport is closed), and no further request, poll or event evaluation is started on it. Do not call Close from the function given to an object.Base's Update or View: it runs with the object's lock held, which the goroutines Close waits for may need.
 

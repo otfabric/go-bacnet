@@ -243,8 +243,18 @@ func TestNoApplicationCodeAfterAbandonment(t *testing.T) {
 		if len(after) != 0 {
 			t.Fatalf("diagnostics delivered after Close returned: %+v", after)
 		}
-		if a := h.s.Abandoned(); a.Discarded == 0 {
+		a := h.s.Abandoned()
+		if a.Discarded == 0 {
 			t.Fatalf("nothing counted as discarded: %+v", a)
+		}
+		// guard, which every goroutine of the server runs the application's
+		// code through, starts nothing more and counts what it skips.
+		called := false
+		if h.s.guard("after abandonment", nil, func() { called = true }) || called {
+			t.Fatal("guard ran application code after Close abandoned the server's goroutines")
+		}
+		if b := h.s.Abandoned(); b.Discarded != a.Discarded+1 {
+			t.Fatalf("Discarded after a skipped guard = %d, want %d", b.Discarded, a.Discarded+1)
 		}
 		// A server whose Close waited for everything abandons nothing.
 		h2 := newHarness(t)
