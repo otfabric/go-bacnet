@@ -183,12 +183,23 @@ func (g *Group) Adopt(sh *Share) (leave func()) {
 // abandons (WaitFor), Call stops waiting, and starts nothing: the Result
 // then has Abandoned set. A call it stopped waiting for is counted as
 // abandoned until fn returns, one not started as discarded.
-func (g *Group) Call(fn func()) guard.Result {
+func (g *Group) Call(fn func()) guard.Result { return g.call(fn, false) }
+
+// CallLive is Call that also starts nothing, counted as discarded, on a
+// goroutine of g that gave its count back (Release): one on which the
+// component's Close was called, which that Close no longer waits for.
+func (g *Group) CallLive(fn func()) guard.Result { return g.call(fn, true) }
+
+func (g *Group) call(fn func(), live bool) guard.Result {
 	if g.Skip() {
 		return guard.Result{Abandoned: true}
 	}
 	sh := g.Current()
 	if sh != nil {
+		if live && sh.given.Load() {
+			g.discarded.Add(1)
+			return guard.Result{Abandoned: true}
+		}
 		sh.calling.Add(1)
 		defer sh.calling.Add(-1)
 	}

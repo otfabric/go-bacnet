@@ -3,6 +3,7 @@
 package goid
 
 import (
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -250,6 +251,32 @@ func TestGroupParked(t *testing.T) {
 		synctest.Wait()
 		if r, tot, _ := g.Abandonment(); r != 0 || tot != 1 {
 			t.Fatalf("running %d total %d, want 0 1", r, tot)
+		}
+	})
+}
+
+// Once a goroutine gave its count back (Release, as a Close called on it
+// does), CallLive starts nothing more on it, and counts it as discarded;
+// Call still does.
+func TestGroupCallLiveAfterRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		var live, plain atomic.Bool
+		got := make(chan guard.Result, 1)
+		g.Go(func() {
+			if r := g.CallLive(func() { g.Release() }); !r.Returned {
+				t.Errorf("CallLive before Release: %+v", r)
+			}
+			g.Call(func() { plain.Store(true) })
+			got <- g.CallLive(func() { live.Store(true) })
+		})
+		g.Stop()
+		g.Wait()
+		if r := <-got; live.Load() || !r.Abandoned || !plain.Load() {
+			t.Fatalf("after Release: CallLive ran %v (%+v), Call ran %v", live.Load(), r, plain.Load())
+		}
+		if _, _, d := g.Abandonment(); d != 1 {
+			t.Fatalf("discarded %d, want 1", d)
 		}
 	})
 }
