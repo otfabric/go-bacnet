@@ -192,22 +192,22 @@ func (g *Group) Call(fn func()) guard.Result {
 		sh.calling.Add(1)
 		defer sh.calling.Add(-1)
 	}
-	// state: 0 while fn runs, 1 once it ended, 2 once the wait for it
-	// was abandoned. fn's end gives the count back when the wait was
-	// abandoned first (running may be -1 for a moment, until it is added).
+	// state: 0 while fn runs, 1 once it ended, 2 once the caller stopped
+	// waiting for it: fn is then counted as abandoned until it ends (one
+	// that ended meanwhile is counted in the total only).
 	var state atomic.Int32
 	r := guard.CallUntil(func() {
 		defer func() {
-			if !state.CompareAndSwap(0, 1) {
+			if state.Swap(1) == 2 {
 				g.running.Add(-1)
 			}
 		}()
 		defer g.Adopt(sh)()
 		fn()
 	}, g.stopped())
-	if r.Abandoned && state.CompareAndSwap(0, 2) {
-		g.running.Add(1)
+	if r.Abandoned {
 		g.total.Add(1)
+		g.running.Add(1 - int64(state.Swap(2)))
 	}
 	return r
 }
@@ -304,10 +304,12 @@ func (g *Group) abandon() int {
 	return n
 }
 
-// Abandonment counts what g abandoned: the goroutines and the calls of
-// the application's code (Call) it stopped waiting for that have not ended
-// yet (running), those it ever stopped waiting for (total), and the calls
-// of the application's code not started once it had (discarded).
+// Abandonment counts what g abandoned: the executions of the
+// application's code it stopped waiting for that have not ended yet
+// (running), those it ever stopped waiting for (total), and the calls of
+// the application's code not started once it had (discarded). An
+// execution is a goroutine of g that runs such code itself, or a Call
+// whose function had not returned when its caller stopped waiting.
 func (g *Group) Abandonment() (running int, total, discarded uint64) {
 	return int(g.running.Load()), g.total.Load(), g.discarded.Load()
 }
