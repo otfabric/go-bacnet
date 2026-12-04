@@ -250,8 +250,9 @@ func TestHubCloseFromApplicationCode(t *testing.T) {
 
 // L3: Close joins the hub connection's reader. An observer that waits on
 // the reader (a NAK) holds Close past the disconnect wait timeout; once it
-// returns, Close returns and no goroutine of the node is left. Up to
-// v0.20.0 Close returned while the reader still ran the observer.
+// returns, within CloseTimeout, Close returns and no goroutine of the node
+// is left. Up to v0.20.0 Close returned while the reader still ran the
+// observer. Past CloseTimeout Close stops waiting (close_bounded_test.go).
 func TestNodeCloseJoinsTheReader(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newPKI(t)
@@ -300,8 +301,9 @@ func TestNodeCloseJoinsTheReader(t *testing.T) {
 
 // L3: Hub.Close joins each connection's reader, idle timer and writer: an
 // observer that waits on a connection's reader (a NAK) holds Close; once it
-// returns, Close returns and no goroutine of the hub is left. Up to v0.20.0
-// Close returned while the reader still ran the observer.
+// returns, within CloseTimeout, Close returns and no goroutine of the hub
+// is left. Up to v0.20.0 Close returned while the reader still ran the
+// observer. Past CloseTimeout Close stops waiting (close_bounded_test.go).
 func TestHubCloseJoinsTheReader(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newPKI(t)
