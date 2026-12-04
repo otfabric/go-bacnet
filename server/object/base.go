@@ -17,7 +17,10 @@ type Property struct {
 	// Get, when set, computes the value on every read instead of Value. It
 	// runs without the object's lock, concurrently with other reads and
 	// writes of the object, so it may read other objects; it must guard
-	// what it reads itself.
+	// what it reads itself. It is not called once the context of the read
+	// has ended (the request's APDU timeout, the server's Close): the read
+	// then fails with the context's error. The same holds for Set,
+	// GetContext and SetContext.
 	Get func() bacnet.ApplicationValue
 	// Set, when set, handles writes instead of the default (which stores a
 	// value of one of Kinds). It runs without the object's lock, one Set
@@ -165,7 +168,7 @@ func (b *Base) propertyList() bacnet.ApplicationValue {
 }
 
 // ReadProperty implements Object. The application's Get function runs
-// after the object's lock is released.
+// after the object's lock is released, and only while ctx has not ended.
 func (b *Base) ReadProperty(ctx context.Context, ref bacnet.PropertyReference) (bacnet.ApplicationValue, error) {
 	b.mu.RLock()
 	p, ok := b.props[ref.Identifier]
@@ -176,6 +179,9 @@ func (b *Base) ReadProperty(ctx context.Context, ref bacnet.PropertyReference) (
 	if !p.own && (p.Get != nil || p.GetContext != nil) {
 		get, getCtx, array := p.Get, p.GetContext, p.Array
 		b.mu.RUnlock()
+		if err := ctx.Err(); err != nil {
+			return bacnet.ApplicationValue{}, err
+		}
 		if getCtx != nil {
 			return shape(getCtx(ctx), ref, array)
 		}
@@ -250,6 +256,9 @@ func (b *Base) write(ctx context.Context, w Write) ([]bacnet.PropertyIdentifier,
 	case !writable:
 		return nil, notify, ErrWriteAccessDenied
 	case set != nil:
+		if err := ctx.Err(); err != nil {
+			return nil, notify, err
+		}
 		if !b.setting.TryLock() {
 			return nil, notify, ErrBusy
 		}

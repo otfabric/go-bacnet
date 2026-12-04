@@ -163,6 +163,11 @@ func (e *rpmEncoder) check(pending int) error {
 }
 
 func readOne(ctx context.Context, o object.Object, ref bacnet.PropertyReference) service.PropertyResult {
+	// An object may be the application's: nothing more of it is called
+	// once the request's context has ended.
+	if err := ctx.Err(); err != nil {
+		return service.PropertyResult{Property: ref, Err: object.AsError(err)}
+	}
 	v, err := o.ReadProperty(ctx, ref)
 	if err != nil {
 		return service.PropertyResult{Property: ref, Err: object.AsError(err)}
@@ -175,6 +180,11 @@ func (s *Server) write(ctx context.Context, id bacnet.ObjectIdentifier, w object
 	o, ok := s.dev.Object(id)
 	if !ok {
 		return object.ErrUnknownObject
+	}
+	// Neither the hook nor the object, which may be the application's, is
+	// called once the request's context has ended.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if h := s.cfg.hooks.BeforeWrite; h != nil {
 		if err := h(ctx, o.Identifier(), w); err != nil {

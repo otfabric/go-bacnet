@@ -55,11 +55,19 @@ func (appRuntimeError) RuntimeError() {}
 
 // Describe does not call the application's methods.
 func TestDescribe(t *testing.T) {
-	var rt error
+	// A runtime error of a value type (an index out of range) and of a
+	// pointer type (a failed type assertion).
+	var rt, rtp error
 	func() {
 		defer func() { rt = recover().(error) }()
-		var m map[string]int
-		m["x"] = 1
+		var s []int
+		i := 1
+		_ = s[i]
+	}()
+	func() {
+		defer func() { rtp = recover().(error) }()
+		var x any = 1
+		_ = x.(string)
 	}()
 	for _, c := range []struct {
 		v    any
@@ -71,6 +79,7 @@ func TestDescribe(t *testing.T) {
 		{fmt.Errorf("w: %w", errors.New("e")), "w: e"},
 		{fmt.Errorf("%w %w", errors.New("a"), errors.New("b")), "a b"},
 		{rt, rt.Error()},
+		{rtp, rtp.Error()},
 		{appStringer{}, "panic value of type guard.appStringer"},
 		{appError{}, "panic value of type guard.appError"},
 		{appRuntimeError{}, "panic value of type guard.appRuntimeError"},

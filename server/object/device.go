@@ -61,8 +61,12 @@ type WriteGuard interface {
 }
 
 // guardedWrite applies w to o after the bound Runtime's WriteGuard, if
-// any, allowed it.
+// any, allowed it. Once ctx has ended neither is called: both may be the
+// application's code.
 func (d *Device) guardedWrite(ctx context.Context, o Object, w Write) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	d.tmu.RLock()
 	rt := d.rt
 	d.tmu.RUnlock()
@@ -390,25 +394,37 @@ func (d *Device) Rename(id bacnet.ObjectIdentifier, name string) error {
 	if name == "" {
 		return ErrValueOutOfRange
 	}
+	if changed, err := d.rename(id, name); !changed {
+		return err
+	}
+	// The notifiers, the application's among them, are called with no
+	// lock of the Device held: one may rename again.
+	d.dispatch(Change{Object: id, Properties: []bacnet.PropertyIdentifier{bacnet.PropertyObjectName}})
+	return nil
+}
+
+// rename is Rename without the notification. It reports whether the name
+// changed.
+func (d *Device) rename(id bacnet.ObjectIdentifier, name string) (changed bool, err error) {
 	d.rmu.Lock()
 	defer d.rmu.Unlock()
 	d.tmu.Lock()
 	o, ok := d.objects[id]
 	if !ok {
 		d.tmu.Unlock()
-		return ErrUnknownObject
+		return false, ErrUnknownObject
 	}
 	if other, taken := d.names[name]; taken {
 		d.tmu.Unlock()
 		if other == id {
-			return nil
+			return false, nil
 		}
-		return ErrDuplicateName
+		return false, ErrDuplicateName
 	}
 	b, ok := baseOf(o)
 	if !ok {
 		d.tmu.Unlock()
-		return ErrWriteAccessDenied
+		return false, ErrWriteAccessDenied
 	}
 	delete(d.names, d.nameOf[id])
 	d.names[name] = id
@@ -418,8 +434,7 @@ func (d *Device) Rename(id bacnet.ObjectIdentifier, name string) error {
 	// The object's lock is taken only now that the table is free (see the
 	// lock order on Device).
 	b.setName(name)
-	d.dispatch(Change{Object: id, Properties: []bacnet.PropertyIdentifier{bacnet.PropertyObjectName}})
-	return nil
+	return true, nil
 }
 
 type baser interface{ base() *Base }

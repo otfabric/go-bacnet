@@ -222,8 +222,8 @@ func (tl *TrendLog) Poll(ctx context.Context, now time.Time, dev *Device) {
 	tl.lastPoll = now
 	tl.mu.Unlock()
 	o, ok := dev.Object(*tl.cfg.Source)
-	if !ok {
-		return
+	if !ok || ctx.Err() != nil {
+		return // the source may be the application's: not called once ctx has ended
 	}
 	v, err := o.ReadProperty(ctx, bacnet.PropertyReference{Identifier: tl.cfg.SourceProperty})
 	if err != nil {
