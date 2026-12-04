@@ -44,7 +44,7 @@ type Share struct {
 	wg    *sync.WaitGroup
 	once  sync.Once
 	given atomic.Bool
-	// calling counts the Calls the goroutine waits in.
+	// calling counts the Calls the goroutine waits in, and its Park.
 	calling atomic.Int32
 	// abandoned: WaitFor gave the count back while the goroutine ran.
 	abandoned atomic.Bool
@@ -210,6 +210,26 @@ func (g *Group) Call(fn func()) guard.Result {
 		g.total.Add(1)
 	}
 	return r
+}
+
+// Done returns a channel closed when g abandons (WaitFor).
+func (g *Group) Done() <-chan struct{} { return g.stopped() }
+
+// Park marks the goroutine of sh as waiting in the library's own code for
+// something that ends, or for Done: WaitFor's abandonment does not give its
+// count back, and waits for it to end instead. Unpark undoes it. Both do
+// nothing on a nil Share.
+func (sh *Share) Park() {
+	if sh != nil {
+		sh.calling.Add(1)
+	}
+}
+
+// Unpark undoes Park.
+func (sh *Share) Unpark() {
+	if sh != nil {
+		sh.calling.Add(-1)
+	}
 }
 
 // Abandoning reports whether g has abandoned (WaitFor). A goroutine of g

@@ -222,3 +222,34 @@ func TestGroupWaitForAbandonsWithoutCall(t *testing.T) {
 		}
 	})
 }
+
+// A parked goroutine is not abandoned: WaitFor waits for it to see Done
+// and end.
+func TestGroupParked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		var nilShare *Share
+		nilShare.Park()
+		nilShare.Unpark()
+		gate := make(chan struct{})
+		parked := make(chan struct{})
+		g.Go(func() { <-gate })
+		g.Go(func() {
+			sh := g.Current()
+			sh.Park()
+			defer sh.Unpark()
+			close(parked)
+			<-g.Done()
+		})
+		<-parked
+		g.Stop()
+		if n := g.WaitFor(time.Second); n != 1 {
+			t.Fatalf("abandoned %d, want 1 (not the parked one)", n)
+		}
+		close(gate)
+		synctest.Wait()
+		if r, tot, _ := g.Abandonment(); r != 0 || tot != 1 {
+			t.Fatalf("running %d total %d, want 0 1", r, tot)
+		}
+	})
+}
