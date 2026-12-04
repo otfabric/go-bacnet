@@ -123,7 +123,13 @@ func (s *Server) reinitializeDevice(ctx context.Context, req *apdu.ConfirmedRequ
 		return fail(err)
 	}
 	if h := s.cfg.hooks.Reinitialize; h != nil {
-		if err := h(ctx, r.State); err != nil {
+		err := h(ctx, r.State)
+		if s.late(ctx, "Reinitialize", err == nil) {
+			// The answer is not sent: what the hook did is not known
+			// to the requester, whose request timed out.
+			return result{silent: true}
+		}
+		if err != nil {
 			return fail(err)
 		}
 		return ack()
@@ -161,6 +167,9 @@ func (s *Server) confirmedPrivateTransfer(ctx context.Context, req *apdu.Confirm
 		return rejectFor(err)
 	}
 	block, err := s.cfg.hooks.PrivateTransfer(ctx, p, true)
+	if s.late(ctx, "PrivateTransfer", err == nil) {
+		return result{silent: true}
+	}
 	if err != nil {
 		// A ConfirmedPrivateTransfer-Error, not a bare Error (clause 21).
 		return fail(&privateTransferError{err: object.AsError(err), vendor: p.VendorID, number: p.ServiceNumber})
@@ -193,7 +202,11 @@ func (s *Server) confirmedTextMessage(ctx context.Context, req *apdu.ConfirmedRe
 	if err != nil {
 		return rejectFor(err)
 	}
-	if err := s.cfg.hooks.TextMessage(ctx, m, true); err != nil {
+	err = s.cfg.hooks.TextMessage(ctx, m, true)
+	if s.late(ctx, "TextMessage", err == nil) {
+		return result{silent: true}
+	}
+	if err != nil {
 		return fail(err)
 	}
 	return ack()

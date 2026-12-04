@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/otfabric/go-bacnet"
+	"github.com/otfabric/go-bacnet/internal/goid"
 	"github.com/otfabric/go-bacnet/internal/guard"
 )
 
@@ -245,13 +246,18 @@ type Fact struct {
 	Err error
 }
 
-// observer delivers facts to the application's function: synchronously,
+// observer delivers facts to the application's function fn: synchronously,
 // on the goroutine that detected the fact, through guard, so that a panic
-// or runtime.Goexit in it changes nothing.
-type observer func(Fact)
+// or runtime.Goexit in it changes nothing. The goroutine that runs fn
+// stands for the one that detected the fact in gr, so that fn may call the
+// Node's or Hub's Close as that goroutine could.
+type observer struct {
+	fn func(Fact)
+	gr *goid.Group
+}
 
 func (o observer) observe(f Fact) {
-	if o == nil {
+	if o.fn == nil {
 		return
 	}
 	o.deliver(f)
@@ -267,5 +273,9 @@ func (o observer) deliver(f Fact) {
 		c := *f.Conn.PeerCertificate
 		f.Conn.PeerCertificate = &c
 	}
-	guard.Call(func() { o(f) })
+	if o.gr == nil {
+		guard.Call(func() { o.fn(f) })
+		return
+	}
+	o.gr.Call(func() { o.fn(f) })
 }

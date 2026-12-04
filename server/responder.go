@@ -288,7 +288,16 @@ func (r *responder) execute(t *rtx, payload []byte) {
 	s := r.s
 	req := t.header
 	req.Payload = payload
+	arrived := time.Now() // the clock of the request's context
 	ok := s.submit(func(ctx context.Context) {
+		if time.Since(arrived) >= s.cfg.apduTimeout {
+			// The request waited in the queue for its whole APDU timeout:
+			// the requester has given up on this transmission. It is not
+			// carried out; a retransmission is served as a new request.
+			r.done(t)
+			s.report(diag.KindQueueDrop, "confirmed request dropped: its APDU timeout passed in the queue", map[string]any{"service": req.ServiceChoice, "from": t.peer.origin.String()})
+			return
+		}
 		var res result
 		// The handler calls the application's hooks and objects. When one
 		// does not return normally the request is answered with Abort
@@ -303,7 +312,7 @@ func (r *responder) execute(t *rtx, payload []byte) {
 			}
 		}()
 		if !s.guard("confirmed request handler", map[string]any{"service": req.ServiceChoice, "from": t.peer.origin.String()}, func() {
-			res = s.handleConfirmed(ctx, &req, t.peer)
+			res = s.handleConfirmed(ctx, &req, t.peer, arrived)
 		}) {
 			res = fail(&abortError{bacnet.AbortReasonOther})
 		}

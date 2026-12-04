@@ -309,6 +309,9 @@ func TestHelloNodeAndHub(t *testing.T) {
 				if err := n.WaitConnected(context.Background()); err != nil {
 					t.Fatal(err)
 				}
+				// The hub records its admission after it queued the
+				// Connect-Accept, which the node may have read first.
+				synctest.Wait()
 				if adm := nf.of(FactAdmitted); len(adm) != 1 || adm[0].Conn.PeerCapabilities != c.atNode {
 					t.Fatalf("node admitted %+v", adm)
 				}

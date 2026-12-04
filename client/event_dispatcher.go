@@ -68,23 +68,35 @@ func (d *eventDispatcher) loop() {
 	}
 }
 
+// publish queues delivery for the workers. An overflow is reported after
+// d.mu is released: the diagnostic function and the logger are the
+// application's code, and may call Client.Close, which takes d.mu.
 func (d *eventDispatcher) publish(delivery EventNotificationDelivery) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
+	dropped, total := d.enqueue(delivery)
+	if !dropped {
 		return
 	}
-	select {
-	case d.ch <- delivery:
-		return
-	default:
-	}
-	d.dropped.Add(1)
 	d.diag.Report(diag.Event{
 		Kind:    diag.KindUnexpectedAPDU,
 		Message: "EventDispatcher overflow",
-		Fields:  map[string]any{"dropped_total": d.dropped.Load(), "policy": d.cfg.Overflow},
+		Fields:  map[string]any{"dropped_total": total, "policy": d.cfg.Overflow},
 	})
+}
+
+// enqueue queues delivery under d.mu, applying the overflow policy, and
+// reports whether a delivery was dropped and the drops so far.
+func (d *eventDispatcher) enqueue(delivery EventNotificationDelivery) (dropped bool, total uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return false, 0
+	}
+	select {
+	case d.ch <- delivery:
+		return false, 0
+	default:
+	}
+	total = d.dropped.Add(1)
 	switch d.cfg.Overflow {
 	case EventOverflowDropOldest:
 		select {
@@ -98,6 +110,7 @@ func (d *eventDispatcher) publish(delivery EventNotificationDelivery) {
 	case EventOverflowDropNewest:
 		// Drop the new delivery.
 	}
+	return true, total
 }
 
 func (d *eventDispatcher) close() {

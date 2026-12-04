@@ -82,6 +82,9 @@ func (s *Server) atomicWriteFile(ctx context.Context, req *apdu.ConfirmedRequest
 		if err := h(ctx, r.File, fileWrite(r)); err != nil {
 			return fail(err)
 		}
+		if s.late(ctx, "BeforeWrite", false) {
+			return fail(errLateHook)
+		}
 	}
 	var at int32
 	if r.Access == service.FileAccessStream {

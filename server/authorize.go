@@ -10,6 +10,7 @@ import (
 	"github.com/otfabric/go-bacnet/apdu"
 	"github.com/otfabric/go-bacnet/bvlc"
 	"github.com/otfabric/go-bacnet/internal/clock"
+	"github.com/otfabric/go-bacnet/internal/diag"
 	"github.com/otfabric/go-bacnet/service"
 )
 
@@ -273,4 +274,48 @@ func (e *privateTransferError) encode() ([]byte, error) {
 		body, err = bacnet.AppendContextUnsigned(body, 2, uint64(e.number))
 	}
 	return body, err
+}
+
+// errLateHook is the refusal of a write, delete or other change whose hook
+// allowed it after the request's deadline or after Close: the change is not
+// applied. It matches ErrLateDecision and is answered with
+// services/service-request-denied.
+var errLateHook error = lateHookError{}
+
+type lateHookError struct{}
+
+func (lateHookError) Error() string { return ErrLateDecision.Error() }
+
+func (lateHookError) Is(target error) bool { return target == ErrLateDecision }
+
+func (lateHookError) As(target any) bool {
+	if e, ok := target.(**bacnet.ErrorResponse); ok {
+		*e = &bacnet.ErrorResponse{Class: bacnet.ErrorClassServices, Code: bacnet.ErrorCodeServiceRequestDenied}
+		return true
+	}
+	return false
+}
+
+// late reports whether the hook named name, which has just returned for the
+// request whose context ctx is, returned after that request's deadline or
+// after Close. Its result is then discarded: what it allowed is not
+// applied, and what it did is not acknowledged. A diagnostic of kind
+// "transaction" says so; uncertain is true for a hook whose own action
+// (a reinitialization, a text message, a private transfer) may have
+// happened.
+func (s *Server) late(ctx context.Context, name string, uncertain bool) bool {
+	if ctx.Err() == nil && !s.closed.Load() {
+		return false
+	}
+	fields := map[string]any{"callback": name, "uncertain": uncertain}
+	if id, ok := RequestIDOf(ctx); ok {
+		fields["request_id"] = id
+	}
+	if s.closed.Load() {
+		fields["reason"] = "closed"
+	} else {
+		fields["reason"] = ctx.Err().Error()
+	}
+	s.report(diag.KindTransaction, "late result of a hook discarded", fields)
+	return true
 }

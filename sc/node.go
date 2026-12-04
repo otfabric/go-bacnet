@@ -19,6 +19,7 @@ import (
 	"github.com/otfabric/go-bacnet/bip"
 	"github.com/otfabric/go-bacnet/bvlc"
 	"github.com/otfabric/go-bacnet/internal/bvlcsc"
+	"github.com/otfabric/go-bacnet/internal/goid"
 )
 
 // Defaults of NodeConfig.
@@ -110,7 +111,8 @@ type NodeConfig struct {
 	// malformed messages, receive limits) or the caller of Send (send
 	// limits). It must return at once; what it delays is that goroutine.
 	// Its return, a panic or runtime.Goexit in it, and a change to its
-	// argument change nothing the node does. Facts are not queued.
+	// argument change nothing the node does. Facts are not queued. It may
+	// call Close (Node.Close).
 	Observer func(Fact)
 
 	// Rand is the source of Random-48 VMACs; crypto/rand.Reader when nil.
@@ -259,14 +261,23 @@ type Node struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	done   chan struct{}
-	// wg counts the goroutines that end a replaced failover connection.
-	wg sync.WaitGroup
+	// gr counts the node's goroutines: the hub connector, each hub
+	// connection's reader, heartbeat and writer, and those that end a
+	// replaced failover connection. Close waits for them, but for the one
+	// it is called on.
+	gr goid.Group
+
+	// connector is the hub connector's share of gr: Close called on it
+	// ends the hub connections, which the connector would end.
+	connectorShare atomic.Pointer[goid.Share]
 
 	ids   atomic.Uint64
 	msgID atomic.Uint32
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// peers are the hub connections the connector opened that may not
+	// have ended yet.
+	peers   []*peer
 	vmac    VMAC
 	cur     *peer
 	status  HubStatus
@@ -293,15 +304,14 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		tls:     tlsCfg,
 		roots:   tlsCfg.RootCAs,
 		now:     clock(tlsCfg.Time),
-		obs:     observer(cfg.Observer),
 		ctx:     ctx,
 		cancel:  cancel,
-		done:    make(chan struct{}),
 		vmac:    v,
 		changed: make(chan struct{}),
 		recv:    make(chan bip.InboundPacket, cfg.ReceiveQueue),
 	}
-	go n.connector()
+	n.obs = observer{fn: cfg.Observer, gr: &n.gr}
+	n.gr.Go(n.connector)
 	return n, nil
 }
 
@@ -342,21 +352,39 @@ func (n *Node) WaitConnected(ctx context.Context) error {
 }
 
 // Close disconnects the hub connection (Disconnect-Request, then waits up
-// to the disconnect wait timeout for its answer) and stops the node.
+// to the disconnect wait timeout for its answer), stops the node and waits
+// for its goroutines. It is idempotent; every call returns once the node is
+// closed.
+//
+// Close may be called from the application's code that the node runs: the
+// Observer, the Dialer, the Conn or VerifyOptions.Revoked. It then waits for
+// every goroutine of the node but the one it was called on, and returns.
+// That goroutine ends by itself once the code that called Close returns.
 func (n *Node) Close() error {
+	// On one of the node's own goroutines: give its count back first, so
+	// that the wait below (in this call or in a Close that is already
+	// waiting) does not include it.
+	sh := n.gr.Release()
 	n.mu.Lock()
-	if n.closed {
-		n.mu.Unlock()
-		<-n.done
-		return nil
+	if !n.closed {
+		n.closed = true
+		close(n.changed)
+		n.changed = make(chan struct{})
 	}
-	n.closed = true
-	close(n.changed)
-	n.changed = make(chan struct{})
+	var peers []*peer
+	if sh != nil && sh == n.connectorShare.Load() {
+		// Called on the connector, which cannot disconnect while it
+		// waits for this call: the hub connections end at once, without
+		// a Disconnect-Request.
+		peers = n.peers
+	}
 	n.mu.Unlock()
+	for _, p := range peers {
+		p.end(nil)
+	}
+	n.gr.Stop()
 	n.cancel()
-	<-n.done
-	n.wg.Wait()
+	n.gr.Wait()
 	return nil
 }
 
@@ -374,7 +402,7 @@ func (n *Node) nextMsgID() uint16 { return uint16(n.msgID.Add(1)) }
 // to the primary hub function when it can, to the failover hub function
 // while it cannot, retrying the primary meanwhile.
 func (n *Node) connector() {
-	defer close(n.done)
+	n.connectorShare.Store(n.gr.Current())
 	delay := n.cfg.Reconnect
 	for n.ctx.Err() == nil {
 		if p := n.connect(n.cfg.PrimaryHubURI); p != nil {
@@ -415,8 +443,7 @@ func (n *Node) wait(d time.Duration) {
 // serve runs an established hub connection until it ends.
 func (n *Node) serve(p *peer, st HubStatus) {
 	n.setCurrent(p, st)
-	go n.heartbeat(p)
-	go n.read(p)
+	n.run(p)
 	select {
 	case <-p.ctx.Done():
 	case <-n.ctx.Done():
@@ -431,8 +458,7 @@ func (n *Node) serve(p *peer, st HubStatus) {
 // meanwhile; nil when the failover connection ended first.
 func (n *Node) serveFailover(p *peer) *peer {
 	n.setCurrent(p, HubFailover)
-	go n.heartbeat(p)
-	go n.read(p)
+	n.run(p)
 	var primary *peer
 	delay := n.cfg.Reconnect
 	t := time.NewTimer(delay)
@@ -458,13 +484,30 @@ func (n *Node) serveFailover(p *peer) *peer {
 	// The primary hub connection is restored: the failover one is
 	// terminated (AB.5.2), while the primary one is served.
 	n.setCurrent(primary, HubPrimary)
-	n.wg.Add(1)
-	go func() {
-		defer n.wg.Done()
+	n.retire(p)
+	return primary
+}
+
+// retire ends the failover connection p, which the primary one replaced,
+// on a goroutine of its own. Once Close was called on the goroutine that
+// calls retire, it ends p at once, without a Disconnect-Request.
+func (n *Node) retire(p *peer) {
+	if !n.gr.GoFrom(func() {
 		n.disconnect(p)
 		n.obs.observe(Fact{Kind: FactClosed, Conn: p.info, Err: p.reason()})
-	}()
-	return primary
+	}) {
+		p.end(nil)
+		n.obs.observe(Fact{Kind: FactClosed, Conn: p.info, Err: p.reason()})
+	}
+}
+
+// run starts the heartbeat and the reader of the hub connection p. A
+// Close that has begun waits for them too; once Close was called on the
+// goroutine that calls run they are not started, and p ends at once.
+func (n *Node) run(p *peer) {
+	if !n.gr.GoFrom(func() { n.heartbeat(p) }) || !n.gr.GoFrom(func() { n.read(p) }) {
+		p.end(nil)
+	}
 }
 
 // closedHub records the end of the current hub connection p.
@@ -513,7 +556,8 @@ func (n *Node) connect(uri string) *peer {
 		return nil
 	}
 	info.PeerCertificate = cert
-	p := newPeer(conn, info, n.cfg.SendQueue, n.cfg.WriteTimeout)
+	p := newPeer(conn, info, n.cfg.SendQueue, n.cfg.WriteTimeout, &n.gr)
+	n.track(p)
 	vmac := n.VMAC()
 	id := n.nextMsgID()
 	var opts []bvlcsc.HeaderOption
@@ -575,6 +619,15 @@ func (n *Node) connect(uri string) *peer {
 			// Nothing else is exchanged before CONNECTED; discarded.
 		}
 	}
+}
+
+// track records p among the node's hub connections, and forgets those
+// that ended.
+func (n *Node) track(p *peer) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.peers = slices.DeleteFunc(n.peers, func(q *peer) bool { return q.ctx.Err() != nil })
+	n.peers = append(n.peers, p)
 }
 
 // newVMAC chooses a new Random-48 VMAC after a collision (AB.6.2.2, H.7.X).

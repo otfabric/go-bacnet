@@ -460,7 +460,16 @@ String returns the kind's name.
 
 ```go
 type Hub struct {
-	// contains filtered or unexported fields
+
+	// gr counts the hub's goroutines: the accept loop, each connection's
+	// serve goroutine, reader, idle timer and writer, and those that end
+	// a replaced connection. Close waits for them, but for the one it is
+	// called on.
+
+	// owner is the connection each serve goroutine runs, by its share of
+	// gr: Close called on that goroutine ends the connection, which the
+	// goroutine would end.
+
 }
 ```
 
@@ -489,6 +498,8 @@ func (h *Hub) Close() error
 ```
 
 Close stops accepting, disconnects every node (Disconnect-Request, then the Disconnect-ACK or the disconnect wait timeout) and returns when every goroutine of the hub has ended.
+
+Close may be called from the application's code that the hub runs: Admit, the Observer, the Conn or VerifyOptions.Revoked. It then waits for every goroutine of the hub but the one it was called on, and returns. That goroutine ends by itself once the code that called Close returns.
 
 #### func (Hub) Connections
 
@@ -532,7 +543,9 @@ type HubConfig struct {
 	// arrived, before the duplicate checks of AB.6.2.3. A non-nil error,
 	// a panic or runtime.Goexit, or an answer after ctx ended (the connect
 	// wait timeout, Close) refuses the connection: it is closed without a
-	// Connect-Accept (ErrRefused). Nil admits every such connection.
+	// Connect-Accept (ErrRefused). Nil admits every such connection. It
+	// runs on the connection's serve goroutine and may call Close
+	// (Hub.Close).
 	Admit func(ctx context.Context, peer ConnInfo) error
 
 	// ConnectWait bounds the wait for the Connect-Request, and the
@@ -668,7 +681,16 @@ func (e *NAKError) Error() string
 ```go
 type Node struct {
 
-	// wg counts the goroutines that end a replaced failover connection.
+	// gr counts the node's goroutines: the hub connector, each hub
+	// connection's reader, heartbeat and writer, and those that end a
+	// replaced failover connection. Close waits for them, but for the one
+	// it is called on.
+
+	// connector is the hub connector's share of gr: Close called on it
+	// ends the hub connections, which the connector would end.
+
+	// peers are the hub connections the connector opened that may not
+	// have ended yet.
 
 	// closed and replaced when cur or status changes
 
@@ -693,7 +715,9 @@ NewNode validates cfg and starts the node's hub connector, which connects to the
 func (n *Node) Close() error
 ```
 
-Close disconnects the hub connection (Disconnect-Request, then waits up to the disconnect wait timeout for its answer) and stops the node.
+Close disconnects the hub connection (Disconnect-Request, then waits up to the disconnect wait timeout for its answer), stops the node and waits for its goroutines. It is idempotent; every call returns once the node is closed.
+
+Close may be called from the application's code that the node runs: the Observer, the Dialer, the Conn or VerifyOptions.Revoked. It then waits for every goroutine of the node but the one it was called on, and returns. That goroutine ends by itself once the code that called Close returns.
 
 #### func (Node) Local
 
@@ -807,7 +831,8 @@ type NodeConfig struct {
 	// malformed messages, receive limits) or the caller of Send (send
 	// limits). It must return at once; what it delays is that goroutine.
 	// Its return, a panic or runtime.Goexit in it, and a change to its
-	// argument change nothing the node does. Facts are not queued.
+	// argument change nothing the node does. Facts are not queued. It may
+	// call Close (Node.Close).
 	Observer func(Fact)
 
 	// Rand is the source of Random-48 VMACs; crypto/rand.Reader when nil.

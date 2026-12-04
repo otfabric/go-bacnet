@@ -414,7 +414,7 @@ func TestHubQueues(t *testing.T) {
 		var f facts
 		h := mustHub(t, hubConfig(p, newPipeListener(), &f))
 		full := func(id uint64) *peer {
-			q := newPeer(newStuckConn(), ConnInfo{ID: id, PeerVMAC: vmacA}, 1, time.Hour)
+			q := newPeer(newStuckConn(), ConnInfo{ID: id, PeerVMAC: vmacA}, 1, time.Hour, nil)
 			q.send([]byte{1})
 			synctest.Wait()
 			q.send([]byte{2})
@@ -454,7 +454,7 @@ func TestHubQueues(t *testing.T) {
 		delete(h.byVMAC, vmacA)
 		h.mu.Unlock()
 		// A NAK answering the hub's Disconnect-Request ends it.
-		q = newPeer(newStuckConn(), ConnInfo{ID: 4}, 4, time.Hour)
+		q = newPeer(newStuckConn(), ConnInfo{ID: 4}, 4, time.Hour, nil)
 		q.localReason = ErrReplaced
 		q.disconnecting.Store(true)
 		nak, _ := bvlcsc.Result{ResultFor: bvlcsc.FunctionDisconnectRequest, Code: bvlcsc.ResultNAK, ErrorClass: 7, ErrorCode: 1}.Append(nil)
@@ -463,7 +463,7 @@ func TestHubQueues(t *testing.T) {
 			t.Fatal(q.reason())
 		}
 		// A malformed broadcast is not answered.
-		q = newPeer(newStuckConn(), ConnInfo{ID: 5}, 4, time.Hour)
+		q = newPeer(newStuckConn(), ConnInfo{ID: 5}, 4, time.Hour, nil)
 		defer q.fail(nil)
 		h.handle(q, []byte{0x01, 0x04, 0x00, 0x0D, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x02})
 		if len(q.out) != 0 || len(f.of(FactNAKSent)) != 1 {

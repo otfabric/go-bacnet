@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/otfabric/go-bacnet/internal/bvlcsc"
+	"github.com/otfabric/go-bacnet/internal/goid"
 )
 
 // peer is the local end of one BACnet/SC connection (AB.6): the transport
@@ -56,10 +57,13 @@ type outbound struct {
 	err   error
 }
 
-// newPeer starts the writer of conn. The connection has a lifetime of its
-// own: the node ends it with end or fail (for a local
-// disconnection, after the Disconnect-Request is written).
-func newPeer(conn Conn, info ConnInfo, queue int, writeTimeout time.Duration) *peer {
+// newPeer starts the writer of conn, counted in gr (nil: uncounted, for
+// tests). The connection has a lifetime of its own: the node ends it with
+// end or fail (for a local disconnection, after the Disconnect-Request is
+// written). Once gr is stopped a writer is started only for a goroutine of
+// gr that still holds its count (goid.Group.GoFrom); otherwise what is
+// queued is not written, and writerDone is closed at once.
+func newPeer(conn Conn, info ConnInfo, queue int, writeTimeout time.Duration, gr *goid.Group) *peer {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &peer{
 		conn:         conn,
@@ -72,7 +76,12 @@ func newPeer(conn Conn, info ConnInfo, queue int, writeTimeout time.Duration) *p
 		ended:        make(chan struct{}),
 	}
 	p.touch()
-	go p.writer()
+	switch {
+	case gr == nil:
+		go p.writer()
+	case !gr.GoFrom(p.writer):
+		close(p.writerDone)
+	}
 	return p
 }
 

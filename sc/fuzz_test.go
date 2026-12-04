@@ -52,7 +52,7 @@ func FuzzNodeHandle(f *testing.F) {
 	f.Cleanup(func() { _ = n.Close() })
 	f.Fuzz(func(t *testing.T, b []byte) {
 		c := &sinkConn{stuckConn: *newStuckConn()}
-		q := newPeer(c, ConnInfo{PeerVMAC: hubVMAC}, 4, time.Hour)
+		q := newPeer(c, ConnInfo{PeerVMAC: hubVMAC}, 4, time.Hour, nil)
 		defer q.fail(nil)
 		n.handle(q, b)
 		for {

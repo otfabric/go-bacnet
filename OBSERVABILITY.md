@@ -86,7 +86,7 @@ tag number. They do not include the offending octets.
 goroutine that noticed the condition**, in most cases the receive loop:
 
 - return promptly: a slow callback delays every response the client is waiting for;
-- do not call methods of the same `Client` from the callback;
+- do not call methods of the same `Client` that wait for an answer from the callback (a `Subscription.Close` waits for the cancellation's answer, which the receive loop cannot read while it runs the callback, until the APDU timeout); `Client.Close` waits for the receive loop, so call it on another goroutine;
 - expect concurrent calls, since timers and request goroutines also report.
 
 Each runs on a goroutine of its own while the goroutine that noticed the
@@ -121,10 +121,10 @@ diagnostics report what no answer shows.
 | Kind | Log level | Reported when |
 |---|---|---|
 | `transport` | Warn | The socket failed to receive (the server retries with backoff, 10 ms doubling to 1 s) or a send failed |
-| `queue_drop` | Warn | A confirmed request was answered with Abort out-of-resources, or an unconfirmed one dropped, because every worker was busy and the queue full |
+| `queue_drop` | Warn | A confirmed request was answered with Abort out-of-resources, or an unconfirmed one dropped, because every worker was busy and the queue full; a confirmed request was dropped unanswered because it waited in the queue for its whole APDU timeout ("confirmed request dropped: its APDU timeout passed in the queue") |
 | `malformed` | Debug | A datagram failed BVLC, NPDU or APDU decoding and was dropped |
 | `bvlc` | Debug | A datagram from a non-IPv4 node was discarded |
-| `transaction` | Debug | A repeated request was dropped while executing; a segmented reply ended without completing (timeout, requester Abort, send failure) |
+| `transaction` | Debug | A repeated request was dropped while executing; a segmented reply ended without completing (timeout, requester Abort, send failure); a hook returned after its request's deadline or after `Close`, and its result was discarded ("late result of a hook discarded"; fields `callback`, `reason` (`closed` or the context's error), `uncertain` (true when the hook's own action, a reinitialization, text message or private transfer, may have happened) and `request_id`) |
 | `cov` | Debug | A COV notification could not be encoded, was larger than the maximum APDU and not sent, or a confirmed one failed |
 | `event` | Debug | An event was not reported (no Notification Class; recipient not bound, with or without a new Who-Is; no router known for a remote-station recipient of a confirmed notification; confirmed notification to a broadcast recipient) or a confirmed notification failed, which includes one dropped because its destination already has eight (`WithRecipientLimits`) confirmed requests of the server waiting for an answer |
 | `wrong_service` | Debug | An ACK or Error for another service than the pending request of that invoke ID was dropped |
