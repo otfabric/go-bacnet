@@ -96,7 +96,17 @@ SubscribeCOVPropertyMultiple holds at most as many references as fit one
 notification), the FDT (`bbmd.Config.MaxForeignDevices`, default 128),
 segments per message (`WithSegmentation`), segmented requests being
 reassembled and segmented replies being sent, in total and per origin
-(`WithSegmentLimits`), and the decode limits below (`WithDecodeLimits`).
+(`WithSegmentLimits`), the link goroutine's queue for the BBMD, the
+`Authorizer` of BVLC functions and network layer messages and the route
+decision (64 datagrams, of which one source, an IPv4 address whatever the
+port, holds at most 8, queued or running, so that it takes 8 sources to
+fill it; [API.md](API.md#hooks)), and the decode limits below
+(`WithDecodeLimits`). The source of the link goroutine's share is the
+datagram's UDP source address, which a sender on the path or one that
+forges source addresses chooses: the share binds the senders that do not
+forge their address, and the queue's bound of 64 caps the others. Over
+BACnet/SC the source is the address the server sees for the originating
+VMAC (its first four octets), which the node chose.
 A reply is built against the requester's reply budget and stops once it
 exceeds it (ReadPropertyMultiple, Active_COV_Subscriptions,
 GetEventInformation). A segmented reply runs off the request workers and

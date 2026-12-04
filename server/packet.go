@@ -34,8 +34,9 @@ type BBMD interface {
 // WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the
 // server's link goroutine, in the order the datagrams arrived, and not on
 // the receive loop; a broadcast it delivers is served from there. With the
-// link goroutine held and its queue full, a BVLC function that has a NAK
-// is answered with it and a broadcast is dropped (see Authorizer).
+// link goroutine held and its queue full, or the sender's address holding
+// its share of it, a BVLC function that has a NAK is answered with it and
+// a broadcast is dropped (see Authorizer).
 func WithBBMD(b BBMD) Option { return func(c *config) { c.bbmd = b } }
 
 // peer identifies where a request came from and where the reply goes.
@@ -148,8 +149,8 @@ func (s *Server) handleNPDU(payload []byte, p peer, onLink bool) {
 			decide()
 		} else {
 			data = bytes.Clone(data)
-			if !s.toLink(decide) {
-				s.linkBusy("network layer message", Request{Kind: RequestNetwork, Message: npdu.NetMsgIAmRouterToNetwork, Requester: p.requester(), Broadcast: p.broadcast})
+			if queued, overShare := s.toLink(p.immediate, decide); !queued {
+				s.linkBusy("network layer message", Request{Kind: RequestNetwork, Message: npdu.NetMsgIAmRouterToNetwork, Requester: p.requester(), Broadcast: p.broadcast}, overShare)
 			}
 		}
 		return // not a router: nothing more is done with it
@@ -192,11 +193,13 @@ func (s *Server) handleNPDU(payload []byte, p peer, onLink bool) {
 }
 
 // bbmdOnLink runs handle, the BBMD's part of msg from the B/IP node from,
-// on the link goroutine. When its queue is full, a function that has a NAK
-// is answered with it and a broadcast is dropped, both reported.
+// on the link goroutine. When its queue is full, or from's source holds its
+// share of it, a function that has a NAK is answered with it and a
+// broadcast is dropped, both reported (linkBusy).
 func (s *Server) bbmdOnLink(msg bvlc.Message, from bip.Endpoint, handle func(bvlc.Message)) {
 	msg.Payload = bytes.Clone(msg.Payload) // the transport's buffer is not kept
-	if s.toLink(func() { handle(msg) }) {
+	queued, overShare := s.toLink(from, func() { handle(msg) })
+	if queued {
 		return
 	}
 	r := Request{Kind: RequestBVLC, Function: msg.Function, Requester: Requester{Endpoint: from, Via: from}}
@@ -205,7 +208,7 @@ func (s *Server) bbmdOnLink(msg bvlc.Message, from bip.Endpoint, handle func(bvl
 		r.Broadcast = true
 	default:
 	}
-	s.linkBusy("BVLC message", r)
+	s.linkBusy("BVLC message", r, overShare)
 	switch msg.Function {
 	case bvlc.FunctionForwardedNPDU, bvlc.FunctionOriginalBroadcastNPDU:
 	default:

@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -60,7 +61,9 @@ type Server struct {
 	// links queues the link-layer work that asks the application's code
 	// (the BBMD, the Authorizer for BVLC and network layer messages, the
 	// route decision) for the link goroutine; nil without any of them.
-	links  chan func()
+	// share counts that work by source (linkShare).
+	links  chan linkWork
+	share  linkShares
 	closed atomic.Bool
 	once   sync.Once
 
@@ -125,7 +128,8 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 	s.unobs = func() { unCOV(); unEvents() }
 
 	if cfg.bbmd != nil || cfg.authorizer != nil || cfg.routeDecision != nil {
-		s.links = make(chan func(), linkQueue)
+		s.links = make(chan linkWork, linkQueue)
+		s.share.held = make(map[netip.Prefix]int)
 		s.loop("link goroutine", s.linkLoop)
 	}
 	s.loop("receive loop", s.receiveLoop)
@@ -321,31 +325,57 @@ func (s *Server) linkLoop() {
 		select {
 		case <-s.ctx.Done():
 			return
-		case fn := <-s.links:
+		case w := <-s.links:
 			if s.ctx.Err() != nil {
 				return
 			}
-			s.guard("link-layer handling", nil, fn)
+			s.runLink(w)
 		}
 	}
 }
 
-// toLink queues fn for the link goroutine; it reports false when the queue
-// is full or the server is closing.
-func (s *Server) toLink(fn func()) bool {
+// runLink runs w and gives its place in its source's share back, also when
+// w's code panics or calls runtime.Goexit.
+func (s *Server) runLink(w linkWork) {
+	defer s.share.release(w.src)
+	s.guard("link-layer handling", nil, w.fn)
+}
+
+// toLink queues fn, the link-layer work of a datagram from the B/IP node
+// from, for the link goroutine. It reports false when the queue is full,
+// when the server is closing, or when from's source holds its share of the
+// link goroutine's work (overShare true; such a refusal is only counted
+// here, and reported by housekeeping).
+func (s *Server) toLink(from bip.Endpoint, fn func()) (queued, overShare bool) {
 	if s.closed.Load() {
-		return false
+		return false, false
+	}
+	w := linkWork{fn: fn, src: sourceOf(from.Addr)}
+	s.share.mu.Lock()
+	defer s.share.mu.Unlock()
+	if w.src.IsValid() && s.share.held[w.src] >= linkShare {
+		s.share.refused++
+		s.share.last = w.src
+		return false, true
 	}
 	select {
-	case s.links <- fn:
-		return true
+	case s.links <- w:
+		if w.src.IsValid() {
+			s.share.held[w.src]++
+		}
+		return true, false
 	default:
-		return false
+		return false, false
 	}
 }
 
-// linkBusy reports link-layer work, what of r, refused at a full queue.
-func (s *Server) linkBusy(what string, r Request) {
+// linkBusy reports link-layer work, what of r, refused at a full queue. A
+// refusal at its source's share (overShare) is not reported here, on the
+// receive loop: toLink counted it, and housekeeping reports the count.
+func (s *Server) linkBusy(what string, r Request, overShare bool) {
+	if overShare {
+		return
+	}
 	s.report(diag.KindQueueDrop, what+" dropped: link goroutine busy", map[string]any{"kind": r.Kind.String(), "from": r.Requester.Endpoint.String()})
 	s.limitReached(context.Background(), r, ErrLinkBusy)
 }
@@ -397,6 +427,7 @@ func (s *Server) housekeeping() {
 			s.resp.expire(now)
 			s.poll(now)
 			s.guard("event detection", nil, s.events.tick)
+			s.reportShare()
 		}
 	}
 }

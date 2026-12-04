@@ -224,11 +224,11 @@ func TestLinkWorkAfterClose(t *testing.T) {
 	if err := h.s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if h.s.toLink(func() { t.Error("queued after Close") }) {
+	if queued, _ := h.s.toLink(clientEP, func() { t.Error("queued after Close") }); queued {
 		t.Fatal("queued after Close")
 	}
 	for range 20 {
-		h.s.links <- func() { t.Error("run after Close") }
+		h.s.links <- linkWork{fn: func() { t.Error("run after Close") }}
 		h.s.linkLoop() // returns: the server's context ended
 		select {
 		case <-h.s.links:

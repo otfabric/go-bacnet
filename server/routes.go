@@ -189,9 +189,9 @@ func (s *Server) learnRoute(network uint16, source bacnet.Address, p peer, annou
 	l := s.routes.learnIf(network, router, s.clock.Now(), announced, s.answerWindow(), s.cfg.routeDecision == nil)
 	if l.decide {
 		if !onLink {
-			if !s.toLink(func() { s.learnRoute(network, source, p, announced, true) }) {
+			if queued, overShare := s.toLink(p.immediate, func() { s.learnRoute(network, source, p, announced, true) }); !queued {
 				r := Request{Kind: RequestRoute, Network: network, Requester: Requester{Endpoint: p.origin, Via: p.immediate}, Broadcast: p.broadcast}
-				s.linkBusy("route decision", r)
+				s.linkBusy("route decision", r, overShare)
 			}
 			return
 		}
