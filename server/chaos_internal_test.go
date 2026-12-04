@@ -26,12 +26,17 @@ import (
 
 // The server chaos test: several requesters at once send valid requests,
 // repeats of them and junk while objects change, COV subscriptions notify
-// and event-reporting objects are created, written and deleted. Every valid request must get exactly one terminal answer for its
-// invoke ID (an ACK, Error, Reject or Abort out-of-resources), every frame
-// the server sends must parse, and Close must end every goroutine
-// (TestMain). A panic or a data race fails the run by itself (make chaos
-// runs it under -race). BACNET_CHAOS_SEED pins one seed, BACNET_CHAOS_SCALE
-// multiplies the load.
+// and event-reporting objects are created, written and deleted. Every
+// valid request, retransmitted as a requester does when its APDU timeout
+// passes, must get a terminal answer for its invoke ID (an ACK, Error,
+// Reject or Abort out-of-resources), every frame the server sends must
+// parse, and Close must end every goroutine (TestMain). A panic or a data
+// race fails the run by itself (make chaos runs it under -race).
+// BACNET_CHAOS_SEED pins one seed, BACNET_CHAOS_SCALE multiplies the load.
+
+// chaosRetransmit is the requesters' APDU timeout: a few times the
+// server's (50 ms), so that a request still executing is seldom repeated.
+const chaosRetransmit = 200 * time.Millisecond
 
 func chaosScale() int {
 	n, _ := strconv.Atoi(os.Getenv("BACNET_CHAOS_SCALE"))
@@ -270,9 +275,17 @@ func chaosPeer(t *testing.T, tr *virtual.Transport, from bip.Endpoint, inbox <-c
 			send(req) // a retransmission
 		}
 		deadline := time.After(3 * time.Second)
+		// A requester retransmits when its APDU timeout passes without an
+		// answer (clause 5.4.4): the server does not carry out a request
+		// that waited its whole APDU timeout in the queue, and serves the
+		// retransmission. One that arrives while the request executes is
+		// dropped; the answer follows.
+		retransmit := time.NewTicker(chaosRetransmit)
 	wait:
 		for {
 			select {
+			case <-retransmit.C:
+				send(req)
 			case pdu := <-inbox:
 				id, ok := invokeIDOf(pdu)
 				if !ok || id != invokeID {
@@ -287,9 +300,11 @@ func chaosPeer(t *testing.T, tr *virtual.Transport, from bip.Endpoint, inbox <-c
 				answered.Add(1)
 				break wait
 			case <-deadline:
+				retransmit.Stop()
 				return fmt.Errorf("%v invoke %d (service %d): no answer", from, invokeID, svc)
 			}
 		}
+		retransmit.Stop()
 		if rng.Intn(4) == 0 {
 			time.Sleep(time.Duration(rng.Intn(500)) * time.Microsecond)
 		}

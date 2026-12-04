@@ -36,6 +36,7 @@ Consumers in otfabric (every go.mod of the organisation that requires go-bacnet)
 - `client/close_bound_test.go`: `TestCloseFromCallback` (L10, C4: each callback kind), `TestNoCallbackAfterCloseOnItsGoroutine`, `TestCloseAbandonsCallbackThatDoesNotReturn` (C11, each callback kind), `TestCloseDrainsTheDispatcherWithinTheBound`, `TestWithCloseTimeoutMustBePositive`, `TestNothingStartedOnceCloseBegan`. `TestCallbackCallsClose`, which pinned the old hang, is removed.
 - `sc/close_bounded_test.go`: `TestNodeCloseAbandonsTheObserver`, `TestNodeCloseAbandonsTheDialer`, `TestNodeCloseAbandonsRevoked`, `TestHubCloseAbandonsAdmit`, `TestHubCloseAbandonsTheObserver`, `TestHubCloseAbandonsRevoked` (C11), `TestNothingDoneAfterAbandonment`, `TestCloseTimeoutConfig`.
 - `internal/goid`, `internal/guard`: the bounded wait, the accounting of abandoned and discarded calls, and `Describe`.
+- `TestChaosServer`: the requesters retransmit when their APDU timeout passes, as `TestQueuedRequestDeadlineFromArrival` expects of a requester. A request that waited out its APDU timeout in the queue is dropped unanswered, and on a loaded machine the test failed waiting for an answer that only a retransmission brings.
 - Each C11 test fails at v0.21.1, where `Close` does not return while the code it waits for does not; TESTING.md has the rows.
 
 ---
