@@ -13,25 +13,26 @@ import (
 
 // newDiagSink combines the optional logger and diagnostic callback into the
 // sink the client reports to. With neither, diagnostics are discarded.
-func newDiagSink(l *slog.Logger, fn func(Diagnostic)) diag.Sink {
+func newDiagSink(l *slog.Logger, fn func(Diagnostic), call func(func()) guard.Result) diag.Sink {
 	if l == nil && fn == nil {
 		return diag.Discard{}
 	}
 	// The function and the logger's handler are the application's code:
-	// each runs on a goroutine of its own (guard.Call), so one that panics
-	// or calls runtime.Goexit ends neither the client's goroutine nor the
-	// process. The function's failure goes to the logger, the handler's to
-	// nobody.
+	// each runs on a goroutine of its own (call, the client's
+	// goid.Group.CallLive), so one that panics or calls runtime.Goexit ends
+	// neither the client's goroutine nor the process, and Close may be
+	// called from it. The function's failure goes to the logger, the
+	// handler's to nobody.
 	return diag.Func(func(e diag.Event) {
 		if fn != nil {
-			if r := guard.Call(func() { fn(Diagnostic{Kind: string(e.Kind), Message: e.Message, Fields: e.Fields}) }); !r.Returned && l != nil {
+			if r := call(func() { fn(Diagnostic{Kind: string(e.Kind), Message: e.Message, Fields: e.Fields}) }); !r.Returned && !r.Abandoned && l != nil {
 				failed := diag.Event{Kind: diag.KindCallback, Message: "application code did not return normally",
 					Fields: map[string]any{"callback": "diagnostic function", "value": r.String(), "stack": string(r.Stack)}}
-				_ = guard.Call(func() { logDiag(l, failed) })
+				_ = call(func() { logDiag(l, failed) })
 			}
 		}
 		if l != nil {
-			_ = guard.Call(func() { logDiag(l, e) })
+			_ = call(func() { logDiag(l, e) })
 		}
 	})
 }

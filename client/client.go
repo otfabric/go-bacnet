@@ -20,6 +20,7 @@ import (
 	"github.com/otfabric/go-bacnet/bvlc"
 	"github.com/otfabric/go-bacnet/internal/clock"
 	"github.com/otfabric/go-bacnet/internal/diag"
+	"github.com/otfabric/go-bacnet/internal/goid"
 	"github.com/otfabric/go-bacnet/internal/link"
 	"github.com/otfabric/go-bacnet/npdu"
 )
@@ -40,7 +41,10 @@ type Client struct {
 	mu      sync.Mutex
 	closed  bool
 	closeCh chan struct{}
-	wg      sync.WaitGroup
+	// gr counts the client's goroutines for Close and runs the
+	// application's callbacks (CallLive), so that Close may be called from
+	// them and bounds its wait for them.
+	gr      *goid.Group
 	routers *routerCache
 	fd      *fdState
 	subs    *subscriptionManager
@@ -85,7 +89,8 @@ func New(opts ...Option) (*Client, error) {
 	if cfg.clock == nil {
 		cfg.clock = clock.Real{}
 	}
-	cfg.diag = newDiagSink(cfg.logger, cfg.diagFn)
+	gr := new(goid.Group)
+	cfg.diag = newDiagSink(cfg.logger, cfg.diagFn, gr.CallLive)
 	if err := validateAdvertisedMaxAPDU(cfg.advertisedMaxAPDU, cfg.limits.MaxAPDUSize); err != nil {
 		return fail(fmt.Errorf("%w: %w", bacnet.ErrInvalidConfig, err))
 	}
@@ -123,6 +128,7 @@ func New(opts ...Option) (*Client, error) {
 		diag:          cfg.diag,
 		limits:        cfg.limits,
 		closeCh:       make(chan struct{}),
+		gr:            gr,
 		routers:       newRouterCache(),
 		subs:          newSubscriptionManager(cfg.diag),
 		seg:           newSegmentReceiver(cfg.limits, cfg.diag, cfg.clock, cfg.segmentTimeout, cfg.segmentReceiveWindow),
@@ -131,14 +137,12 @@ func New(opts ...Option) (*Client, error) {
 		whoAmIHandler: cfg.whoAmIHandler,
 	}
 	if cfg.eventDispatcher != nil {
-		c.eventDispatcher = newEventDispatcher(*cfg.eventDispatcher, cfg.diag)
+		c.eventDispatcher = newEventDispatcher(*cfg.eventDispatcher, cfg.diag, gr)
 	}
 	c.fd = fd
-	c.wg.Add(1)
-	go c.recvLoop()
+	gr.Go(c.recvLoop)
 	if c.fd != nil {
-		c.wg.Add(1)
-		go c.fdLoop()
+		gr.Go(c.fdLoop)
 	}
 	return c, nil
 }
@@ -151,10 +155,25 @@ func New(opts ...Option) (*Client, error) {
 // been sent. COV subscriptions end with a Closed event and are not cancelled
 // on the devices (they lapse with their lifetime); close each Subscription
 // first to cancel it. A foreign-device registration is left to expire with
-// its TTL. Close waits for the client's goroutines, so it must not be called
-// from an EventNotification handler, a diagnostic callback, the Authorizer
-// or the observer.
+// its TTL.
+//
+// Close waits for the client's goroutines, and for the application's
+// callbacks they run (handlers, the event dispatcher's handler, the
+// Authorizer, the observer, the diagnostic function and the logger), up to
+// the close timeout (WithCloseTimeout, DefaultCloseTimeout). The event
+// dispatcher delivers what it has queued meanwhile. A callback that has not
+// returned by then is abandoned: Close returns without it, and Abandoned
+// counts it until it returns. What the dispatcher still has queued then is
+// discarded, and no callback is started any more; Abandoned counts these
+// too.
+//
+// Close may be called from such a callback. It then waits for every
+// goroutine of the client but the one that runs the callback, which ends
+// by itself once the callback returns, and starts no callback after it.
 func (c *Client) Close() error {
+	// On one of the client's goroutines: give its count back first, so
+	// that the wait below does not include it.
+	c.gr.Release()
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -163,6 +182,7 @@ func (c *Client) Close() error {
 	c.closed = true
 	close(c.closeCh)
 	c.mu.Unlock()
+	c.gr.Stop()
 
 	c.tx.abortAll(bacnet.ErrClosed)
 	c.seg.abortAll()
@@ -174,8 +194,30 @@ func (c *Client) Close() error {
 		c.eventDispatcher.close()
 	}
 	err := c.tr.Close()
-	c.wg.Wait()
+	c.gr.WaitFor(c.cfg.closeTimeout)
 	return err
+}
+
+// Abandonment is what Close left behind (Client.Abandoned).
+type Abandonment struct {
+	// Running counts the executions of the application's callbacks that
+	// Close stopped waiting for and that have not returned yet.
+	Running int
+	// Total counts the executions Close stopped waiting for, returned or
+	// not.
+	Total uint64
+	// Discarded counts the callback calls not made once Close had
+	// abandoned the client's callbacks, or after Close was called from a
+	// callback on that callback's goroutine: deliveries the event
+	// dispatcher still had queued, diagnostics, facts and handler calls.
+	Discarded uint64
+}
+
+// Abandoned reports what Close left behind. It is zero until Close has
+// returned without waiting for a callback, or skipped one.
+func (c *Client) Abandoned() Abandonment {
+	running, total, discarded := c.gr.Abandonment()
+	return Abandonment{Running: running, Total: total, Discarded: discarded}
 }
 
 // Devices returns the device observation registry snapshot.
@@ -202,7 +244,6 @@ const (
 )
 
 func (c *Client) recvLoop() {
-	defer c.wg.Done()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {

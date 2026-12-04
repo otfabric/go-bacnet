@@ -11,6 +11,7 @@ import (
 	"github.com/otfabric/go-bacnet/bip"
 	"github.com/otfabric/go-bacnet/internal/clock"
 	"github.com/otfabric/go-bacnet/internal/diag"
+	"github.com/otfabric/go-bacnet/internal/goid"
 	"github.com/otfabric/go-bacnet/internal/guard"
 	"github.com/otfabric/go-bacnet/npdu"
 )
@@ -196,7 +197,7 @@ func (c *Client) authorize(ind Indication) error {
 	ctx, cancel := clock.ContextWithTimeout(context.Background(), c.clock, c.cfg.apduTimeout)
 	defer cancel()
 	var err error
-	r := guard.Call(func() { err = a(ctx, ind) })
+	r := c.gr.CallLive(func() { err = a(ctx, ind) })
 	switch {
 	case !r.Returned:
 		c.callbackFailed("Authorizer", r)
@@ -207,7 +208,7 @@ func (c *Client) authorize(ind Indication) error {
 	if fn := c.cfg.observer; fn != nil {
 		ind.Payload = nil
 		f := Fact{Kind: FactDecided, Indication: ind, Err: err}
-		if r := guard.Call(func() { fn(f) }); !r.Returned {
+		if r := c.gr.CallLive(func() { fn(f) }); !r.Returned {
 			c.callbackFailed("observer", r)
 		}
 	}
@@ -215,19 +216,24 @@ func (c *Client) authorize(ind Indication) error {
 }
 
 // runHandler runs an application handler on a goroutine of its own
-// (guard.Call): one that panics or calls runtime.Goexit is reported with
-// msg, and the calling goroutine (the receive loop, a dispatcher worker)
-// goes on.
-func (c *Client) runHandler(msg string, fn func()) { runHandler(c.diag, msg, fn) }
+// (goid.Group.CallLive): one that panics or calls runtime.Goexit is reported
+// with msg, and the calling goroutine (the receive loop, a dispatcher
+// worker) goes on.
+func (c *Client) runHandler(msg string, fn func()) { runHandler(c.diag, c.gr, msg, fn) }
 
-func runHandler(sink diag.Sink, msg string, fn func()) {
-	if r := guard.Call(fn); !r.Returned {
+func runHandler(sink diag.Sink, gr *goid.Group, msg string, fn func()) {
+	if r := gr.CallLive(fn); !r.Returned && !r.Abandoned {
 		sink.Report(diag.Event{Kind: diag.KindUnexpectedAPDU, Message: msg, Fields: map[string]any{"panic": r.String()}})
 	}
 }
 
 // callbackFailed reports application code that did not return normally.
+// One that Close abandoned, or did not start, is counted (Abandoned), not
+// reported.
 func (c *Client) callbackFailed(name string, r guard.Result) {
+	if r.Abandoned {
+		return
+	}
 	c.diag.Report(diag.Event{
 		Kind:    diag.KindCallback,
 		Message: "application code did not return normally",

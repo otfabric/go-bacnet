@@ -13,6 +13,7 @@ import (
 	"github.com/otfabric/go-bacnet/bvlc"
 	"github.com/otfabric/go-bacnet/internal/clock"
 	"github.com/otfabric/go-bacnet/internal/diag"
+	"github.com/otfabric/go-bacnet/internal/goid"
 	"github.com/otfabric/go-bacnet/internal/virtual"
 	"github.com/otfabric/go-bacnet/service"
 )
@@ -68,10 +69,10 @@ func TestEventDispatcherPanicRecovered(t *testing.T) {
 	d := newEventDispatcher(EventDispatcherConfig{
 		Workers: 1, BufferSize: 2, Overflow: EventOverflowDropNewest,
 		Handler: func(EventNotificationDelivery) { panic("boom") },
-	}, diag.Discard{})
+	}, diag.Discard{}, new(goid.Group))
 	d.publish(EventNotificationDelivery{})
 	time.Sleep(30 * time.Millisecond)
-	d.close()
+	closeDispatcher(d)
 }
 
 func TestBVLCExchangeBusyTimeoutCancelAndDeliver(t *testing.T) {
@@ -142,11 +143,11 @@ func TestBVLCExchangeBusyTimeoutCancelAndDeliver(t *testing.T) {
 func TestEventDispatcherDefaultsAndClosedPublish(t *testing.T) {
 	d := newEventDispatcher(EventDispatcherConfig{
 		Handler: func(EventNotificationDelivery) {},
-	}, diag.Discard{})
+	}, diag.Discard{}, new(goid.Group))
 	if d.cfg.Workers != 1 || d.cfg.BufferSize != 128 {
 		t.Fatalf("defaults %#v", d.cfg)
 	}
-	d.close()
+	closeDispatcher(d)
 	d.publish(EventNotificationDelivery{}) // closed path
 }
 

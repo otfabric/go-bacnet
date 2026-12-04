@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/otfabric/go-bacnet/internal/diag"
+	"github.com/otfabric/go-bacnet/internal/goid"
 )
 
 // EventOverflowPolicy controls dispatcher queue overflow.
@@ -21,7 +22,9 @@ const (
 //
 // When unset, EventNotificationHandler remains synchronous on the receive path.
 // With Workers=1, delivery order matches enqueue order. Panic recovery is
-// always applied. Close drains or abandons the queue and stops workers.
+// always applied. Client.Close stops queueing, lets the workers deliver what
+// is queued up to the close timeout (WithCloseTimeout), and then discards
+// the rest, counted (Client.Abandoned).
 type EventDispatcherConfig struct {
 	Workers    int
 	BufferSize int
@@ -33,14 +36,16 @@ type eventDispatcher struct {
 	cfg       EventDispatcherConfig
 	ch        chan EventNotificationDelivery
 	diag      diag.Sink
-	wg        sync.WaitGroup
+	gr        *goid.Group
 	mu        sync.Mutex
 	closed    bool
 	dropped   atomic.Uint64
 	closeOnce sync.Once
 }
 
-func newEventDispatcher(cfg EventDispatcherConfig, sink diag.Sink) *eventDispatcher {
+// newEventDispatcher starts the workers as goroutines of gr, the client's,
+// so that Client.Close waits for them and bounds that wait.
+func newEventDispatcher(cfg EventDispatcherConfig, sink diag.Sink, gr *goid.Group) *eventDispatcher {
 	if cfg.Workers <= 0 {
 		cfg.Workers = 1
 	}
@@ -51,20 +56,21 @@ func newEventDispatcher(cfg EventDispatcherConfig, sink diag.Sink) *eventDispatc
 		cfg:  cfg,
 		ch:   make(chan EventNotificationDelivery, cfg.BufferSize),
 		diag: sink,
+		gr:   gr,
 	}
 	for i := 0; i < cfg.Workers; i++ {
-		d.wg.Add(1)
-		go d.loop()
+		gr.Go(d.loop)
 	}
 	return d
 }
 
+// loop delivers until the queue is closed and empty. Once the client
+// abandoned its callbacks, or Close was called from a handler on this
+// worker, the handler is no longer called: what is left is discarded,
+// counted by the client's group.
 func (d *eventDispatcher) loop() {
-	defer d.wg.Done()
 	for delivery := range d.ch {
-		if d.cfg.Handler != nil {
-			runHandler(d.diag, "EventDispatcher handler panic", func() { d.cfg.Handler(delivery) })
-		}
+		runHandler(d.diag, d.gr, "EventDispatcher handler panic", func() { d.cfg.Handler(delivery) })
 	}
 }
 
@@ -113,13 +119,14 @@ func (d *eventDispatcher) enqueue(delivery EventNotificationDelivery) (dropped b
 	return true, total
 }
 
+// close stops queueing; the workers end once the queue is empty, and the
+// client's Close waits for them.
 func (d *eventDispatcher) close() {
 	d.closeOnce.Do(func() {
 		d.mu.Lock()
 		d.closed = true
 		close(d.ch)
 		d.mu.Unlock()
-		d.wg.Wait()
 	})
 }
 

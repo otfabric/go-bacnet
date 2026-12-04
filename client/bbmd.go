@@ -324,7 +324,6 @@ func (c *Client) fdExpired(e *fdExpiry) {
 // end the registration: the BBMD may have the renewal, and has the entry of
 // the last accepted one in any case.
 func (c *Client) fdLoop() {
-	defer c.wg.Done()
 	f := c.fd
 	renewEvery := max(f.ttl/2, time.Second)
 	expiry := &fdExpiry{clk: c.clock}

@@ -18,6 +18,7 @@ import (
 	"github.com/otfabric/go-bacnet/apdu"
 	"github.com/otfabric/go-bacnet/bvlc"
 	"github.com/otfabric/go-bacnet/internal/diag"
+	"github.com/otfabric/go-bacnet/internal/goid"
 	"github.com/otfabric/go-bacnet/internal/virtual"
 	"github.com/otfabric/go-bacnet/npdu"
 	"github.com/otfabric/go-bacnet/service"
@@ -372,7 +373,7 @@ func TestNilClientDecisionPoints(t *testing.T) {
 func TestDiagnosticFunctionFailureIsLogged(t *testing.T) {
 	for _, fail := range []func(){func() { panic("diagnostic function panics") }, runtime.Goexit} {
 		var buf bytes.Buffer
-		sink := newDiagSink(slog.New(slog.NewTextHandler(&buf, nil)), func(Diagnostic) { fail() })
+		sink := newDiagSink(slog.New(slog.NewTextHandler(&buf, nil)), func(Diagnostic) { fail() }, new(goid.Group).CallLive)
 		sink.Report(diag.Event{Kind: diag.KindTransport, Message: "the diagnostic"})
 		out := buf.String()
 		if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "callback=\"diagnostic function\"") || !strings.Contains(out, "the diagnostic") {
