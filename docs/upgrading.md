@@ -4,6 +4,38 @@ What an application changes when it moves to a release with `### Breaking`
 notes in [RELEASE.md](../RELEASE.md). Releases without such notes need no
 change.
 
+## v0.21.1 to v0.22.0
+
+### `Close` waits for the application's code up to a bound
+
+`server.Server.Close`, `client.Client.Close`, `sc.Node.Close` and
+`sc.Hub.Close` no longer wait without a bound for the application's code
+that does not return. Each waits up to its close timeout (5 s by default;
+for the node and hub, after their `DisconnectWait`), then returns and
+counts what it left running in `Abandoned()`.
+
+- Code that needs longer at `Close` sets a longer bound:
+  `server.WithCloseTimeout(30*time.Second)`,
+  `client.WithCloseTimeout(30*time.Second)`,
+  `sc.NodeConfig{…, CloseTimeout: 30 * time.Second}`.
+- After `Close`, `Abandoned().Running` other than zero says that some of
+  the application's code still runs; it ends when that code returns, and
+  the server, client, node or hub no longer depends on it. What it allows
+  then is not applied, and nothing is sent for it.
+- A client whose shutdown must deliver a long event dispatcher queue sets
+  a close timeout that covers it; what is still queued at the bound is
+  discarded and counted (`Abandoned().Discarded`).
+- Code that started `Client.Close` on another goroutine to avoid a hang
+  in a callback may call it directly now.
+
+### `object.Base` does not call `Property` functions with an ended context
+
+A property's `Get`, `Set`, `GetContext` and `SetContext` are not called
+when the context of the read or write has already ended; the read or
+write fails with the context's error. An application that reads or writes
+its own objects passes a context that is still live, such as
+`context.Background()`.
+
 ## scws v0.5.0 to v0.6.0
 
 The `scws` module's release has notes of its own:

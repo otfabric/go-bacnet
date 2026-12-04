@@ -86,7 +86,7 @@ tag number. They do not include the offending octets.
 goroutine that noticed the condition**, in most cases the receive loop:
 
 - return promptly: a slow callback delays every response the client is waiting for;
-- do not call methods of the same `Client` that wait for an answer from the callback (a `Subscription.Close` waits for the cancellation's answer, which the receive loop cannot read while it runs the callback, until the APDU timeout); `Client.Close` waits for the receive loop, so call it on another goroutine;
+- do not call methods of the same `Client` that wait for an answer from the callback (a `Subscription.Close` waits for the cancellation's answer, which the receive loop cannot read while it runs the callback, until the APDU timeout); `Client.Close` may be called from the callback: it waits for every goroutine of the client but the callback's own, up to `WithCloseTimeout`;
 - expect concurrent calls, since timers and request goroutines also report.
 
 Each runs on a goroutine of its own while the goroutine that noticed the

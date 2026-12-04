@@ -142,7 +142,9 @@ one injected `Transport`), one invoke-ID space, one set of caches.
 | COV renewal, one per subscription | `SubscribeCOV…` | `Subscription.Close` or `Close` |
 | Event dispatcher workers | `New` with `WithEventDispatcher` | `Close` |
 
-`Close` waits for all of them. A request runs on the goroutine of its caller;
+`Close` waits for all of them, and for the application's callbacks they run
+up to the close timeout (`WithCloseTimeout`); a callback still running then
+is abandoned and counted (`Abandoned`). A request runs on the goroutine of its caller;
 the client starts no goroutine per request.
 
 ### A confirmed request
@@ -235,7 +237,9 @@ server on separate ports.
 | Confirmed event notification, one per confirmed recipient | a transition | answer, timeout, or `Close` |
 
 `Close` cancels the server's context, closes the transport and waits for all
-of them. Every confirmed request runs on a worker, read-only ones included;
+of them, up to the close timeout (`WithCloseTimeout`) for those that run the
+application's code; code still running then is abandoned and counted
+(`Abandoned`). Every confirmed request runs on a worker, read-only ones included;
 the receive loop only parses, classifies, and answers what needs no handler.
 When the queue is full a confirmed request is answered with Abort
 (out-of-resources) and an unconfirmed one dropped.
