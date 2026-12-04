@@ -97,11 +97,14 @@ func TestClientAllowListOverVirtualNetwork(t *testing.T) {
 // network forwards a ReadProperty from a station on network 7. The route
 // decision is asked with the router and the claimed SNET/SADR; refused,
 // the request is still answered through the router, and the decision is a
-// fact with the request's ID.
+// fact with the request's ID. The decision runs on the server's link
+// goroutine, so the answer may come before it: the test waits for the
+// fact.
 func TestServerRouteDecisionOverVirtualNetwork(t *testing.T) {
 	var mu sync.Mutex
 	var asked []server.Request
 	var facts []server.Fact
+	routeDecided := make(chan struct{}, 1)
 	routerTr := virtual.New(vRouterEP, nil, 16)
 	s, _, srvTr := virtualNet(t, []server.Option{
 		server.WithRouteDecision(func(_ context.Context, r server.Request) error {
@@ -114,6 +117,12 @@ func TestServerRouteDecisionOverVirtualNetwork(t *testing.T) {
 			mu.Lock()
 			facts = append(facts, f)
 			mu.Unlock()
+			if f.Kind == server.FactDecided && f.Request.Kind == server.RequestRoute {
+				select {
+				case routeDecided <- struct{}{}:
+				default:
+				}
+			}
 		}),
 	})
 	virtual.Link(srvTr, routerTr)
@@ -149,6 +158,11 @@ func TestServerRouteDecisionOverVirtualNetwork(t *testing.T) {
 	}
 	if pdu, err := apdu.Parse(n.APDU, bacnet.DefaultDecodeLimits()); err != nil || pdu.Type != apdu.TypeComplexACK || n.Destination != station {
 		t.Fatalf("answer %+v to %v: %v", pdu, n.Destination, err)
+	}
+	select {
+	case <-routeDecided:
+	case <-ctx.Done():
+		t.Fatal("the route was not decided")
 	}
 	mu.Lock()
 	defer mu.Unlock()
