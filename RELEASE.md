@@ -1,5 +1,24 @@
 # go-bacnet Releases
 
+## v0.21.1
+
+**Date:** 2026-12-04
+**Previous release:** v0.21.0
+
+Requires **Go 1.26+**. Interop pins unchanged. No API change. A patch release that **closes** [GHSA-p6f8-9gwr-jf42](https://github.com/otfabric/go-bacnet/security-advisories/GHSA-p6f8-9gwr-jf42): v0.21.0 moved the BBMD, the `Authorizer` of BVLC functions and network layer messages and the route decision off the receive loop onto a link goroutine with a queue of 64 datagrams, but one sender could still fill that queue alone while a decision waited, and so delay or drop the link-layer work of every other peer. Now one source holds at most an eighth of the queue.
+
+### Fixed
+
+- **One source holds at most 8 places of the link goroutine's queue** (GHSA-p6f8-9gwr-jf42). Up to v0.21.0 one sender could take all 64 places while a link-layer decision waited, and the BVLC functions, broadcasts for the BBMD, I-Am-Router-To-Network messages and routes of every other peer were refused (`ErrLinkBusy`) until the queue drained. Now the work of one source, the datagrams of one IPv4 address whatever their port (an IPv4 address mapped into IPv6 counts as the IPv4 address), holds at most 8 places, queued or running, so that it takes 8 sources to fill the queue. A source's next such work is refused as at a full queue (a BVLC function that has a NAK is answered with it, the rest is dropped), while the work of other sources is still queued. Such a refusal is counted on the receive loop, not reported there: the housekeeping goroutine reports the count once a second as one `queue_drop` diagnostic ("link-layer work dropped: its source holds its share of the link goroutine's queue", with `dropped`, `total`, `share` and `last_source`), and it is not a `FactLimit`, so that a flooding sender costs the receive loop no observer or logger call per datagram. A refusal at the full queue is reported as before. The source is the datagram's UDP source address, which a sender that forges addresses chooses: the share binds the senders that do not forge it, and the queue's bound of 64 caps the others (SECURITY.md, LIMITATIONS.md). Who notices: a deployment that queues more than 8 such datagrams from one address while a decision waits, for example a peer BBMD that forwards the broadcasts of a busy network, or the nodes behind one NAT address; see [docs/upgrading.md](docs/upgrading.md). Without a BBMD, an `Authorizer` or a route decision nothing changes.
+
+### Tests
+
+- `server/linkshare_internal_test.go`: with the link goroutine held, one source, from several ports, takes 8 places and its next registration is answered with its NAK at once, counted and reported by housekeeping as one `queue_drop` diagnostic, not as a `FactLimit` (`TestLinkShareBoundsOneSource`); another source is still queued and answered, and the first source's places are given back as its work runs (`TestLinkShareLeavesOtherSourcesServed`); 7 sources over their share, an I-Am-Router-To-Network and a route included, leave the eighth's share free, and only 8 sources fill the queue (`TestLinkShareEightSourcesFillTheQueue`). Each fails at v0.21.0.
+- `server/linkshare_source_internal_test.go`: the source of an address: an IPv4 address whatever the port, an IPv4 address mapped into IPv6 as that address, an IPv6 address by its /64 (`TestLinkShareSourceOf`); work without a valid address takes no share (`TestLinkShareWithoutSource`).
+- TESTING.md: the C5 row names the share tests.
+
+---
+
 ## v0.21.0
 
 **Date:** 2026-12-04

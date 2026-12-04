@@ -74,7 +74,7 @@ A decision grants one request: one confirmed or unconfirmed service, one BVLC fu
 
 The context carries the deadline the server gives the decision (the APDU timeout of WithTransactionOptions) and ends at Close. A decision that returns nil after its context ended or after Close refuses (ErrLateDecision). One that panics or calls runtime.Goexit refuses (ErrDecisionFailed); it runs on a goroutine of its own, so the server's goroutine goes on. While it has not returned nothing is carried out.
 
-The goroutine that waits for it: a request worker for a confirmed or unconfirmed request, so a blocking decision holds that worker (and with every worker held, requests wait in the queue and then get Abort out-of-resources); the link goroutine for a BVLC function or a network layer message, so a blocking decision there holds the link-layer work behind it (BBMD functions, network layer messages, route decisions) and not the receive loop. With the link goroutine held and its queue full (64 datagrams), the next such work is refused at once: a BVLC function that has a NAK is answered with it, a broadcast, a network layer message or a route is dropped, each reported as a FactLimit with ErrLinkBusy and a queue\_drop diagnostic.
+The goroutine that waits for it: a request worker for a confirmed or unconfirmed request, so a blocking decision holds that worker (and with every worker held, requests wait in the queue and then get Abort out-of-resources); the link goroutine for a BVLC function or a network layer message, so a blocking decision there holds the link-layer work behind it (BBMD functions, network layer messages, route decisions) and not the receive loop. With the link goroutine held and its queue full (64 datagrams), the next such work is refused at once: a BVLC function that has a NAK is answered with it, a broadcast, a network layer message or a route is dropped, each reported as a FactLimit with ErrLinkBusy and a queue\_drop diagnostic. One source holds at most 8 of those places, queued or running: the datagrams of one IPv4 address, whatever their port (an IPv4 address mapped into IPv6 counts as the IPv4 address), so that it takes 8 sources to fill the queue. A source's next such work is refused the same way while the work of other sources is still queued; that refusal is counted rather than reported on the receive loop, and the housekeeping goroutine reports the count once a second as one queue\_drop diagnostic, not as a FactLimit. A source address can be forged over UDP: the share binds the senders that do not forge it, and the queue's bound caps the others.
 
 The Request is the caller's: its Payload is borrowed for the call and must not be kept or changed.
 
@@ -156,7 +156,10 @@ const (
 	// their queue, WithWorkers), ErrLinkBusy (the link goroutine and its
 	// queue), ErrSegmentLimit (WithSegmentLimits) or ErrCOVLimit
 	// (WithCOVLimits, WithCOVReferenceLimit). It is reported when the
-	// server refuses, before the Abort, Error or NAK is sent.
+	// server refuses, before the Abort, Error or NAK is sent. Link-layer
+	// work refused at its source's share of the link goroutine's queue
+	// (see Authorizer) is not a FactLimit: it is counted, and reported once
+	// a second as a queue_drop diagnostic.
 	FactLimit
 )
 ```
@@ -243,7 +246,7 @@ WithAuthorizer installs the application's decision point (see Authorizer). Witho
 func WithBBMD(b BBMD) Option
 ```
 
-WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the server's link goroutine, in the order the datagrams arrived, and not on the receive loop; a broadcast it delivers is served from there. With the link goroutine held and its queue full, a BVLC function that has a NAK is answered with it and a broadcast is dropped (see Authorizer).
+WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the server's link goroutine, in the order the datagrams arrived, and not on the receive loop; a broadcast it delivers is served from there. With the link goroutine held and its queue full, or the sender's address holding its share of it, a BVLC function that has a NAK is answered with it and a broadcast is dropped (see Authorizer).
 
 #### func WithCOVLimits
 
@@ -591,6 +594,7 @@ type Server struct {
 	// links queues the link-layer work that asks the application's code
 	// (the BBMD, the Authorizer for BVLC and network layer messages, the
 	// route decision) for the link goroutine; nil without any of them.
+	// share counts that work by source (linkShare).
 
 	// gr counts the server's goroutines for Close, and stops new ones
 	// once Close has begun, so that none is added while Close waits.

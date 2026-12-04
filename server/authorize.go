@@ -51,7 +51,16 @@ import (
 // (64 datagrams), the next such work is refused at once: a BVLC function
 // that has a NAK is answered with it, a broadcast, a network layer message
 // or a route is dropped, each reported as a FactLimit with ErrLinkBusy and
-// a queue_drop diagnostic.
+// a queue_drop diagnostic. One source holds at most 8 of those places,
+// queued or running: the datagrams of one IPv4 address, whatever their
+// port (an IPv4 address mapped into IPv6 counts as the IPv4 address), so
+// that it takes 8 sources to fill the queue. A source's next such work is
+// refused the same way while the work of other sources is still queued;
+// that refusal is counted rather than reported on the receive loop, and
+// the housekeeping goroutine reports the count once a second as one
+// queue_drop diagnostic, not as a FactLimit. A source address can be
+// forged over UDP: the share binds the senders that do not forge it, and
+// the queue's bound caps the others.
 //
 // The Request is the caller's: its Payload is borrowed for the call and
 // must not be kept or changed.

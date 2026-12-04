@@ -50,6 +50,14 @@ I-Am-Router-To-Network (`RequestNetwork`) and the route decision
   `server.ErrLinkBusy`; an observer that switches on the errors of
   `FactLimit` adds that case.
 - `bbmd.Config.Observe` is called on the link goroutine.
+- From v0.21.1 one source, the datagrams of one IPv4 address whatever
+  their port, holds at most 8 of the 64 places, queued or running. Its
+  next such work is refused the same way while other sources' work is
+  still queued; the refusal is counted and reported once a second as one
+  `queue_drop` diagnostic, not as a `FactLimit`. A peer BBMD that forwards
+  the broadcasts of a whole network comes from one address: while a
+  decision waits, its ninth queued broadcast is dropped where v0.21.0
+  queued up to 64.
 
 ### `scws` v0.5.0
 

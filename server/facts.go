@@ -33,7 +33,10 @@ const (
 	// their queue, WithWorkers), ErrLinkBusy (the link goroutine and its
 	// queue), ErrSegmentLimit (WithSegmentLimits) or ErrCOVLimit
 	// (WithCOVLimits, WithCOVReferenceLimit). It is reported when the
-	// server refuses, before the Abort, Error or NAK is sent.
+	// server refuses, before the Abort, Error or NAK is sent. Link-layer
+	// work refused at its source's share of the link goroutine's queue
+	// (see Authorizer) is not a FactLimit: it is counted, and reported once
+	// a second as a queue_drop diagnostic.
 	FactLimit
 )
 
