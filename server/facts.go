@@ -30,9 +30,10 @@ const (
 	// sender) and, when they were read, Kind, Service and InvokeID.
 	FactMalformed
 	// FactLimit is input a limit refused: ErrWorkersBusy (the workers and
-	// their queue, WithWorkers), ErrSegmentLimit (WithSegmentLimits) or
-	// ErrCOVLimit (WithCOVLimits, WithCOVReferenceLimit). It is reported
-	// when the server refuses, before the Abort or Error is sent.
+	// their queue, WithWorkers), ErrLinkBusy (the link goroutine and its
+	// queue), ErrSegmentLimit (WithSegmentLimits) or ErrCOVLimit
+	// (WithCOVLimits, WithCOVReferenceLimit). It is reported when the
+	// server refuses, before the Abort, Error or NAK is sent.
 	FactLimit
 )
 
@@ -69,6 +70,10 @@ var (
 	ErrSegmentLimit    = errors.New("server: segmented transaction limits reached")
 	ErrCOVLimit        = errors.New("server: COV subscription limits reached")
 	ErrPasswordFailure = errors.New("server: password failure")
+	// ErrLinkBusy: the link goroutine, which runs the BBMD, the Authorizer
+	// for BVLC and network layer messages and the route decision, is busy
+	// and its queue full.
+	ErrLinkBusy = errors.New("server: link goroutine busy and its queue full")
 )
 
 // WithObserver receives the server's security-relevant facts (Fact). It

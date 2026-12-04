@@ -344,7 +344,7 @@ function with a result code gets its NAK.
 `server.ErrDecisionFailed` (the decision panicked or called
 `runtime.Goexit`), `server.ErrLateDecision` (it allowed after its context
 ended or after `Close`), and the `Fact.Err` values `server.ErrWorkersBusy`,
-`ErrSegmentLimit`, `ErrCOVLimit` and `ErrPasswordFailure` are sentinels
+`server.ErrLinkBusy` (the link goroutine and its queue full), `ErrSegmentLimit`, `ErrCOVLimit` and `ErrPasswordFailure` are sentinels
 for `errors.Is`; they reach the application in a `server.Fact`, never the
 network as text. `bbmd.ErrRegistrationsRejected`, `ErrPeerRegistration`,
 `ErrTableFull`, `ErrNotRegistered` and `ErrConfirmedBroadcast` are the

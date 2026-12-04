@@ -257,7 +257,7 @@ func TestRouteLearningAllocations(t *testing.T) {
 	h := newHarness(t)
 	n := npdu.NPDU{Version: npdu.Version1, Source: bacnet.RemoteStation(5, bacnet.MustMAC([]byte{1}))}
 	p := peer{immediate: clientEP, origin: clientEP}
-	if a := testing.AllocsPerRun(200, func() { h.s.learnRoutes(n, p) }); a != 0 {
+	if a := testing.AllocsPerRun(200, func() { h.s.learnRoutes(n, p, false) }); a != 0 {
 		t.Fatalf("%v allocations", a)
 	}
 }

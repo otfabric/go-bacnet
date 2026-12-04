@@ -6,7 +6,9 @@
 // One receive loop parses every frame. Confirmed and unconfirmed requests
 // are executed by a bounded pool of workers; the receive loop itself only
 // answers what needs no handler (Reject, Abort, repeated requests) and
-// drives segmentation. COV and event notifications are sent by the server's
+// drives segmentation. The BBMD, the Authorizer for BVLC functions and
+// network layer messages and the route decision run on a link goroutine
+// with a bounded queue of its own. COV and event notifications are sent by the server's
 // own requester, with retries for confirmed ones.
 //
 // The server is silent unless WithLogger or WithDiagnosticFunc is given,
@@ -55,6 +57,10 @@ type Server struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	jobs   chan job
+	// links queues the link-layer work that asks the application's code
+	// (the BBMD, the Authorizer for BVLC and network layer messages, the
+	// route decision) for the link goroutine; nil without any of them.
+	links  chan func()
 	closed atomic.Bool
 	once   sync.Once
 
@@ -118,6 +124,10 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 	unEvents := dev.Observe(s.events.changed)
 	s.unobs = func() { unCOV(); unEvents() }
 
+	if cfg.bbmd != nil || cfg.authorizer != nil || cfg.routeDecision != nil {
+		s.links = make(chan func(), linkQueue)
+		s.loop("link goroutine", s.linkLoop)
+	}
 	s.loop("receive loop", s.receiveLoop)
 	for i := 0; i < cfg.workers; i++ {
 		s.loop("request worker", s.worker)
@@ -297,6 +307,47 @@ func (s *Server) worker() {
 			s.guard("request handling", nil, func() { j.run(s.ctx) })
 		}
 	}
+}
+
+// linkQueue is how many datagrams' link-layer work wait for the link
+// goroutine; one more is refused (linkBusy).
+const linkQueue = 64
+
+// linkLoop runs the link-layer work that asks the application's code, one
+// after the other in the order the datagrams arrived, so that the receive
+// loop does not wait for that code.
+func (s *Server) linkLoop() {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case fn := <-s.links:
+			if s.ctx.Err() != nil {
+				return
+			}
+			s.guard("link-layer handling", nil, fn)
+		}
+	}
+}
+
+// toLink queues fn for the link goroutine; it reports false when the queue
+// is full or the server is closing.
+func (s *Server) toLink(fn func()) bool {
+	if s.closed.Load() {
+		return false
+	}
+	select {
+	case s.links <- fn:
+		return true
+	default:
+		return false
+	}
+}
+
+// linkBusy reports link-layer work, what of r, refused at a full queue.
+func (s *Server) linkBusy(what string, r Request) {
+	s.report(diag.KindQueueDrop, what+" dropped: link goroutine busy", map[string]any{"kind": r.Kind.String(), "from": r.Requester.Endpoint.String()})
+	s.limitReached(context.Background(), r, ErrLinkBusy)
 }
 
 // submit queues work for a worker; it reports false when the queue is full

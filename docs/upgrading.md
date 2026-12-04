@@ -31,6 +31,26 @@ function no longer runs it under the object's lock.
 The properties of the library's own objects keep running under the lock;
 nothing changes for an application that uses them only.
 
+### The link-layer decisions run on a link goroutine
+
+With `WithBBMD`, `WithAuthorizer` or `WithRouteDecision`, the BBMD's
+`HandleBVLC`, the `Authorizer` of a BVLC function (`RequestBVLC`) or an
+I-Am-Router-To-Network (`RequestNetwork`) and the route decision
+(`RequestRoute`) run on one link goroutine, not on the receive loop.
+
+- They run in the order their datagrams arrived, but no longer before the
+  datagrams that arrived after them on the receive loop: a unicast request
+  may be served before an earlier broadcast that the BBMD delivers, and a
+  route is recorded after the request that revealed it was served.
+- A decision that waits holds only the link-layer work behind it. With the
+  link goroutine held and 64 datagrams' work queued, the next is refused
+  at once: a BVLC function that has a NAK is answered with it, a broadcast
+  for the BBMD, an I-Am-Router-To-Network or a route is dropped. Each is a
+  `queue_drop` diagnostic and a `FactLimit` whose error is
+  `server.ErrLinkBusy`; an observer that switches on the errors of
+  `FactLimit` adds that case.
+- `bbmd.Config.Observe` is called on the link goroutine.
+
 ### `scws` v0.5.0
 
 The `scws` module's release has notes of its own:

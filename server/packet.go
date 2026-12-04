@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 
@@ -30,7 +31,11 @@ type BBMD interface {
 	LocalBroadcast(ctx context.Context, npdu []byte, send func(context.Context, bip.OutboundPacket) error)
 }
 
-// WithBBMD makes the server also act as a BBMD.
+// WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the
+// server's link goroutine, in the order the datagrams arrived, and not on
+// the receive loop; a broadcast it delivers is served from there. With the
+// link goroutine held and its queue full, a BVLC function that has a NAK
+// is answered with it and a broadcast is dropped (see Authorizer).
 func WithBBMD(b BBMD) Option { return func(c *config) { c.bbmd = b } }
 
 // peer identifies where a request came from and where the reply goes.
@@ -73,15 +78,19 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 	case bvlc.FunctionOriginalBroadcastNPDU, bvlc.FunctionForwardedNPDU, bvlc.FunctionDistributeBroadcastToNetwork:
 		p.broadcast = true
 		if s.cfg.bbmd != nil {
-			if !s.admitBVLC(msg, pkt.ImmediatePeer) {
-				return
-			}
-			deliver, origin := s.cfg.bbmd.HandleBVLC(s.ctx, msg, pkt.ImmediatePeer, s.sendPacket)
-			if !deliver {
-				return
-			}
-			p.origin = origin
-			break
+			q := p // p stays on the stack
+			s.bbmdOnLink(msg, pkt.ImmediatePeer, func(msg bvlc.Message) {
+				if !s.admitBVLC(msg, q.immediate) {
+					return
+				}
+				deliver, origin := s.cfg.bbmd.HandleBVLC(s.ctx, msg, q.immediate, s.sendPacket)
+				if !deliver {
+					return
+				}
+				q.origin = origin
+				s.handleNPDU(msg.Payload, q, true)
+			})
+			return
 		}
 		switch msg.Function {
 		case bvlc.FunctionForwardedNPDU:
@@ -95,9 +104,12 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 		bvlc.FunctionWriteBroadcastDistributionTable, bvlc.FunctionReadForeignDeviceTable,
 		bvlc.FunctionDeleteForeignDeviceTableEntry:
 		if s.cfg.bbmd != nil {
-			if s.admitBVLC(msg, pkt.ImmediatePeer) {
-				s.cfg.bbmd.HandleBVLC(s.ctx, msg, pkt.ImmediatePeer, s.sendPacket)
-			}
+			from := pkt.ImmediatePeer
+			s.bbmdOnLink(msg, from, func(msg bvlc.Message) {
+				if s.admitBVLC(msg, from) {
+					s.cfg.bbmd.HandleBVLC(s.ctx, msg, from, s.sendPacket)
+				}
+			})
 			return
 		}
 		s.bvlcResult(pkt.ImmediatePeer, nakFor(msg.Function))
@@ -107,22 +119,42 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 		// not send.
 		return
 	}
-	if !p.origin.IsValid() || len(msg.Payload) == 0 {
+	s.handleNPDU(msg.Payload, p, false)
+}
+
+// handleNPDU handles the NPDU of a datagram from p. onLink reports that it
+// runs on the link goroutine (a BBMD's delivery); on the receive loop, the
+// work that asks the application's code is queued there.
+func (s *Server) handleNPDU(payload []byte, p peer, onLink bool) {
+	if !p.origin.IsValid() || len(payload) == 0 {
 		return
 	}
-	n, _, err := npdu.Parse(msg.Payload, s.limits)
+	n, _, err := npdu.Parse(payload, s.limits)
 	if err != nil {
 		s.report(diag.KindMalformed, err.Error(), map[string]any{"from": p.origin.String()})
 		s.malformed(Request{Requester: p.requester(), Broadcast: p.broadcast}, err)
 		return
 	}
 	if n.NetworkMessage && n.NetMsgType == npdu.NetMsgIAmRouterToNetwork && s.cfg.authorizer != nil {
-		r := Request{ID: s.ids.Add(1), Kind: RequestNetwork, Message: n.NetMsgType, Requester: p.requester(), Broadcast: p.broadcast, Payload: n.NetMsgData}
-		if s.authorize(s.ctx, r) != nil {
-			return
+		data, q := n.NetMsgData, p // p stays on the stack
+		decide := func() {
+			r := Request{ID: s.ids.Add(1), Kind: RequestNetwork, Message: npdu.NetMsgIAmRouterToNetwork, Requester: q.requester(), Broadcast: q.broadcast, Payload: data}
+			if s.authorize(s.ctx, r) != nil {
+				return
+			}
+			s.learnRoutes(npdu.NPDU{NetworkMessage: true, NetMsgType: npdu.NetMsgIAmRouterToNetwork, NetMsgData: data}, q, true)
 		}
+		if onLink {
+			decide()
+		} else {
+			data = bytes.Clone(data)
+			if !s.toLink(decide) {
+				s.linkBusy("network layer message", Request{Kind: RequestNetwork, Message: npdu.NetMsgIAmRouterToNetwork, Requester: p.requester(), Broadcast: p.broadcast})
+			}
+		}
+		return // not a router: nothing more is done with it
 	}
-	s.learnRoutes(n, p)
+	s.learnRoutes(n, p, onLink)
 	if n.NetworkMessage {
 		// Not a router: network-layer messages are not served; an
 		// I-Am-Router-To-Network only fills the router table.
@@ -157,6 +189,28 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 		return
 	}
 	s.dispatch(pdu, p)
+}
+
+// bbmdOnLink runs handle, the BBMD's part of msg from the B/IP node from,
+// on the link goroutine. When its queue is full, a function that has a NAK
+// is answered with it and a broadcast is dropped, both reported.
+func (s *Server) bbmdOnLink(msg bvlc.Message, from bip.Endpoint, handle func(bvlc.Message)) {
+	msg.Payload = bytes.Clone(msg.Payload) // the transport's buffer is not kept
+	if s.toLink(func() { handle(msg) }) {
+		return
+	}
+	r := Request{Kind: RequestBVLC, Function: msg.Function, Requester: Requester{Endpoint: from, Via: from}}
+	switch msg.Function {
+	case bvlc.FunctionForwardedNPDU, bvlc.FunctionOriginalBroadcastNPDU, bvlc.FunctionDistributeBroadcastToNetwork:
+		r.Broadcast = true
+	default:
+	}
+	s.linkBusy("BVLC message", r)
+	switch msg.Function {
+	case bvlc.FunctionForwardedNPDU, bvlc.FunctionOriginalBroadcastNPDU:
+	default:
+		s.bvlcResult(from, nakFor(msg.Function))
+	}
 }
 
 // admitBVLC asks the Authorizer, when there is one, whether the BBMD may
