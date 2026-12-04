@@ -115,7 +115,7 @@ func NewTrendLog(cfg TrendLogConfig) (*TrendLog, error) {
 		}})
 	tl.define(bacnet.PropertyStopWhenFull, &Property{Required: true, Value: bacnet.BoolValue(cfg.StopWhenFull)})
 	tl.define(bacnet.PropertyBufferSize, &Property{Required: true, Value: bacnet.UnsignedValue(uint64(cfg.BufferSize))})
-	tl.define(bacnet.PropertyLogBuffer, &Property{Required: true, Get: func() bacnet.ApplicationValue { return bacnet.ApplicationValue{} }})
+	tl.define(bacnet.PropertyLogBuffer, &Property{Required: true})
 	tl.define(bacnet.PropertyRecordCount, &Property{Required: true, Writable: true,
 		Get: func() bacnet.ApplicationValue { return bacnet.UnsignedValue(uint64(len(tl.records))) },
 		Set: func(w Write) ([]bacnet.PropertyIdentifier, error) {
