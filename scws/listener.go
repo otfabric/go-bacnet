@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -26,6 +27,8 @@ const (
 	DefaultHandshakeTimeout = 10 * time.Second
 	// DefaultAcceptQueue bounds the connections waiting for Accept.
 	DefaultAcceptQueue = 16
+	// DefaultMaxHandshakes bounds the connections in their opening.
+	DefaultMaxHandshakes = 64
 )
 
 // ErrListenerClosed is Accept on a closed acceptor.
@@ -44,10 +47,46 @@ type Listener struct {
 	// that wait for Accept; one more is closed with status 1013. Default
 	// DefaultAcceptQueue.
 	AcceptQueue int
-	// CloseTimeout bounds the closing handshake of a connection. Default
+	// CloseTimeout bounds the closing handshake of a connection, and the
+	// wait of Close for the connections in their opening. Default
 	// DefaultCloseTimeout.
 	CloseTimeout time.Duration
+	// MaxHandshakes bounds the connections in their opening: from the TCP
+	// accept until the goroutine that runs their TLS handshake (the TLS
+	// configuration's callbacks included) and their upgrade request has
+	// ended, which may be after the connection was closed. One more is
+	// closed at once, before its TLS handshake, and counted
+	// (Stats.Refused). Default DefaultMaxHandshakes.
+	MaxHandshakes int
+	// Stats, when set, counts what the acceptors Listen returns do; they
+	// share it.
+	Stats *Stats
 }
+
+// Stats are the counters of a Listener. The zero value is ready to use;
+// its methods may be called at any time.
+type Stats struct {
+	opening        atomic.Int64
+	refused        atomic.Uint64
+	abandoned      atomic.Int64
+	abandonedTotal atomic.Uint64
+}
+
+// Opening returns the connections in their opening now.
+func (s *Stats) Opening() int { return int(s.opening.Load()) }
+
+// Refused returns the connections closed at once because MaxHandshakes
+// were in their opening.
+func (s *Stats) Refused() uint64 { return s.refused.Load() }
+
+// Abandoned returns the openings Close stopped waiting for that have not
+// ended yet: their goroutine was still in the TLS configuration's
+// callbacks after CloseTimeout. Each ends when its callback returns.
+func (s *Stats) Abandoned() int { return int(s.abandoned.Load()) }
+
+// AbandonedTotal returns the openings Close stopped waiting for, ended or
+// not.
+func (s *Stats) AbandonedTotal() uint64 { return s.abandonedTotal.Load() }
 
 var _ sc.Listener = Listener{}
 
@@ -72,16 +111,28 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 	if ct <= 0 {
 		ct = DefaultCloseTimeout
 	}
+	maxOpen := l.MaxHandshakes
+	if maxOpen <= 0 {
+		maxOpen = DefaultMaxHandshakes
+	}
+	stats := l.Stats
+	if stats == nil {
+		stats = new(Stats)
+	}
 	ln, err := net.Listen("tcp", l.Address)
 	if err != nil {
 		return nil, err
 	}
 	a := &acceptor{
-		ln:     ln,
-		conns:  make(chan *conn, q),
-		closed: make(chan struct{}),
-		req:    r,
-		ct:     ct,
+		ln:      ln,
+		conns:   make(chan *conn, q),
+		closed:  make(chan struct{}),
+		served:  make(chan struct{}),
+		req:     r,
+		ct:      ct,
+		maxOpen: maxOpen,
+		stats:   stats,
+		opening: map[*openingConn]struct{}{},
 	}
 	// No ALPN on the accepting side: a client's protocol list is not
 	// negotiated, so that a client offering one this side does not know is
@@ -95,23 +146,153 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 		Handler:           http.HandlerFunc(a.upgrade),
 		ReadHeaderTimeout: hs,
 		ErrorLog:          log.New(io.Discard, "", 0),
+		ConnState:         a.connState,
 	}
-	go func() { _ = a.srv.Serve(tls.NewListener(ln, cfg)) }()
+	go func() {
+		defer close(a.served)
+		_ = a.srv.Serve(tls.NewListener(openingListener{ln, a}, cfg))
+	}()
 	return a, nil
 }
 
 type acceptor struct {
-	ln     net.Listener
-	srv    *http.Server
-	conns  chan *conn
-	closed chan struct{}
-	mu     sync.Mutex
-	done   bool
-	req    sc.ListenRequest
-	ct     time.Duration
+	ln      net.Listener
+	srv     *http.Server
+	conns   chan *conn
+	closed  chan struct{}
+	served  chan struct{} // closed when the goroutine of srv.Serve ended
+	req     sc.ListenRequest
+	ct      time.Duration
+	maxOpen int
+	stats   *Stats
+
+	mu   sync.Mutex
+	done bool
+	// opening holds the connections in their opening; abandoned is how
+	// many of them Close stopped waiting for. idle, when set, is closed
+	// once opening is empty.
+	opening   map[*openingConn]struct{}
+	abandoned int
+	idle      chan struct{}
+}
+
+// openingListener counts each connection it accepts as in its opening,
+// and closes one more than the acceptor's bound at once.
+type openingListener struct {
+	net.Listener
+	a *acceptor
+}
+
+func (l openingListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if oc := l.a.open(c); oc != nil {
+			return oc, nil
+		}
+		_ = c.Close()
+	}
+}
+
+// openingConn is a connection in its opening until ended is called, on
+// the goroutine that serves it, when that goroutine is done with it.
+type openingConn struct {
+	net.Conn
+	a    *acceptor
+	once sync.Once
+}
+
+func (c *openingConn) ended() { c.once.Do(func() { c.a.end(c) }) }
+
+// open counts c as in its opening; nil when the bound is reached or the
+// acceptor is closed.
+func (a *acceptor) open(c net.Conn) *openingConn {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.done {
+		return nil
+	}
+	if len(a.opening) >= a.maxOpen {
+		a.stats.refused.Add(1)
+		return nil
+	}
+	oc := &openingConn{Conn: c, a: a}
+	a.opening[oc] = struct{}{}
+	a.stats.opening.Add(1)
+	return oc
+}
+
+func (a *acceptor) end(c *openingConn) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.opening, c)
+	a.stats.opening.Add(-1)
+	if a.abandoned > 0 {
+		a.abandoned--
+		a.stats.abandoned.Add(-1)
+	}
+	if len(a.opening) == 0 && a.idle != nil {
+		close(a.idle)
+		a.idle = nil
+	}
+}
+
+// ended ends the opening of the connection c of srv, a TLS connection
+// over an openingConn.
+func ended(c net.Conn) {
+	if tc, ok := c.(*tls.Conn); ok {
+		if oc, ok := tc.NetConn().(*openingConn); ok {
+			oc.ended()
+		}
+	}
+}
+
+// connState ends the opening of a connection whose goroutine is about to
+// end without an upgrade: srv reports StateClosed last, on that goroutine.
+// An upgraded connection ends its opening when upgrade returns.
+func (a *acceptor) connState(c net.Conn, s http.ConnState) {
+	if s == http.StateClosed {
+		ended(c)
+	}
+}
+
+// waitOpenings waits until no connection is in its opening, for bound at
+// most; it counts those still in it then as abandoned.
+func (a *acceptor) waitOpenings(bound time.Duration) {
+	a.mu.Lock()
+	if len(a.opening) == 0 {
+		a.mu.Unlock()
+		return
+	}
+	idle := make(chan struct{})
+	a.idle = idle
+	a.mu.Unlock()
+	t := time.NewTimer(bound)
+	defer t.Stop()
+	select {
+	case <-idle:
+	case <-t.C:
+		a.mu.Lock()
+		if n := len(a.opening) - a.abandoned; n > 0 {
+			a.abandoned += n
+			a.stats.abandoned.Add(int64(n))
+			a.stats.abandonedTotal.Add(uint64(n))
+		}
+		a.mu.Unlock()
+	}
 }
 
 func (a *acceptor) upgrade(w http.ResponseWriter, r *http.Request) {
+	var hw *hijackWriter
+	defer func() {
+		// Hijacked, the connection is no longer srv's: it reports no
+		// StateClosed. The goroutine ends once upgrade returns.
+		if hw != nil && hw.conn != nil {
+			ended(hw.conn)
+		}
+	}()
 	cw := closingWriter{w}
 	if !offers(r.Header, a.req.Subprotocol) {
 		http.Error(cw, "the BACnet/SC subprotocol "+a.req.Subprotocol+" is required", http.StatusBadRequest)
@@ -122,7 +303,7 @@ func (a *acceptor) upgrade(w http.ResponseWriter, r *http.Request) {
 		http.Error(cw, "not hijackable", http.StatusInternalServerError)
 		return
 	}
-	hw := &hijackWriter{closingWriter: cw, h: h}
+	hw = &hijackWriter{closingWriter: cw, h: h}
 	c, err := websocket.Accept(hw, r, &websocket.AcceptOptions{
 		Subprotocols:    []string{a.req.Subprotocol},
 		CompressionMode: websocket.CompressionDisabled,
@@ -179,8 +360,12 @@ func (a *acceptor) Accept(ctx context.Context) (sc.Conn, error) {
 	}
 }
 
-// Close stops accepting and closes the connections that wait for Accept;
-// those already returned stay open.
+// Close stops accepting, closes the connections in their opening and
+// those that wait for Accept; those already returned stay open. It waits
+// for the goroutines of the connections in their opening to end, for
+// CloseTimeout at most: one still in the TLS configuration's callbacks
+// then is abandoned, counted (Stats.Abandoned), and ends when its callback
+// returns, without being served.
 func (a *acceptor) Close() error {
 	a.mu.Lock()
 	if a.done {
@@ -191,14 +376,25 @@ func (a *acceptor) Close() error {
 	close(a.closed)
 	a.mu.Unlock()
 	err := a.srv.Close()
+	<-a.served
+	// No connection is accepted any more. Close those in their opening:
+	// a handshake that is not in a callback ends at once.
+	a.mu.Lock()
+	for c := range a.opening {
+		_ = c.Close()
+	}
+	a.mu.Unlock()
+drain:
 	for {
 		select {
 		case c := <-a.conns:
 			c.Abort()
 		default:
-			return err
+			break drain
 		}
 	}
+	a.waitOpenings(a.ct)
+	return err
 }
 
 func (a *acceptor) Addr() string { return a.ln.Addr().String() }
