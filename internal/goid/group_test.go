@@ -5,6 +5,9 @@ package goid
 import (
 	"testing"
 	"testing/synctest"
+	"time"
+
+	"github.com/otfabric/go-bacnet/internal/guard"
 )
 
 // Release on a goroutine of the group, or on one that stands for it
@@ -100,5 +103,75 @@ func TestGroupGoFromAfterStop(t *testing.T) {
 		}
 		close(child)
 		<-waited
+	})
+}
+
+// WaitFor returns at once when every goroutine has ended, and abandons
+// nothing.
+func TestGroupWaitForInTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		g.Go(func() { time.Sleep(time.Second) })
+		g.Stop()
+		if n := g.WaitFor(5 * time.Second); n != 0 {
+			t.Fatalf("abandoned %d", n)
+		}
+		if r, tot, d := g.Abandonment(); r != 0 || tot != 0 || d != 0 {
+			t.Fatalf("abandonment %d %d %d", r, tot, d)
+		}
+		if g.Skip() {
+			t.Fatal("Skip before any abandonment")
+		}
+	})
+}
+
+// At the bound, WaitFor abandons the goroutine that runs the application's
+// code itself, counted until it ends; one that waits in Call stops waiting
+// and ends; and Call and Skip start nothing more, counted as discarded.
+func TestGroupWaitForAbandons(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		inline := make(chan struct{})
+		inCall := make(chan struct{})
+		entered := make(chan struct{}, 2)
+		var callResult guard.Result
+		g.Go(func() {
+			entered <- struct{}{}
+			<-inline
+			if g.Call(func() { t.Error("Call ran after the group abandoned") }).Abandoned != true {
+				t.Error("Call after abandonment not reported as abandoned")
+			}
+		})
+		g.Go(func() {
+			callResult = g.Call(func() {
+				entered <- struct{}{}
+				<-inCall
+			})
+		})
+		<-entered
+		<-entered
+		g.Stop()
+		start := time.Now()
+		if n := g.WaitFor(5 * time.Second); n != 1 {
+			t.Fatalf("abandoned %d, want 1 (the inline one)", n)
+		}
+		if d := time.Since(start); d != 5*time.Second {
+			t.Fatalf("WaitFor took %v", d)
+		}
+		if !callResult.Abandoned || callResult.String() != "abandoned" {
+			t.Fatalf("waiting Call: %+v", callResult)
+		}
+		if r, tot, _ := g.Abandonment(); r != 1 || tot != 1 {
+			t.Fatalf("running %d total %d, want 1 1", r, tot)
+		}
+		if !g.Skip() {
+			t.Fatal("Skip false after abandonment")
+		}
+		close(inline)
+		close(inCall)
+		synctest.Wait()
+		if r, tot, d := g.Abandonment(); r != 0 || tot != 1 || d != 2 {
+			t.Fatalf("after release: running %d total %d discarded %d, want 0 1 2", r, tot, d)
+		}
 	})
 }

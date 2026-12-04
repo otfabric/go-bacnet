@@ -5,6 +5,7 @@ package goid
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/otfabric/go-bacnet/internal/guard"
 )
@@ -16,12 +17,26 @@ import (
 // application's code that such a goroutine runs gives back that
 // goroutine's count instead of waiting for it.
 //
+// A Close bounds its wait (WaitFor): what has not ended by then is
+// abandoned. A goroutine of g waiting for the application's code it runs
+// on a goroutine of its own (Call) stops waiting and ends; one that runs
+// such code itself gives its count back and is counted (Abandonment) until
+// it ends. Once g abandons, Call and Skip start no more of the
+// application's code, and count what they did not start.
+//
 // The zero Group is ready to use.
 type Group struct {
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	byID    map[uint64]*Share
 	closing bool
+
+	// abandoning is set, and stop closed, when WaitFor's bound passed.
+	abandoning atomic.Bool
+	stop       chan struct{}
+	running    atomic.Int64
+	total      atomic.Uint64
+	discarded  atomic.Uint64
 }
 
 // Share is the count one goroutine holds in its Group.
@@ -29,6 +44,10 @@ type Share struct {
 	wg    *sync.WaitGroup
 	once  sync.Once
 	given atomic.Bool
+	// calling counts the Calls the goroutine waits in.
+	calling atomic.Int32
+	// abandoned: WaitFor gave the count back while the goroutine ran.
+	abandoned atomic.Bool
 }
 
 // done gives the count back, once: when the goroutine ends, or earlier when
@@ -79,6 +98,9 @@ func (g *Group) start(fn func(), fromMember bool) bool {
 				g.mu.Lock()
 				delete(g.byID, id)
 				g.mu.Unlock()
+			}
+			if sh.abandoned.Load() {
+				g.running.Add(-1)
 			}
 			sh.done()
 		}()
@@ -152,11 +174,96 @@ func (g *Group) Adopt(sh *Share) (leave func()) {
 
 // Call runs fn, the application's code, on a goroutine of its own
 // (guard.Call) and waits for it. That goroutine stands for the caller's,
-// so that fn may call the component's Close as the caller could.
+// so that fn may call the component's Close as the caller could. Once g
+// abandons (WaitFor), Call stops waiting, and starts nothing: the Result
+// then has Abandoned set, and one not started is counted as discarded.
 func (g *Group) Call(fn func()) guard.Result {
+	if g.Skip() {
+		return guard.Result{Abandoned: true}
+	}
 	sh := g.Current()
-	return guard.Call(func() {
+	if sh != nil {
+		sh.calling.Add(1)
+		defer sh.calling.Add(-1)
+	}
+	return guard.CallUntil(func() {
 		defer g.Adopt(sh)()
 		fn()
-	})
+	}, g.stopped())
+}
+
+// Skip reports whether g has abandoned (WaitFor), and then counts the
+// application's code the caller does not run as discarded.
+func (g *Group) Skip() bool {
+	if !g.abandoning.Load() {
+		return false
+	}
+	g.discarded.Add(1)
+	return true
+}
+
+// stopped returns the channel closed when g abandons.
+func (g *Group) stopped() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stop == nil {
+		g.stop = make(chan struct{})
+	}
+	return g.stop
+}
+
+// WaitFor is Wait bounded by d. When some goroutine of g has not ended by
+// then, g abandons: the goroutines waiting in Call stop waiting, and the
+// others give their count back and are counted as abandoned until they
+// end. WaitFor returns when the rest have ended, and reports how many it
+// abandoned. Call Stop first.
+func (g *Group) WaitFor(d time.Duration) (abandoned int) {
+	done := make(chan struct{})
+	go func() {
+		g.wg.Wait()
+		close(done)
+	}()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-done:
+		return 0
+	case <-t.C:
+	}
+	abandoned = g.abandon()
+	<-done
+	return abandoned
+}
+
+// abandon makes g stop waiting, as WaitFor describes.
+func (g *Group) abandon() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.abandoning.CompareAndSwap(false, true) {
+		if g.stop == nil {
+			g.stop = make(chan struct{})
+		}
+		close(g.stop)
+	}
+	n := 0
+	for _, sh := range g.byID {
+		// A goroutine that stands for another's share (Adopt) appears
+		// twice; the share is given back once.
+		if sh.given.Load() || sh.calling.Load() > 0 || !sh.abandoned.CompareAndSwap(false, true) {
+			continue
+		}
+		g.running.Add(1)
+		g.total.Add(1)
+		n++
+		sh.done()
+	}
+	return n
+}
+
+// Abandonment counts what g abandoned: the goroutines it stopped waiting
+// for that have not ended yet (running), those it ever stopped waiting for
+// (total), and the calls of the application's code not started once it
+// had (discarded).
+func (g *Group) Abandonment() (running int, total, discarded uint64) {
+	return int(g.running.Load()), g.total.Load(), g.discarded.Load()
 }
