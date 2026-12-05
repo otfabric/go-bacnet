@@ -57,7 +57,7 @@ import (
 // that it takes 8 sources to fill the queue. A source's next such work is
 // refused the same way while the work of other sources is still queued;
 // that refusal is counted rather than reported on the receive loop, and
-// the housekeeping goroutine reports the count once a second as one
+// the server's expiry goroutine reports the count once a second as one
 // queue_drop diagnostic, not as a FactLimit. A source address can be
 // forged over UDP: the share binds the senders that do not forge it, and
 // the queue's bound caps the others.

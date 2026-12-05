@@ -108,8 +108,9 @@ func (c *config) invalid(format string, a ...any) {
 //     Schedule makes.
 //   - Blocking: a hook that waits holds its worker; with every worker held,
 //     requests wait in the queue and then get Abort out-of-resources. On the
-//     housekeeping goroutine it delays expiry, polling and event time
-//     delays. The context ends at the APDU timeout, counted from when the
+//     housekeeping goroutine it delays polling and event time delays; the
+//     expiry of COV subscriptions, DCC durations and reassemblies runs on
+//     a goroutine of its own and is not delayed. The context ends at the APDU timeout, counted from when the
 //     request arrived, and at Close.
 //   - Late result: a hook that returns after its context ended has its
 //     result discarded. What it allowed is not applied (the request is

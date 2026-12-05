@@ -144,6 +144,7 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 	for i := 0; i < cfg.workers; i++ {
 		s.loop("request worker", s.worker)
 	}
+	s.loop("expiry", s.expiry)
 	s.loop("housekeeping", s.housekeeping)
 	s.loop("event engine", s.events.run)
 	s.events.tick() // initial detection
@@ -166,7 +167,8 @@ func (s *Server) call(name string, fields map[string]any, fn func()) bool {
 // loop runs fn, one of the server's long-lived goroutines, with spawn.
 // When fn ends without returning, because application code it called ran
 // runtime.Goexit, the goroutine is replaced, unless Close has begun: the
-// server keeps its receive loop, workers, housekeeping and event engine.
+// server keeps its receive loop, workers, expiry, housekeeping and event
+// engine.
 func (s *Server) loop(name string, fn func()) {
 	s.spawn(func() {
 		returned := false
@@ -394,7 +396,7 @@ func (s *Server) runLink(w linkWork) {
 // from, for the link goroutine. It reports false when the queue is full,
 // when the server is closing, or when from's source holds its share of the
 // link goroutine's work (overShare true; such a refusal is only counted
-// here, and reported by housekeeping).
+// here, and reported by the expiry goroutine).
 func (s *Server) toLink(from bip.Endpoint, fn func()) (queued, overShare bool) {
 	if s.closed.Load() {
 		return false, false
@@ -420,7 +422,7 @@ func (s *Server) toLink(from bip.Endpoint, fn func()) (queued, overShare bool) {
 
 // linkBusy reports link-layer work, what of r, refused at a full queue. A
 // refusal at its source's share (overShare) is not reported here, on the
-// receive loop: toLink counted it, and housekeeping reports the count.
+// receive loop: toLink counted it, and the expiry goroutine reports the count.
 func (s *Server) linkBusy(what string, r Request, overShare bool) {
 	if overShare {
 		return
@@ -460,11 +462,13 @@ func (s *Server) poll(now time.Time) {
 	}
 }
 
-// housekeeping expires COV subscriptions, DCC durations and stale
-// reassemblies, and gives the objects their tick. A Schedule writes its
-// references from here, so the BeforeWrite hook also runs on this
-// goroutine (see Hooks).
-func (s *Server) housekeeping() {
+// expiry ends what has run out of time once a second: COV subscriptions,
+// DCC durations and stale reassemblies, and reports the link-layer work
+// refused at its source's share. It runs none of the application's code,
+// so that a Poller, an event evaluation or a hook that is slow or does not
+// return never keeps a subscription, a DCC period or a reassembly alive,
+// or its place among the limits taken.
+func (s *Server) expiry() {
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -474,12 +478,25 @@ func (s *Server) housekeeping() {
 			s.cov.expire(now)
 			s.dcc.expire(now)
 			s.resp.expire(now)
-			s.poll(now)
+			s.reportShare()
+		}
+	}
+}
+
+// housekeeping gives the objects their tick (Poller) and runs event
+// detection, once a second. A Schedule writes its references from here,
+// so the BeforeWrite hook also runs on this goroutine (see Hooks).
+func (s *Server) housekeeping() {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-s.clock.After(time.Second):
+			s.poll(s.clock.Now())
 			if s.ctx.Err() != nil {
 				return
 			}
 			s.guard("event detection", nil, s.events.tick)
-			s.reportShare()
 		}
 	}
 }
