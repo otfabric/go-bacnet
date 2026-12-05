@@ -845,8 +845,9 @@ subscriptions of the subscribers it names), `Server.EnableCommunication`
 `WithObserver(func(server.Fact))` receives the security-relevant facts the
 server detects (OBS-R02): `FactDecided` (each decision, before the request
 is carried out), `FactPassword` (each password check while `WithPassword`
-is set; never the password; a check whose fact the full queue drops fails
-whatever the password), `FactMalformed` (a datagram whose BVLC, NPDU
+is set; never the password; it has `PasswordFactQueue` (32) places of
+its own in the queue, at most 4 of them for one source, and a check whose
+fact does not fit fails whatever the password), `FactMalformed` (a datagram whose BVLC, NPDU
 or APDU header did not decode) and `FactLimit` (`ErrWorkersBusy`,
 `ErrSegmentLimit`, `ErrCOVLimit`); the decisions of `WithRouteDecision`
 are `FactDecided` with a `RequestRoute`. `Fact.Request.ID` joins the decision,

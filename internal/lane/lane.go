@@ -29,15 +29,26 @@ type Lane struct {
 	mu      sync.Mutex
 	q       []entry
 	limit   int
-	lost    uint64 // dropped since the last entry accepted
-	dropped uint64 // dropped in all
-	closed  bool
-	wake    chan struct{}
+	general int // entries queued by Submit
+	// reserve places are taken only by SubmitReserved, at most share of
+	// them by one key; reserved counts those queued, held by key.
+	reserve  int
+	share    int
+	reserved int
+	held     map[any]int
+	lost     uint64 // dropped since the last entry accepted
+	dropped  uint64 // dropped in all
+	closed   bool
+	wake     chan struct{}
 }
 
 type entry struct {
 	fn   func(lostBefore uint64)
 	lost uint64
+	// key is the key of an entry SubmitReserved queued; reserved says it
+	// was.
+	key      any
+	reserved bool
 }
 
 // New returns a Lane that holds at most limit entries (DefaultLimit when
@@ -59,17 +70,63 @@ func New(limit int, call func(func())) *Lane {
 // with the number of entries dropped just before it.
 func (l *Lane) Submit(fn func(lostBefore uint64)) bool {
 	l.mu.Lock()
-	if l.closed || len(l.q) >= l.limit {
-		l.lost++
-		l.dropped++
-		l.mu.Unlock()
-		return false
+	if l.closed || l.general >= l.limit {
+		return l.drop()
 	}
+	l.general++
 	l.q = append(l.q, entry{fn: fn, lost: l.lost})
 	l.lost = 0
 	l.mu.Unlock()
 	l.signal()
 	return true
+}
+
+// drop counts an entry dropped and unlocks l; it reports false.
+func (l *Lane) drop() bool {
+	l.lost++
+	l.dropped++
+	l.mu.Unlock()
+	return false
+}
+
+// Reserve sets aside n places, beyond the limit of New, that only
+// SubmitReserved takes, at most max(1, n/8) of them for one key, so that
+// the entries Submit queues never take them and one key never takes them
+// all. Call it before the first Submit.
+func (l *Lane) Reserve(n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.reserve, l.share = n, max(1, n/8)
+	l.held = make(map[any]int)
+}
+
+// SubmitReserved is Submit into the places Reserve set aside, for key. It
+// drops fn, and counts it, when they are full or key holds its share of
+// them. The entry keeps its place in the order of all entries.
+func (l *Lane) SubmitReserved(key any, fn func(lostBefore uint64)) bool {
+	l.mu.Lock()
+	if l.closed || l.reserved >= l.reserve || l.held[key] >= l.share {
+		return l.drop()
+	}
+	l.reserved++
+	l.held[key]++
+	l.q = append(l.q, entry{fn: fn, lost: l.lost, key: key, reserved: true})
+	l.lost = 0
+	l.mu.Unlock()
+	l.signal()
+	return true
+}
+
+// release gives back the place of e, which left the queue; l.mu is held.
+func (l *Lane) release(e entry) {
+	if !e.reserved {
+		l.general--
+		return
+	}
+	l.reserved--
+	if l.held[e.key]--; l.held[e.key] == 0 {
+		delete(l.held, e.key)
+	}
 }
 
 func (l *Lane) signal() {
@@ -96,6 +153,7 @@ func (l *Lane) Run() {
 		e := l.q[0]
 		l.q[0] = entry{}
 		l.q = l.q[1:]
+		l.release(e)
 		l.mu.Unlock()
 		e.fn(e.lost)
 	}
@@ -120,6 +178,9 @@ func (l *Lane) Discard() int {
 	l.mu.Lock()
 	n := len(l.q)
 	l.dropped += uint64(n)
+	for _, e := range l.q {
+		l.release(e)
+	}
 	l.q = nil
 	l.closed = true
 	l.mu.Unlock()

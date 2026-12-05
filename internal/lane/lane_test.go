@@ -4,6 +4,7 @@ package lane
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"testing/synctest"
 )
@@ -93,5 +94,49 @@ func TestLaneContext(t *testing.T) {
 	l := New(1, nil)
 	if FromContext(WithContext(context.Background(), l)) != l {
 		t.Fatal("the Lane did not come back")
+	}
+}
+
+// TestLaneReservedPlaces: the reserved places are not taken by Submit, one
+// key takes its share of them only, they keep their place in the order,
+// and they are given back when delivered or discarded.
+func TestLaneReservedPlaces(t *testing.T) {
+	l := New(1, nil)
+	l.Reserve(16) // a share of 2
+	var order []string
+	add := func(name string) func(uint64) { return func(uint64) { order = append(order, name) } }
+	if !l.Submit(add("g1")) || l.Submit(add("g2")) {
+		t.Fatal("Submit beyond its limit, or refused within it")
+	}
+	if !l.SubmitReserved("a", add("a1")) || !l.SubmitReserved("a", add("a2")) {
+		t.Fatal("a key refused within its share")
+	}
+	if l.SubmitReserved("a", add("a3")) {
+		t.Fatal("a key beyond its share")
+	}
+	if !l.SubmitReserved("b", add("b1")) {
+		t.Fatal("another key refused")
+	}
+	if l.Dropped() != 2 {
+		t.Fatalf("Dropped %d", l.Dropped())
+	}
+	l.Close()
+	l.Run()
+	if got := fmt.Sprint(order); got != "[g1 a1 a2 b1]" {
+		t.Fatalf("order %s", got)
+	}
+	if l.general != 0 || l.reserved != 0 || len(l.held) != 0 {
+		t.Fatalf("places not given back: %d %d %v", l.general, l.reserved, l.held)
+	}
+
+	l = New(1, nil)
+	l.Reserve(1) // a share of 1, the whole reserve
+	l.SubmitReserved("a", add("x"))
+	if l.SubmitReserved("b", add("y")) {
+		t.Fatal("beyond the reserve")
+	}
+	l.Submit(add("z"))
+	if n := l.Discard(); n != 2 || l.reserved != 0 || l.general != 0 || len(l.held) != 0 {
+		t.Fatalf("Discard %d, places %d %d %v", n, l.general, l.reserved, l.held)
 	}
 }

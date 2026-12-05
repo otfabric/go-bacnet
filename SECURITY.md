@@ -325,10 +325,15 @@ func (l *lockout) observe(f server.Fact) {
 The observer gets each fact on the server's delivery goroutine, so a
 failure counts once its fact is delivered; checks of requests that are
 in flight together end before their facts are delivered, as they did when
-the workers ran the observer. A check whose fact the observation queue
-cannot take (`ObservationQueue` full, counted by `ObservationsDropped`)
-fails whatever the password, so a check the count missed tells the
-requester nothing (`server.TestPasswordCheckWithoutItsFactFails`).
+the workers ran the observer. The password facts have
+places of their own in the observation queue (`PasswordFactQueue`, 32),
+which no other fact or diagnostic takes, so facts that any peer can cause
+(`FactLimit`, malformed datagrams, a BBMD's facts) never crowd them out
+(`server.TestPasswordCheckWithAFullQueue`). One source (an IPv4 address or
+an IPv6 /64 of the datagram's sender) holds at most 4 of them. A check
+whose fact does not fit fails whatever the password, so a check the count
+missed tells the requester nothing, and a source that floods its checks
+makes only its own fail (`server.TestPasswordCheckWithoutItsFactFails`).
 
 `e2e.TestPasswordLockoutRecipe` runs this recipe over the in-memory
 network: three failures lock out the right password too, and the period's

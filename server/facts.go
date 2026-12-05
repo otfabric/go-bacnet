@@ -115,17 +115,22 @@ func (s *Server) observe(f Fact) bool {
 }
 
 // deliver queues f for the observer on the delivery goroutine and reports
-// whether it was queued. It is apart from observe so that a Fact escapes to
-// the heap only when there is an observer.
+// whether it was queued. A FactPassword takes the places set aside for it
+// (PasswordFactQueue), within its source's share. It is apart from observe
+// so that a Fact escapes to the heap only when there is an observer.
 func (s *Server) deliver(f Fact) bool {
 	fn := s.cfg.observer
 	f.Request.Payload = nil
-	return s.lane.Submit(func(lost uint64) {
+	entry := func(lost uint64) {
 		f.LostBefore = lost
 		if r := s.deliveryCall(func() { fn(f) }); r.failed() {
 			s.diag.Report(callbackEvent("observer", r.how, r.stack, map[string]any{"fact": f.Kind.String()}))
 		}
-	})
+	}
+	if f.Kind == FactPassword {
+		return s.lane.SubmitReserved(sourceOf(f.Request.Requester.Via.Addr), entry)
+	}
+	return s.lane.Submit(entry)
 }
 
 // limitReached reports a FactLimit for the request ctx belongs to.

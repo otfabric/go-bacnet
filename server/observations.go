@@ -21,6 +21,14 @@ import (
 // Diagnostic.LostBefore, the log attribute lost_before).
 const ObservationQueue = lane.DefaultLimit
 
+// PasswordFactQueue is how many FactPassword the delivery goroutine's
+// queue holds beyond ObservationQueue, in places no other fact or
+// diagnostic takes. One source (an IPv4 address, or an IPv6 /64, of the
+// datagram's sender) takes at most an eighth of them (4): a password check
+// whose fact does not fit fails (see WithObserver), so a source that
+// floods its checks makes only its own fail.
+const PasswordFactQueue = 32
+
 // startObservations sets up the delivery of facts and diagnostics. The
 // observer, the diagnostic function and the logger's handler run on one
 // goroutine of their own, one at a time, in the order the server reported
@@ -36,6 +44,7 @@ func (s *Server) startObservations() {
 		return
 	}
 	s.lane = lane.New(ObservationQueue, func(fn func()) { s.deliveryCall(fn) })
+	s.lane.Reserve(PasswordFactQueue)
 	s.ctx = lane.WithContext(s.ctx, s.lane)
 	if cfg.diagFn != nil || cfg.logger != nil {
 		deliver := newDiagDelivery(cfg.logger, cfg.diagFn, s.deliveryCall)
