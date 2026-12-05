@@ -359,7 +359,7 @@ func (o observer) deliver(f Fact) {
 	o.lane.Submit(func(lost uint64) {
 		f.LostBefore = lost
 		f.Conn = copyInfo(f.Conn)
-		o.fn(f)
+		o.lane.Call(func() { o.fn(f) })
 	})
 }
 
