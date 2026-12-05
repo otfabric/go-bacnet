@@ -245,7 +245,8 @@ server on separate ports.
 | Receive loop | `New` | `Close` |
 | Link goroutine, queue 64: the BBMD, the `Authorizer` of BVLC functions and network layer messages, the route decision | `New`, with any of them | `Close` |
 | Workers (`WithWorkers`, default 4, queue 64) | `New` | `Close` |
-| Housekeeping: one `Poll` pass (Trend Log polling and the other objects' `Poll`) per tick the timekeeping goroutine hands it | `New` | `Close` |
+| Housekeeping: one `Poll` pass (Trend Log polling and the other objects' `Poll`) per tick the timekeeping goroutine hands it; it runs none of the application's code itself | `New` | `Close` |
+| `Poll` runner: the `Poll` calls of a pass, one at a time, each waited for up to `PollBound`; at the bound housekeeping leaves the runner to that call (it ends once the call returns), marks the object busy and starts another runner | housekeeping | `Close`, or the call it was left to returns |
 | Timekeeping (expiry), every second: COV and DCC expiry, stale reassemblies, the event tick (time delays), the link share's refusal count, then the tick for housekeeping; a tick that finds the previous `Poll` pass running is skipped and counted (`TicksSkipped`). It runs none of the application's code | `New` | `Close` |
 | Delivery, queue `ObservationQueue` (256): the observer, the diagnostic function, the logger's handler, a BBMD's `Observe`, one at a time, in the order queued; what does not fit is dropped and counted | `New`, with any of them | `Close`, after the queue is delivered or the close timeout passed |
 | Event engine | `New` | `Close` |

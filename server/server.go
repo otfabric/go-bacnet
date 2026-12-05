@@ -82,6 +82,7 @@ type Server struct {
 	// with the previous one.
 	pollKick     chan time.Time
 	ticksSkipped atomic.Uint64
+	polls        pollState
 	delivering   atomic.Uint64
 
 	resp   *responder
@@ -452,23 +453,6 @@ func (s *Server) submit(fn func(ctx context.Context)) bool {
 	}
 }
 
-// poll gives objects that act on time (polled Trend Logs, event time
-// delays) their tick.
-func (s *Server) poll(now time.Time) {
-	for _, id := range s.dev.ObjectIdentifiers() {
-		if s.ctx.Err() != nil {
-			return
-		}
-		if o, ok := s.dev.Object(id); ok {
-			if p, ok := o.(object.Poller); ok {
-				// One object that does not return normally does not keep
-				// the others from their tick.
-				s.guard("Poller.Poll", map[string]any{"object": id.String()}, func() { p.Poll(s.ctx, now, s.dev) })
-			}
-		}
-	}
-}
-
 // expiry ends what has run out of time once a second: COV subscriptions,
 // DCC durations and stale reassemblies; it marks the event-reporting
 // objects for their time delays, reports the link-layer work refused at
@@ -506,27 +490,6 @@ func (s *Server) expiry() {
 		}
 	}
 }
-
-// housekeeping gives the objects their tick (Poller), one pass for each
-// second expiry hands it, on a goroutine of its own: the application's
-// Poll, a Schedule's writes (and so the BeforeWrite hook) and a Trend
-// Log's source run here and nowhere else. A pass that outlasts a second
-// costs the ticks it overlaps (TicksSkipped), nothing else.
-func (s *Server) housekeeping() {
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case now := <-s.pollKick:
-			s.poll(now)
-		}
-	}
-}
-
-// TicksSkipped reports how many of the once-a-second ticks of the
-// objects (Poller) were not given because the previous pass of Poll calls
-// had not ended.
-func (s *Server) TicksSkipped() uint64 { return s.ticksSkipped.Load() }
 
 func (s *Server) report(kind diag.Kind, msg string, fields map[string]any) {
 	s.diag.Report(diag.Event{Kind: kind, Message: msg, Fields: fields})
