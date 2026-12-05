@@ -192,16 +192,16 @@ func TestHubCloseFromApplicationCode(t *testing.T) {
 			}
 			write(t, c, bvlcsc.Message{Function: bvlcsc.FunctionConnectRequest, MessageID: 0x7001,
 				Payload: bvlcsc.Connect{VMAC: bvlcsc.VMAC(vmacA), DeviceUUID: uuidN(1), MaxBVLCLength: 1600, MaxNPDULength: 1497}.Append(nil)})
-			// The Connect-Accept is queued before the observer runs;
-			// Close on the serve goroutine ends the connection at once,
-			// whether the writer wrote it or not, without a
-			// Disconnect-Request.
+			// The Connect-Accept is queued before the fact. The observer
+			// runs on the hub's delivery goroutine, not on the
+			// connection's: Close from it disconnects the node as any
+			// Close does.
 			for {
 				b, err := c.ReadMessage(context.Background())
 				if err != nil {
 					break
 				}
-				if m, _ := bvlcsc.Parse(b, bacnet.DecodeLimits{}); m.Function != bvlcsc.FunctionConnectAccept {
+				if m, _ := bvlcsc.Parse(b, bacnet.DecodeLimits{}); m.Function != bvlcsc.FunctionConnectAccept && m.Function != bvlcsc.FunctionDisconnectRequest {
 					t.Errorf("message %+v after Close from the observer", m)
 				}
 			}

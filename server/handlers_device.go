@@ -66,7 +66,11 @@ func (d *dccState) mayInitiate(now time.Time) bool {
 // checkPassword compares a request password with the configured one; with
 // none configured every request passes (clauses 16.1, 16.4). The two are
 // compared as SHA-256 digests in constant time, so the time taken depends
-// on neither password, and the result is reported as a FactPassword.
+// on neither password, and the result is reported as a FactPassword. A
+// check whose fact the observer would not get (the queue full) fails
+// whatever the password, so that a check an application counts toward a
+// lockout is never one that went uncounted: the requester learns nothing
+// from it.
 func (s *Server) checkPassword(ctx context.Context, req *apdu.ConfirmedRequest, p *bacnet.CharacterString) error {
 	if s.cfg.password == "" {
 		return nil
@@ -85,7 +89,9 @@ func (s *Server) checkPassword(ctx context.Context, req *apdu.ConfirmedRequest, 
 		if info, ok := ctx.Value(requesterKey{}).(requestInfo); ok {
 			r.ID, r.Requester = info.id, info.Requester
 		}
-		s.observe(Fact{Kind: FactPassword, Request: r, Err: fact})
+		if !s.observe(Fact{Kind: FactPassword, Request: r, Err: fact}) {
+			fact = ErrPasswordFailure
+		}
 	}
 	if fact != nil {
 		return object.Err(bacnet.ErrorClassSecurity, bacnet.ErrorCodePasswordFailure)

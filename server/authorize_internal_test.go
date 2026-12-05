@@ -169,6 +169,7 @@ func TestAuthorizerRefusesEveryConfirmedService(t *testing.T) {
 	if len(h.s.cov.activeSubscriptions()) != 0 || !h.s.dcc.mayInitiate(time.Now()) || len(h.dev.ObjectIdentifiers()) != before {
 		t.Fatal("a refused request changed the server's state")
 	}
+	h.flush()
 	if f := d.factsOf(FactDecided); len(f) != served || !errors.Is(f[0].Err, errRefused) || f[0].Request.Payload != nil {
 		t.Fatalf("%d decided facts, want %d with the refusal and no payload", len(f), served)
 	}
@@ -235,6 +236,7 @@ func TestAuthorizerAllowsAndJoins(t *testing.T) {
 	payload := confirmedPayloads(t)[apdu.ServiceWriteProperty]
 	h.confirmed(1, apdu.ServiceWriteProperty, payload)
 	h.expectType(apdu.TypeSimpleACK)
+	h.flush()
 	f := d.factsOf(FactDecided)
 	if len(f) != 1 || f[0].Err != nil || f[0].Request.ID != hookID.Load() || f[0].Request.ID == 0 {
 		t.Fatalf("facts %+v, hook ID %d", f, hookID.Load())
@@ -343,6 +345,7 @@ func TestAuthorizerFailures(t *testing.T) {
 			if fx.n.Load() != 0 {
 				t.Fatal("a failed decision reached the hook")
 			}
+			h.flush()
 			f := d.factsOf(FactDecided)
 			if len(f) != 4 || !errors.Is(f[0].Err, ErrDecisionFailed) || f[3].Err != nil {
 				t.Fatalf("facts %+v", f)
@@ -366,6 +369,7 @@ func TestAuthorizerLateAllow(t *testing.T) {
 		}))
 		h.confirmed(1, apdu.ServiceWriteProperty, confirmedPayloads(t)[apdu.ServiceWriteProperty])
 		h.expectError(bacnet.ErrorClassServices, bacnet.ErrorCodeServiceRequestDenied)
+		h.flush()
 		if f := d.factsOf(FactDecided); len(f) != 1 || !errors.Is(f[0].Err, ErrLateDecision) || fx.n.Load() != 0 {
 			t.Fatalf("facts %+v, hook calls %d", f, fx.n.Load())
 		}
@@ -389,6 +393,7 @@ func TestAuthorizerLateAllow(t *testing.T) {
 	if err := <-closed; err != nil {
 		t.Fatal(err)
 	}
+	h.flush()
 	if f := d.factsOf(FactDecided); len(f) != 1 || !errors.Is(f[0].Err, ErrLateDecision) || fx.n.Load() != 0 {
 		t.Fatalf("facts %+v, hook calls %d", f, fx.n.Load())
 	}
@@ -590,14 +595,17 @@ func TestFactsOfInputAndLimits(t *testing.T) {
 			break
 		}
 	}
+	h.flush()
 	m := d.factsOf(FactMalformed)
 	if len(m) != 3 || m[0].Request.Requester.Via != clientEP || m[1].Request.Requester.Endpoint != clientEP || m[2].Request.Kind != RequestConfirmed || m[2].Request.InvokeID != 0x07 || m[2].Request.Service != 0x0C || m[0].Err == nil {
 		t.Fatalf("malformed facts %+v", m)
 	}
+	h.flush()
 	l := d.factsOf(FactLimit)
 	if len(l) != 2 || !errors.Is(l[0].Err, ErrWorkersBusy) || l[0].Request.InvokeID != 2 || !errors.Is(l[1].Err, ErrCOVLimit) || l[1].Request.ID == 0 || l[1].Request.InvokeID != 4 {
 		t.Fatalf("limit facts %+v", l)
 	}
+	h.flush()
 	p := d.factsOf(FactPassword)
 	if len(p) != 3 || !errors.Is(p[0].Err, ErrPasswordFailure) || p[1].Err != nil || !errors.Is(p[2].Err, ErrPasswordFailure) || p[0].Request.ID == 0 || p[0].Request.Service != apdu.ServiceReinitializeDevice || p[0].Request.Requester.Via != clientEP {
 		t.Fatalf("password facts %+v", p)

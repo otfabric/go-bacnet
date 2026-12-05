@@ -206,8 +206,37 @@ func (h *harness) silent(d time.Duration) {
 	}
 }
 
+// flush waits until every fact and diagnostic reported so far has been
+// delivered: the delivery goroutine runs them in order, so a marker queued
+// now runs after them, and until nothing is queued behind the marker. It
+// does nothing once Close has begun.
+func (h *harness) flush() {
+	flushServer(h.s)
+}
+
+func flushServer(s *Server) {
+	if s.lane == nil || s.closed.Load() {
+		return
+	}
+	for {
+		done := make(chan bool, 1)
+		for !s.lane.Submit(func(uint64) { done <- s.lane.Len() == 0 }) {
+			if s.closed.Load() {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		// What the marker's predecessors reported in turn (a callback
+		// diagnostic) is queued behind it: flush again.
+		if <-done {
+			return
+		}
+	}
+}
+
 // diagnostics returns the diagnostics of a kind reported so far.
 func (h *harness) diagnostics(kind string) []Diagnostic {
+	h.flush()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var out []Diagnostic
@@ -280,6 +309,7 @@ func (h *harness) expectAbort(reason uint8) {
 }
 
 func (h *harness) diagnosed(kind string) bool {
+	h.flush()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, d := range h.diag {

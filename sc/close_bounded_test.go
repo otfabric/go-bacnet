@@ -141,11 +141,9 @@ func TestNodeCloseAbandonsTheObserver(t *testing.T) {
 					t.Fatalf("Close took %v, want %v", d, closeBound)
 				}
 				g.closed.Store(true)
-				want := Abandonment{Running: 1, Total: 1}
-				if tc.kind == FactAdmitted {
-					// The connection's end is not observed.
-					want.Discarded = 1
-				}
+				// The connection's end, queued behind the observation that
+				// does not return, is not delivered.
+				want := Abandonment{Running: 1, Total: 1, Discarded: 1}
 				checkAbandoned(t, n.Abandoned(), want)
 				<-a.conn.Closed()
 				close(g.release)
@@ -189,8 +187,9 @@ func TestNodeCloseAbandonsTheDialer(t *testing.T) {
 	})
 }
 
-// C11: Node.Close while VerifyOptions.Revoked does not return on the hub
-// connector. Once it returns, the connection is closed and not used.
+// C11: Node.Close while VerifyOptions.Revoked does not return. The
+// connector stops waiting for it: the connection is closed and not used,
+// and its refusal is not observed (Discarded).
 func TestNodeCloseAbandonsRevoked(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newPKI(t)
@@ -216,11 +215,11 @@ func TestNodeCloseAbandonsRevoked(t *testing.T) {
 			t.Fatalf("Close took %v, want %v", d, closeBound)
 		}
 		g.closed.Store(true)
-		checkAbandoned(t, n.Abandoned(), Abandonment{Running: 1, Total: 1})
+		checkAbandoned(t, n.Abandoned(), Abandonment{Running: 1, Total: 1, Discarded: 1})
 		close(g.release)
 		<-a.conn.Closed()
 		synctest.Wait()
-		if got := n.Abandoned(); got != (Abandonment{Total: 1}) || g.late.Load() != 0 {
+		if got := n.Abandoned(); got != (Abandonment{Total: 1, Discarded: 1}) || g.late.Load() != 0 {
 			t.Fatalf("after Revoked returned: Abandoned %+v, %d late observations", got, g.late.Load())
 		}
 		if b, err := a.conn.ReadMessage(context.Background()); err == nil {
@@ -316,11 +315,13 @@ func TestHubCloseAbandonsTheObserver(t *testing.T) {
 					t.Fatalf("Close took %v, want %v", d, closeBound)
 				}
 				g.closed.Store(true)
-				checkAbandoned(t, h.Abandoned(), Abandonment{Running: 1, Total: 1})
+				// The connection's end, queued behind the observation that
+				// does not return, is not delivered.
+				checkAbandoned(t, h.Abandoned(), Abandonment{Running: 1, Total: 1, Discarded: 1})
 				<-a.c.Closed()
 				close(g.release)
 				synctest.Wait()
-				if got := h.Abandoned(); got != (Abandonment{Total: 1}) || g.late.Load() != 0 {
+				if got := h.Abandoned(); got != (Abandonment{Total: 1, Discarded: 1}) || g.late.Load() != 0 {
 					t.Fatalf("after the observer returned: Abandoned %+v, %d late calls", got, g.late.Load())
 				}
 				if extra != nil {
@@ -332,8 +333,9 @@ func TestHubCloseAbandonsTheObserver(t *testing.T) {
 	}
 }
 
-// C11: Hub.Close while VerifyOptions.Revoked does not return on a serve
-// goroutine. Once it returns, the connection is closed unused.
+// C11: Hub.Close while VerifyOptions.Revoked does not return. The serve
+// goroutine stops waiting for it: the connection is closed unused, and its
+// refusal is not observed (Discarded).
 func TestHubCloseAbandonsRevoked(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newPKI(t)
@@ -363,11 +365,11 @@ func TestHubCloseAbandonsRevoked(t *testing.T) {
 			t.Fatalf("Close took %v, want %v", d, closeBound)
 		}
 		g.closed.Store(true)
-		checkAbandoned(t, h.Abandoned(), Abandonment{Running: 1, Total: 1})
+		checkAbandoned(t, h.Abandoned(), Abandonment{Running: 1, Total: 1, Discarded: 1})
 		close(g.release)
 		<-c.Closed()
 		synctest.Wait()
-		if got := h.Abandoned(); got != (Abandonment{Total: 1}) || g.late.Load() != 0 || len(h.Connections()) != 0 {
+		if got := h.Abandoned(); got != (Abandonment{Total: 1, Discarded: 1}) || g.late.Load() != 0 || len(h.Connections()) != 0 {
 			t.Fatalf("after Revoked returned: Abandoned %+v, %d late observations, %d connections", got, g.late.Load(), len(h.Connections()))
 		}
 	})

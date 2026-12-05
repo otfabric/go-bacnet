@@ -70,7 +70,7 @@ func sourceOf(addr netip.AddrPort) netip.Prefix {
 
 // reportShare reports the link-layer work refused at its source's share
 // since the last report, as one queue_drop diagnostic. It runs on the
-// housekeeping goroutine, once a second, so that a source that floods the
+// expiry goroutine, once a second, so that a source that floods the
 // server costs the receive loop no diagnostic per datagram.
 func (s *Server) reportShare() {
 	s.share.mu.Lock()

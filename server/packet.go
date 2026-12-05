@@ -36,7 +36,10 @@ type BBMD interface {
 // the receive loop; a broadcast it delivers is served from there. With the
 // link goroutine held and its queue full, or the sender's address holding
 // its share of it, a BVLC function that has a NAK is answered with it and
-// a broadcast is dropped (see Authorizer).
+// a broadcast is dropped (see Authorizer). The contexts the server hands
+// to HandleBVLC and LocalBroadcast carry its delivery queue: a BBMD of
+// package bbmd queues the facts for its Observe there, for the delivery
+// goroutine (ObservationQueue), and never calls Observe itself.
 func WithBBMD(b BBMD) Option { return func(c *config) { c.bbmd = b } }
 
 // peer identifies where a request came from and where the reply goes.

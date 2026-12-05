@@ -437,10 +437,10 @@ func TestVerifyStateWithErrors(t *testing.T) {
 	// never verified against the system roots.
 	cs.Version = tls.VersionTLS13
 	now := func() time.Time { return time.Now() }
-	if err := verifyState(cs, nil, now, VerifyOptions{}); !errors.Is(err, ErrPeerCertificate) {
+	if err := verifyState(cs, nil, now, VerifyOptions{}, nil); !errors.Is(err, ErrPeerCertificate) {
 		t.Fatalf("no issuers: %v", err)
 	}
-	if err := verifyState(cs, nil, now, VerifyOptions{Mode: StrictX509Validation}); !errors.Is(err, ErrPeerCertificate) {
+	if err := verifyState(cs, nil, now, VerifyOptions{Mode: StrictX509Validation}, nil); !errors.Is(err, ErrPeerCertificate) {
 		t.Fatalf("no store: %v", err)
 	}
 	if s := ValidationMode(7).String(); s != "ValidationMode(7)" {

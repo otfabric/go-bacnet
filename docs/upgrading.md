@@ -4,6 +4,56 @@ What an application changes when it moves to a release with `### Breaking`
 notes in [RELEASE.md](../RELEASE.md). Releases without such notes need no
 change.
 
+## v0.22.0 to v0.23.0
+
+### `bbmd.Config.Now` is removed
+
+Drop the field; a BBMD keeps time with `time.Now`.
+
+### The observation callbacks run on a goroutine of their own
+
+The server's observer, diagnostic function and logger handler, a BBMD's
+`Observe`, the client's observer, diagnostic function, logger handler,
+EventNotification and Who-Am-I handlers and `Authorizer`, and the
+BACnet/SC node's and hub's `Observer` are called from bounded queues, one
+call at a time, in order, after the library's goroutine went on.
+
+- Code that reads, once a call returned, state its observer records may
+  find it not yet recorded. For a BACnet/SC node's hub connection, read
+  `Node.Connection()` once `WaitConnected` returned instead of the
+  `FactAdmitted` the observer receives. A client's `FactSendRefused` is
+  still delivered before the refused call returns.
+- What does not fit a queue is dropped and counted: watch
+  `ObservationsDropped()` and the `LostBefore` of the next fact or
+  diagnostic. A server password check whose `FactPassword` was dropped
+  fails, so a lockout built on the facts misses no check.
+- A client `Authorizer` that takes long now delays only the indications
+  queued behind it, up to 64; the next is refused with
+  `ErrDecisionQueueFull`.
+
+### `HubConfig.Admit` is bounded by `ConnectWait`
+
+An `Admit` that needs longer than `ConnectWait` (10 s by default) refuses
+the connection: raise `ConnectWait`, or answer from data the application
+holds already.
+
+### `EvaluateEvents` of the application's types runs apart, bounded
+
+An `EvaluateEvents` of an object of the application's own type runs on a
+goroutine of its own, at the same time as the library's objects'
+detection, and is waited for up to `server.EvaluationBound` (1 s). Keep it
+short, and guard state it shares with other objects with a lock.
+`EvaluationsOverrun()`, `EvaluationsSkipped()` and `EvaluationsDeferred()`
+show when it takes too long.
+
+### An object's `Poll` is waited for up to `server.PollBound`
+
+A `Poll` (or a Schedule's `BeforeWrite`) that takes longer than a second
+is left to run; its object gets no tick until it returned, and other
+objects' `Poll` may run meanwhile. Keep `Poll` short, and guard state that
+several objects' `Poll` share with a lock. `PollsOverrun()`,
+`PollsSkipped()` and `TicksSkipped()` show when it happens.
+
 ## v0.21.1 to v0.22.0
 
 ### `Close` waits for the application's code up to a bound

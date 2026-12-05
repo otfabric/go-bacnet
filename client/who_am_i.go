@@ -21,6 +21,10 @@ type WhoAmIDelivery struct {
 	// came from (a router or a BBMD, else Origin).
 	Origin    bip.Endpoint
 	Immediate bip.Endpoint
+	// LostBefore is the number of Who-Am-I and EventNotification handler
+	// calls the client dropped, because their queue was full or the client
+	// was closed, just before this one (see Client.ObservationsDropped).
+	LostBefore uint64
 }
 
 // Target addresses the sender over the path its request came on, as
@@ -32,9 +36,12 @@ func (d WhoAmIDelivery) Target() Target {
 
 // WhoAmIHandler receives decoded Who-Am-I requests.
 //
-// The handler runs synchronously on the receive path: it must not block and
-// must not call Client methods that wait for a response. Handler panics are
-// recovered so a faulty callback cannot stop reception.
+// The handler runs on a goroutine of its own, never on the receive loop,
+// queued together with the EventNotification handler's calls (see
+// EventNotificationHandler for the bound, the order and LostBefore). A
+// handler that blocks delays only the calls queued behind it; it may call
+// the Client's methods, Close included. Handler panics are recovered and
+// reported.
 type WhoAmIHandler func(WhoAmIDelivery)
 
 // WithWhoAmIHandler registers a handler for inbound Who-Am-I requests, the
@@ -60,5 +67,8 @@ func (c *Client) deliverWhoAmI(req service.WhoAmI, src packetSource) {
 		return
 	}
 	d := WhoAmIDelivery{Request: req, Address: src.bacnetAddress, Origin: src.origin, Immediate: src.immediate}
-	c.runHandler("Who-Am-I handler panic", func() { h(d) })
+	c.queueHandler("Who-Am-I handler", func(lostBefore uint64) {
+		d.LostBefore = lostBefore
+		c.runHandler("Who-Am-I handler panic", func() { h(d) })
+	})
 }

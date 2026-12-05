@@ -409,6 +409,9 @@ type Fact struct {
 	VMAC VMAC
 	// Err is the fact's outcome (see the kinds).
 	Err error
+	// LostBefore is the number of facts dropped just before this one
+	// because the observer's queue was full (see NodeConfig.Observer).
+	LostBefore uint64
 }
 ```
 
@@ -530,7 +533,7 @@ func (h *Hub) Close() error
 
 Close stops accepting, disconnects every node (Disconnect-Request, then the Disconnect-ACK or the disconnect wait timeout) and returns when every goroutine of the hub has ended.
 
-The wait is bounded: by DisconnectWait plus CloseTimeout. A goroutine of the hub that still runs the application's code then (Admit, the Observer, VerifyOptions.Revoked, an Acceptor or Conn that does not end when its context does) is abandoned: Close returns without it, Abandoned counts it until that code returns, and the hub calls none of the application's code after it, counting the observations it does not deliver. Only the goroutine running that code is left, and it ends once the code returns.
+The wait is bounded: by DisconnectWait plus CloseTimeout, from the end of the Acceptor's Close, which Close calls first (scws.Listener's waits up to its own CloseTimeout). Within it, Close also delivers the facts queued for the Observer. A goroutine of the hub that still runs the application's code then (Admit, the Observer, VerifyOptions.Revoked, an Acceptor or Conn that does not end when its context does) is abandoned: Close returns without it, Abandoned counts it until that code returns, and the hub calls none of the application's code after it, counting the observations it does not deliver. Only the goroutine running that code is left, and it ends once the code returns. An Admit the hub stopped waiting for at the connect wait timeout is such a goroutine too.
 
 Close may be called from the application's code that the hub runs: Admit, the Observer, the Conn or VerifyOptions.Revoked. It then waits for every goroutine of the hub but the one it was called on, and returns. That goroutine ends by itself once the code that called Close returns.
 
@@ -541,6 +544,14 @@ func (h *Hub) Connections() []ConnInfo
 ```
 
 Connections returns the hub connections in the CONNECTED state.
+
+#### func (Hub) ObservationsDropped
+
+```go
+func (h *Hub) ObservationsDropped() uint64
+```
+
+ObservationsDropped returns how many facts the hub dropped because the Observer's queue was full (see HubConfig.Observer).
 
 #### func (Hub) VMAC
 
@@ -576,8 +587,13 @@ type HubConfig struct {
 	// arrived, before the duplicate checks of AB.6.2.3. A non-nil error,
 	// a panic or runtime.Goexit, or an answer after ctx ended (the connect
 	// wait timeout, Close) refuses the connection: it is closed without a
-	// Connect-Accept (ErrRefused). Nil admits every such connection. It
-	// runs on the connection's serve goroutine and may call Close
+	// Connect-Accept (ErrRefused). Nil admits every such connection. ctx
+	// ends at the connect wait timeout (ConnectWait), which also bounds
+	// the wait for the answer: an Admit that has not returned by then
+	// refuses the connection at once, freeing its connection slot
+	// (MaxConnections), and is counted in Abandoned until it returns; its
+	// answer changes nothing. It runs on a goroutine of its own, gets its
+	// own copy of the peer's certificate, and may call Close
 	// (Hub.Close).
 	Admit func(ctx context.Context, peer ConnInfo) error
 
@@ -616,7 +632,10 @@ type HubConfig struct {
 	SendQueue int
 
 	// Observer receives the hub's security-relevant facts, as
-	// NodeConfig.Observer does.
+	// NodeConfig.Observer does: on a goroutine of the hub that does
+	// nothing else, never on the accept loop or a connection's goroutines;
+	// what does not fit its queue is dropped and counted
+	// (Hub.ObservationsDropped, Fact.LostBefore).
 	Observer func(Fact)
 
 	// Rand is the source of a Random-48 VMAC; crypto/rand.Reader when
@@ -764,9 +783,17 @@ func (n *Node) Close() error
 
 Close disconnects the hub connection (Disconnect-Request, then waits up to the disconnect wait timeout for its answer), stops the node and waits for its goroutines. It is idempotent; every call returns once the node is closed.
 
-The wait is bounded: by DisconnectWait plus CloseTimeout. A goroutine of the node that still runs the application's code then (the Observer, the Dialer, VerifyOptions.Revoked, a Conn that does not end when its context does) is abandoned: Close returns without it, Abandoned counts it until that code returns, and the node calls none of the application's code after it, counting the observations it does not deliver. Only the goroutine running that code is left, and it ends once the code returns.
+The wait is bounded: by DisconnectWait plus CloseTimeout. Within it, Close also delivers the facts queued for the Observer. A goroutine of the node that still runs the application's code then (the Observer, the Dialer, VerifyOptions.Revoked, a Conn that does not end when its context does) is abandoned: Close returns without it, Abandoned counts it until that code returns, and the node calls none of the application's code after it, counting the observations it does not deliver. Only the goroutine running that code is left, and it ends once the code returns.
 
 Close may be called from the application's code that the node runs: the Observer, the Dialer, the Conn or VerifyOptions.Revoked. It then waits for every goroutine of the node but the one it was called on, and returns. That goroutine ends by itself once the code that called Close returns.
+
+#### func (Node) Connection
+
+```go
+func (n *Node) Connection() (ConnInfo, bool)
+```
+
+Connection returns the hub connection the node has, with its own copy of the peer's certificate, and whether it has one. It is the connection of the FactAdmitted that the Observer receives on its own goroutine, possibly after WaitConnected returned: an application that needs the connection once WaitConnected returns reads it here.
 
 #### func (Node) Local
 
@@ -775,6 +802,14 @@ func (n *Node) Local() bip.Endpoint
 ```
 
 Local returns the node's VMAC as an endpoint (VMAC.Endpoint). It implements bip.Transport.
+
+#### func (Node) ObservationsDropped
+
+```go
+func (n *Node) ObservationsDropped() uint64
+```
+
+ObservationsDropped returns how many facts the node dropped because the Observer's queue was full (see NodeConfig.Observer).
 
 #### func (Node) Recv
 
@@ -814,7 +849,7 @@ VMAC returns the node's current VMAC. It changes after a VMAC collision (FactVMA
 func (n *Node) WaitConnected(ctx context.Context) error
 ```
 
-WaitConnected waits until the node has a hub connection, ctx ends or the node is closed.
+WaitConnected waits until the node has a hub connection, ctx ends or the node is closed. The Observer may receive the FactAdmitted of that connection after WaitConnected returned; Connection returns it at once.
 
 ### type NodeConfig
 
@@ -880,14 +915,18 @@ type NodeConfig struct {
 	// Default DefaultQueue.
 	SendQueue, ReceiveQueue int
 
-	// Observer receives the node's security-relevant facts (Fact),
-	// synchronously, on the goroutine that detected the fact: the hub
-	// connector (connection facts), the connection's reader (NAKs,
-	// malformed messages, receive limits) or the caller of Send (send
-	// limits). It must return at once; what it delays is that goroutine.
-	// Its return, a panic or runtime.Goexit in it, and a change to its
-	// argument change nothing the node does. Facts are not queued. It may
-	// call Close (Node.Close).
+	// Observer receives the node's security-relevant facts (Fact), in
+	// the order they were detected, on a goroutine of the node that does
+	// nothing else: the hub connector, the connection's reader, the
+	// heartbeat and the caller of Send queue each fact without waiting
+	// for it. The queue holds 256 facts; a fact that does not fit is
+	// dropped and counted (Node.ObservationsDropped), and the next fact
+	// delivered says how many were dropped just before it
+	// (Fact.LostBefore). Its delay, a panic or runtime.Goexit in it, and
+	// a change to its argument (the certificate included) change nothing
+	// the node does. Close delivers what was queued before it, within its
+	// bound (CloseTimeout); what is left then is not delivered, counted
+	// in Abandoned. It may call Close (Node.Close).
 	Observer func(Fact)
 
 	// Rand is the source of Random-48 VMACs; crypto/rand.Reader when nil.
@@ -1045,9 +1084,11 @@ type VerifyOptions struct {
 	// Revoked reports whether the peer's operational certificate, directly
 	// signed by issuer, is known to be revoked (AB.7.4 (c); how the
 	// installation knows is a local matter). A revoked certificate is
-	// refused; a panic in Revoked refuses it too. Nil: no revocation
-	// information. It is called during the handshake and after it, on the
-	// goroutine verifying the connection, and must return at once.
+	// refused; a panic or runtime.Goexit in Revoked refuses it too, and
+	// the node or hub goes on as after any refusal. Nil: no revocation
+	// information. It is called during the handshake and after it, on a
+	// goroutine of its own, with copies of the certificates, and must
+	// return at once.
 	Revoked func(peer, issuer *x509.Certificate) bool
 }
 ```

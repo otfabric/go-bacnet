@@ -3,13 +3,17 @@
 package sc
 
 import (
+	"bytes"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"sync/atomic"
+	"time"
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/internal/goid"
 	"github.com/otfabric/go-bacnet/internal/guard"
+	"github.com/otfabric/go-bacnet/internal/lane"
 )
 
 // Errors a node or hub returns or reports in a Fact.
@@ -244,16 +248,91 @@ type Fact struct {
 	VMAC VMAC
 	// Err is the fact's outcome (see the kinds).
 	Err error
+	// LostBefore is the number of facts dropped just before this one
+	// because the observer's queue was full (see NodeConfig.Observer).
+	LostBefore uint64
 }
 
-// observer delivers facts to the application's function fn: synchronously,
-// on the goroutine that detected the fact, through guard, so that a panic
-// or runtime.Goexit in it changes nothing. The goroutine that runs fn
-// stands for the one that detected the fact in gr, so that fn may call the
-// Node's or Hub's Close as that goroutine could.
+// observer delivers facts to the application's function fn. A node or hub
+// queues them, without waiting, on a bounded lane that one goroutine of
+// its own delivers in order (start): none of its other goroutines runs fn.
+// A fact that does not fit is dropped and counted (ObservationsDropped),
+// and the next one delivered says how many were dropped just before it
+// (Fact.LostBefore). fn runs through gr's Call, so that a panic or
+// runtime.Goexit in it changes nothing and Close may stop waiting for it;
+// once Close has, a fact is not delivered but counted (Abandoned). An
+// observer that was not started (tests) delivers synchronously.
+//
+// Each fact carries its own copy of the connection's certificate, as do
+// Admit, VerifyOptions.Revoked and Hub.Connections: a change the
+// application makes to one changes nothing the node or hub holds.
 type observer struct {
-	fn func(Fact)
-	gr *goid.Group
+	fn   func(Fact)
+	gr   *goid.Group
+	lane *lane.Lane
+	tail *observerTail
+}
+
+// observerTail is the goroutine that delivers the lane.
+type observerTail struct {
+	share atomic.Pointer[goid.Share]
+	done  chan struct{}
+}
+
+// newObserver returns the observer of a node or hub whose goroutines are
+// in gr; start starts its delivery.
+func newObserver(fn func(Fact), gr *goid.Group) observer {
+	o := observer{fn: fn, gr: gr}
+	if fn != nil {
+		o.lane = lane.New(0, func(f func()) { gr.Call(f) })
+		o.tail = &observerTail{done: make(chan struct{})}
+	}
+	return o
+}
+
+// start starts the delivery goroutine. It gives its count in gr back at
+// once: Close waits for it apart, after the other goroutines (close).
+func (o observer) start() {
+	if o.lane == nil {
+		return
+	}
+	if !o.gr.Go(func() {
+		o.tail.share.Store(o.gr.Release())
+		o.lane.Run()
+		close(o.tail.done)
+	}) {
+		close(o.tail.done)
+	}
+}
+
+// onTail reports whether sh is the delivery goroutine's share: Close called
+// from the observer.
+func (o observer) onTail(sh *goid.Share) bool {
+	return o.tail != nil && sh != nil && o.tail.share.Load() == sh
+}
+
+// wait is the wait of Close: the node's or hub's goroutines, then the
+// delivery of what they queued, within d. Called from the observer, it does
+// not wait for the delivery, which ends once the observer returns.
+func (o observer) wait(d time.Duration, onTail bool) {
+	if o.lane == nil {
+		o.gr.WaitFor(d)
+		return
+	}
+	if onTail {
+		o.gr.WaitFor(d)
+		o.lane.Close()
+		return
+	}
+	o.gr.WaitForTail(d, o.lane.Close, o.tail.done)
+}
+
+// dropped returns how many facts the lane dropped.
+func (o observer) dropped() uint64 {
+	if o.lane == nil {
+		return 0
+	}
+	return o.lane.Dropped()
 }
 
 func (o observer) observe(f Fact) {
@@ -266,16 +345,40 @@ func (o observer) observe(f Fact) {
 // deliver is apart from observe so that a Fact escapes to the heap only
 // when there is an observer.
 func (o observer) deliver(f Fact) {
-	if f.Conn.PeerCertificate != nil {
-		// The certificate is shared with the connection; the observer
-		// gets a copy of the struct so that a change to it changes
-		// nothing here.
-		c := *f.Conn.PeerCertificate
-		f.Conn.PeerCertificate = &c
+	if o.gr != nil && o.gr.Skip() {
+		return // Close stopped waiting: counted, not delivered
 	}
-	if o.gr == nil {
+	if o.lane == nil {
+		f.Conn = copyInfo(f.Conn)
 		guard.Call(func() { o.fn(f) })
 		return
 	}
-	o.gr.Call(func() { o.fn(f) })
+	// The copy is made on the delivery goroutine: the certificate the
+	// fact refers to is never changed, and the application gets only
+	// copies of it.
+	o.lane.Submit(func(lost uint64) {
+		f.LostBefore = lost
+		f.Conn = copyInfo(f.Conn)
+		o.lane.Call(func() { o.fn(f) })
+	})
+}
+
+// copyCertificate returns a certificate that shares no memory with c, so
+// that a change the application makes to it changes nothing of c.
+func copyCertificate(c *x509.Certificate) *x509.Certificate {
+	if c == nil {
+		return nil
+	}
+	d, err := x509.ParseCertificate(bytes.Clone(c.Raw))
+	if err != nil {
+		// Not a certificate crypto/tls parsed: its encoding only.
+		return &x509.Certificate{Raw: bytes.Clone(c.Raw)}
+	}
+	return d
+}
+
+// copyInfo returns info with its own copy of the certificate.
+func copyInfo(info ConnInfo) ConnInfo {
+	info.PeerCertificate = copyCertificate(info.PeerCertificate)
+	return info
 }

@@ -96,7 +96,7 @@ UDP datagram → bvlc.Parse → npdu.Parse → apdu.Parse → service.Decode...
 | `internal/sctest` (test infrastructure) | stdlib only | root, `sc`, `bip`, `internal/bvlcsc` |
 | `internal/capture` (test infrastructure) | root, `bvlc`, `npdu`, `apdu`, `service` | `bip`, `client`, `server`, `server/object`, `bbmd`, `device` |
 | `server/object` | root, `service` | `client`, `server`, `bip`, wire codecs, `bbmd` |
-| `bbmd` | root, `bip`, `bvlc` | `client`, `server`, `server/object`, `service`, `apdu`, `npdu` |
+| `bbmd` | root, `bip`, `bvlc`, `internal/guard`, `internal/lane` | `client`, `server`, `server/object`, `service`, `apdu`, `npdu` |
 
 Enforced by `go test ./internal/imports/...`.
 
@@ -141,10 +141,17 @@ one injected `Transport`), one invoke-ID space, one set of caches.
 | Segment reassembly timer, one per segmented response in flight | first segment | reassembly done, timeout, or `Close` |
 | COV renewal, one per subscription | `SubscribeCOV…` | `Subscription.Close` or `Close` |
 | Event dispatcher workers | `New` with `WithEventDispatcher` | `Close` |
+| Decisions, queue 64: the `Authorizer`, then what the client does with an indication it allowed | `New` | `Close` |
+| Handler calls, queue 256: the EventNotification handler (without a dispatcher) and the Who-Am-I handler | `New` | `Close` |
+| Observations, queue 256: the diagnostic function, the logger, the observer's `FactDecided` | `New` | `Close` |
 
 `Close` waits for all of them, and for the application's callbacks they run
-up to the close timeout (`WithCloseTimeout`); a callback still running then
-is abandoned and counted (`Abandoned`). A request runs on the goroutine of its caller;
+up to the close timeout (`WithCloseTimeout`); the queued handler calls and
+observations are delivered within that bound and the indications waiting
+for a decision discarded; a callback still running then is abandoned and
+counted, and what is still queued discarded and counted (`Abandoned`).
+What does not fit a queue is dropped and counted
+(`ObservationsDropped`, `LostBefore`; for decisions `ErrDecisionQueueFull`). A request runs on the goroutine of its caller;
 the client starts no goroutine per request.
 
 ### A confirmed request
@@ -172,12 +179,16 @@ opt-ins are data in one table, the confirmed-service policy registry
 
 ### What runs on the receive loop
 
-Decoding, transaction completion, the SimpleACK for a confirmed notification,
-SegmentACKs, registry and route-cache updates, the synchronous
-EventNotification handler and the diagnostic callback all run on the receive
-loop. That keeps ordering simple and means a slow handler or callback stalls
-reception: use `WithEventDispatcher` or `OpenEventStream` for work that takes
-time, and do not call the Client from a handler.
+Decoding, transaction completion, the SimpleACK for a confirmed notification
+(without an `Authorizer`), SegmentACKs, and registry and route-cache updates
+run on the receive loop; none of the application's code does. The handlers,
+the diagnostic function, the logger and the observer are queued without
+waiting and run on goroutines of their own, one at a time per queue, in the
+order they were queued. With an `Authorizer` the indications it decides are
+queued for it, and what the client does with an allowed one (the SimpleACK,
+the registry or route-cache update, the delivery) follows the decision on
+that goroutine, in arrival order. A slow callback delays only what is queued
+behind it, never the answers the client waits for, and may call the Client.
 
 The client answers confirmed requests only for the notification services it
 consumes (COV, COV-multiple, event, audit). Any other confirmed request gets a
@@ -222,6 +233,9 @@ server on separate ports.
 
  object changes ─► COV engine (one goroutine per active notification run)
                 ─► event engine ─► Notification Class routing ─► notifications
+
+ facts, diagnostics, BBMD facts ─► bounded queue ─► delivery goroutine ─►
+                observer, diagnostic function, logger handler, BBMD Observe
 ```
 
 ### Server goroutines
@@ -231,15 +245,21 @@ server on separate ports.
 | Receive loop | `New` | `Close` |
 | Link goroutine, queue 64: the BBMD, the `Authorizer` of BVLC functions and network layer messages, the route decision | `New`, with any of them | `Close` |
 | Workers (`WithWorkers`, default 4, queue 64) | `New` | `Close` |
-| Housekeeping, every second: COV and DCC expiry, stale reassemblies, Trend Log polling, event time delays | `New` | `Close` |
-| Event engine | `New` | `Close` |
+| Housekeeping: one `Poll` pass (Trend Log polling and the other objects' `Poll`) per tick the timekeeping goroutine hands it; it runs none of the application's code itself | `New` | `Close` |
+| `Poll` runner: the `Poll` calls of a pass, one at a time, each waited for up to `PollBound`; at the bound housekeeping leaves the runner to that call (it ends once the call returns), marks the object busy and starts another runner | housekeeping | `Close`, or the call it was left to returns |
+| Timekeeping (expiry), every second: COV and DCC expiry, stale reassemblies, the event tick (time delays), the link share's refusal count, then the tick for housekeeping; a tick that finds the previous `Poll` pass running is skipped and counted (`TicksSkipped`). It runs none of the application's code | `New` | `Close` |
+| Delivery, queue `ObservationQueue` (256): the observer, the diagnostic function, the logger's handler, a BBMD's `Observe`, one at a time, in the order queued; what does not fit is dropped and counted | `New`, with any of them | `Close`, after the queue is delivered or the close timeout passed |
+| Event engine: detection of package `object`'s types, and the reporting of every transition | `New` | `Close` |
+| Event evaluation: `EvaluateEvents` of the application's types, through a runner bounded by `EvaluationBound`, as the `Poll` runner; at most `EvaluationBound` a pass | `New` | `Close` |
 | COV notification run, one per subscription with pending changes | an object change | nothing left to send, or `Close` |
 | Confirmed event notification, one per confirmed recipient | a transition | answer, timeout, or `Close` |
 
 `Close` cancels the server's context, closes the transport and waits for all
 of them, up to the close timeout (`WithCloseTimeout`) for those that run the
 application's code; code still running then is abandoned and counted
-(`Abandoned`). Every confirmed request runs on a worker, read-only ones included;
+(`Abandoned`). The delivery goroutine is waited for last, within the same
+bound: what is still queued then is dropped and counted
+(`ObservationsDropped`). Every confirmed request runs on a worker, read-only ones included;
 the receive loop only parses, classifies, and answers what needs no handler.
 When the queue is full a confirmed request is answered with Abort
 (out-of-resources) and an unconfirmed one dropped.
@@ -267,6 +287,23 @@ meets it is refused with device/busy instead of waiting.
 | The server's confirmed requests waiting per destination | `WithRecipientLimits`, default 8 |
 | Objects | `DeviceConfig.MaxObjects`, default 65535 |
 | BBMD foreign devices | `bbmd.Config.MaxForeignDevices`, default 128 |
+
+### BACnet/SC goroutines
+
+| Goroutine | Started by | Runs the application's code | Ends |
+|---|---|---|---|
+| Node: hub connector | `NewNode` | the `Dialer` (on the connector), `VerifyOptions.Revoked` (on a goroutine of its own while the connector waits) | `Close` |
+| Node: per connection reader, heartbeat, writer | an admitted connection | the `Conn`'s methods only | the connection's end |
+| Hub: accept loop | `NewHub` | the `Acceptor`'s `Accept` only | `Close` |
+| Hub: per connection serve, reader, idle timer, writer | an accepted connection | the `Conn`'s methods; `VerifyOptions.Revoked` and `Admit` on a goroutine of their own while serve waits (`Admit` up to `ConnectWait`) | the connection's end |
+| Node or hub: observer delivery, queue 256 | `NewNode`, `NewHub`, with an `Observer` | the `Observer`, one fact at a time, in order | `Close`, once what was queued before it is delivered |
+
+No goroutine but the delivery goroutine runs the `Observer`: the others
+queue a fact and go on; a fact that does not fit is dropped and counted
+(`ObservationsDropped`, `Fact.LostBefore`). `Close` waits for the others,
+then for the delivery of what they queued, all within `DisconnectWait` plus
+`CloseTimeout`; code still running then is abandoned and counted
+(`Abandoned`), and the facts not delivered are counted as discarded.
 
 ## Byte ownership
 

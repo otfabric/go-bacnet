@@ -75,6 +75,10 @@ type Diagnostic struct {
 	Kind    string
 	Message string
 	Fields  map[string]any
+	// LostBefore is the number of diagnostics, facts and log entries the
+	// client dropped, because their queue was full or the client was
+	// closed, just before this one (see Client.ObservationsDropped).
+	LostBefore uint64
 }
 
 func defaultConfig() config {
@@ -222,10 +226,17 @@ func withFDJitter(j func(time.Duration) time.Duration) Option {
 // foreign-device changes, dropped queue entries. See OBSERVABILITY.md for the
 // kinds.
 //
-// The callback is invoked synchronously on the receive and timeout paths,
-// possibly from several goroutines. It must return promptly, must not panic
-// and must not call back into the Client. Nil removes the callback. It may be
-// combined with WithLogger.
+// The callback runs on a goroutine of its own, never on the receive loop or
+// a timer: the client queues each diagnostic, together with the observer's
+// facts and the log entries, without waiting, and delivers them one at a
+// time in the order they were reported. The queue holds 256 entries; a
+// diagnostic that does not fit, or that is reported once the client is
+// closed, is dropped and counted (Client.ObservationsDropped), and the next
+// one delivered carries the number dropped just before it (LostBefore). A
+// callback that blocks delays only the diagnostics, facts and log entries
+// queued behind it. A panic is recovered and logged; Close may be called
+// from the callback. Nil removes the callback. It may be combined with
+// WithLogger.
 func WithDiagnosticFunc(fn func(Diagnostic)) Option {
 	return func(c *config) { c.diagFn = fn }
 }
@@ -233,8 +244,10 @@ func WithDiagnosticFunc(fn func(Diagnostic)) Option {
 // WithLogger logs client diagnostics through l. The client is silent without
 // it: nil (the default) disables logging, and slog.Default is never used.
 //
-// Each entry has the message of the diagnostic, a "kind" attribute and the
-// diagnostic's fields. Frames the client drops (malformed, wrong source, no
+// Each entry has the message of the diagnostic, a "kind" attribute, a
+// "lost_before" attribute when entries were dropped just before it (see
+// WithDiagnosticFunc), and the diagnostic's fields. The logger's handler
+// runs where the diagnostic function does, after it. Frames the client drops (malformed, wrong source, no
 // matching transaction) are logged at Debug; lost functionality (receive
 // failures, foreign-device registration, dropped notifications, evictions) at
 // Warn; route changes at Info. No payloads are logged.
@@ -326,16 +339,17 @@ func WithNetworkManagementEnabled(confirm string) Option {
 // Confirmed/Unconfirmed EventNotification PDUs. Confirmed notifications are
 // SimpleACK'd before the handler runs. Nil disables the handler.
 //
-// The handler is invoked synchronously on the receive path and must return
-// promptly without panicking. Prefer WithEventDispatcher for asynchronous work.
+// The handler runs on a goroutine of its own, off the receive loop, from a
+// bounded queue (see EventNotificationHandler). Prefer WithEventDispatcher
+// for work that takes time.
 func WithEventNotificationHandler(h EventNotificationHandler) Option {
 	return func(c *config) { c.eventHandler = h }
 }
 
 // WithEventDispatcher enables a bounded asynchronous EventNotification worker
-// pool. Confirmed notifications are still SimpleACK'd on the receive path
-// before enqueue. Handler must be non-nil. When set, the synchronous
-// WithEventNotificationHandler path is unused for deliveries (dispatcher owns
+// pool. Confirmed notifications are still SimpleACK'd before enqueue.
+// Handler must be non-nil. When set, the handler queue of
+// WithEventNotificationHandler is unused for deliveries (dispatcher owns
 // the handler). OpenEventStream remains independent.
 func WithEventDispatcher(cfg EventDispatcherConfig) Option {
 	return func(c *config) {

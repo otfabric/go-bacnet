@@ -3,6 +3,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -434,11 +435,20 @@ func (c *Client) handleConfirmedIndication(req *apdu.ConfirmedRequest, src packe
 		return
 	}
 	if c.cfg.authorizer != nil && servedConfirmed(req.ServiceChoice) {
-		if err := c.authorize(indication(IndicationConfirmed, req.ServiceChoice, req.InvokeID, req.Payload, src)); err != nil {
-			c.refuseIndication(req, err, src)
-			return
-		}
+		own := *req
+		own.Payload = bytes.Clone(req.Payload)
+		c.decide(indication(IndicationConfirmed, req.ServiceChoice, req.InvokeID, req.Payload, src),
+			func() { c.serveConfirmed(&own, src) },
+			func(err error) { c.refuseIndication(&own, err, src) })
+		return
 	}
+	c.serveConfirmed(req, src)
+}
+
+// serveConfirmed answers and acts on a confirmed request that is not
+// segmented, addressed to the client, and allowed by the Authorizer, if
+// any; it rejects a service the client does not serve.
+func (c *Client) serveConfirmed(req *apdu.ConfirmedRequest, src packetSource) {
 	malformed := func(err error) {
 		c.diag.Report(diag.Event{Kind: diag.KindMalformed, Message: err.Error()})
 		c.sendReject(req.InvokeID, rejectReasonFor(err), src)

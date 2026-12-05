@@ -25,10 +25,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/netip"
 	"runtime/debug"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,6 +38,7 @@ import (
 	"github.com/otfabric/go-bacnet/internal/diag"
 	"github.com/otfabric/go-bacnet/internal/goid"
 	"github.com/otfabric/go-bacnet/internal/guard"
+	"github.com/otfabric/go-bacnet/internal/lane"
 	"github.com/otfabric/go-bacnet/server/object"
 )
 
@@ -70,6 +69,21 @@ type Server struct {
 	// gr counts the server's goroutines for Close, and stops new ones
 	// once Close has begun, so that none is added while Close waits.
 	gr goid.Group
+
+	// lane delivers facts and diagnostics on a goroutine of its own
+	// (startObservations); nil without an observer, a diagnostic function,
+	// a logger or a BBMD. laneDone is closed when that goroutine has ended, and
+	// delivering is the goroutine running the application's code an
+	// observation is delivered to.
+	lane     *lane.Lane
+	laneDone chan struct{}
+	// pollKick hands the housekeeping goroutine its next pass of the
+	// objects' ticks; ticksSkipped counts the seconds it was still busy
+	// with the previous one.
+	pollKick     chan time.Time
+	ticksSkipped atomic.Uint64
+	polls        boundedCalls
+	delivering   atomic.Uint64
 
 	resp   *responder
 	req    *requester
@@ -114,9 +128,12 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 		limits: cfg.limits,
 		clock:  cfg.clock,
 		jobs:   make(chan job, cfg.queue),
+
+		pollKick: make(chan time.Time),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.diag = newDiagSink(cfg.logger, cfg.diagFn, s.gr.Call)
+	s.polls.s, s.polls.name, s.polls.bound = s, "Poller.Poll", PollBound
+	s.startObservations()
 	s.resp = newResponder(s)
 	s.req = newRequester(s)
 	s.cov = newCOVEngine(s)
@@ -136,8 +153,10 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 	for i := 0; i < cfg.workers; i++ {
 		s.loop("request worker", s.worker)
 	}
+	s.loop("expiry", s.expiry)
 	s.loop("housekeeping", s.housekeeping)
 	s.loop("event engine", s.events.run)
+	s.loop("event evaluation", s.events.applications)
 	s.events.tick() // initial detection
 	return s, nil
 }
@@ -158,7 +177,8 @@ func (s *Server) call(name string, fields map[string]any, fn func()) bool {
 // loop runs fn, one of the server's long-lived goroutines, with spawn.
 // When fn ends without returning, because application code it called ran
 // runtime.Goexit, the goroutine is replaced, unless Close has begun: the
-// server keeps its receive loop, workers, housekeeping and event engine.
+// server keeps its receive loop, workers, expiry, housekeeping and event
+// engine.
 func (s *Server) loop(name string, fn func()) {
 	s.spawn(func() {
 		returned := false
@@ -265,7 +285,9 @@ func (s *Server) Close() error {
 		s.unobs()
 		s.cancel()
 		err = s.tr.Close()
+		deadline := time.Now().Add(s.cfg.closeTimeout)
 		s.gr.WaitFor(s.cfg.closeTimeout)
+		s.closeObservations(deadline)
 		s.resp.close()
 		s.cov.close()
 		s.dev.Bind(nil)
@@ -384,7 +406,7 @@ func (s *Server) runLink(w linkWork) {
 // from, for the link goroutine. It reports false when the queue is full,
 // when the server is closing, or when from's source holds its share of the
 // link goroutine's work (overShare true; such a refusal is only counted
-// here, and reported by housekeeping).
+// here, and reported by the expiry goroutine).
 func (s *Server) toLink(from bip.Endpoint, fn func()) (queued, overShare bool) {
 	if s.closed.Load() {
 		return false, false
@@ -410,7 +432,7 @@ func (s *Server) toLink(from bip.Endpoint, fn func()) (queued, overShare bool) {
 
 // linkBusy reports link-layer work, what of r, refused at a full queue. A
 // refusal at its source's share (overShare) is not reported here, on the
-// receive loop: toLink counted it, and housekeeping reports the count.
+// receive loop: toLink counted it, and the expiry goroutine reports the count.
 func (s *Server) linkBusy(what string, r Request, overShare bool) {
 	if overShare {
 		return
@@ -433,28 +455,16 @@ func (s *Server) submit(fn func(ctx context.Context)) bool {
 	}
 }
 
-// poll gives objects that act on time (polled Trend Logs, event time
-// delays) their tick.
-func (s *Server) poll(now time.Time) {
-	for _, id := range s.dev.ObjectIdentifiers() {
-		if s.ctx.Err() != nil {
-			return
-		}
-		if o, ok := s.dev.Object(id); ok {
-			if p, ok := o.(object.Poller); ok {
-				// One object that does not return normally does not keep
-				// the others from their tick.
-				s.guard("Poller.Poll", map[string]any{"object": id.String()}, func() { p.Poll(s.ctx, now, s.dev) })
-			}
-		}
-	}
-}
-
-// housekeeping expires COV subscriptions, DCC durations and stale
-// reassemblies, and gives the objects their tick. A Schedule writes its
-// references from here, so the BeforeWrite hook also runs on this
-// goroutine (see Hooks).
-func (s *Server) housekeeping() {
+// expiry ends what has run out of time once a second: COV subscriptions,
+// DCC durations and stale reassemblies; it marks the event-reporting
+// objects for their time delays, reports the link-layer work refused at
+// its source's share, and hands housekeeping the objects' tick. It runs
+// none of the application's code, so that a Poller, an event evaluation or
+// a hook that is slow or does not return never keeps a subscription, a
+// DCC period or a reassembly alive, its place among the limits taken, or
+// event detection waiting, however many objects the table holds.
+func (s *Server) expiry() {
+	behind := false
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -464,61 +474,25 @@ func (s *Server) housekeeping() {
 			s.cov.expire(now)
 			s.dcc.expire(now)
 			s.resp.expire(now)
-			s.poll(now)
-			if s.ctx.Err() != nil {
-				return
-			}
-			s.guard("event detection", nil, s.events.tick)
+			s.events.tick()
 			s.reportShare()
+			select {
+			case s.pollKick <- now:
+				behind = false
+			default:
+				// The previous pass has not ended: this second's tick is
+				// not given (TicksSkipped), reported once until a pass is
+				// handed over again.
+				n := s.ticksSkipped.Add(1)
+				if !behind {
+					behind = true
+					s.report(diag.KindCallback, "objects' tick skipped: the previous Poll pass has not ended", map[string]any{"skipped": n})
+				}
+			}
 		}
 	}
 }
 
 func (s *Server) report(kind diag.Kind, msg string, fields map[string]any) {
 	s.diag.Report(diag.Event{Kind: kind, Message: msg, Fields: fields})
-}
-
-func newDiagSink(l *slog.Logger, fn func(Diagnostic), call func(func()) guard.Result) diag.Sink {
-	if l == nil && fn == nil {
-		return diag.Discard{}
-	}
-	log := func(e diag.Event) {
-		level := slog.LevelDebug
-		switch e.Kind {
-		case diag.KindTransport, diag.KindQueueDrop, diag.KindRegistryEviction:
-			level = slog.LevelWarn
-		case diag.KindCallback:
-			level = slog.LevelError
-		default:
-		}
-		if !l.Enabled(context.Background(), level) {
-			return
-		}
-		keys := make([]string, 0, len(e.Fields))
-		for k := range e.Fields {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		attrs := []slog.Attr{slog.String("kind", string(e.Kind))}
-		for _, k := range keys {
-			attrs = append(attrs, slog.Any(k, e.Fields[k]))
-		}
-		l.LogAttrs(context.Background(), level, e.Message, attrs...)
-	}
-	// The diagnostic function and the logger's handler are the
-	// application's code too. Each runs on a goroutine of its own (call),
-	// so one that panics or calls runtime.Goexit is stopped there: the
-	// function's failure goes to the logger, the handler's to nobody, and
-	// the server's goroutine goes on either way.
-	return diag.Func(func(e diag.Event) {
-		if fn != nil {
-			if r := call(func() { fn(Diagnostic{Kind: string(e.Kind), Message: e.Message, Fields: e.Fields}) }); !r.Returned && !r.Abandoned && l != nil {
-				failed := callbackEvent("diagnostic function", r.String(), r.Stack, nil)
-				_ = call(func() { log(failed) })
-			}
-		}
-		if l != nil {
-			_ = call(func() { log(e) })
-		}
-	})
 }

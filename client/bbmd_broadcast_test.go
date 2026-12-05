@@ -239,7 +239,8 @@ func TestForeignDeviceReadyFollowsTheRegistration(t *testing.T) {
 // subnet (J.2.12, interpretation IC 135-2024-8): an I-Am broadcast there is
 // dropped, the same I-Am forwarded by its BBMD is taken, and an
 // Original-Unicast-NPDU is processed as before. The packets are handled in
-// order, so once the last one is seen the dropped one has been handled too.
+// order, so once the last one is seen the dropped one has been handled too;
+// its diagnostic is delivered on the delivery goroutine, and waited for.
 func TestForeignDeviceIgnoresLocalOriginalBroadcast(t *testing.T) {
 	var mu sync.Mutex
 	var dropped []string
@@ -267,6 +268,13 @@ func TestForeignDeviceIgnoresLocalOriginalBroadcast(t *testing.T) {
 	if !hasDevice(c, 44) {
 		t.Fatal("an I-Am in an Original-Unicast-NPDU was dropped")
 	}
+	// The diagnostic function runs on the client's delivery goroutine: the
+	// packet was handled, its diagnostic is delivered after.
+	waitFor(t, "the diagnostic of the dropped broadcast", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(dropped) > 0
+	})
 	mu.Lock()
 	defer mu.Unlock()
 	if len(dropped) != 1 || dropped[0] != string(diag.KindForeignDevice) {

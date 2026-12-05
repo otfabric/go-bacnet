@@ -4,7 +4,6 @@ package client
 
 import (
 	"context"
-	"errors"
 	"net/netip"
 	"sync/atomic"
 	"testing"
@@ -83,12 +82,10 @@ func injectEventNotification(t *testing.T, env *virtualPair) {
 	}))
 }
 
-// L9: a synchronous event notification handler that calls a Client method
-// waiting for an answer holds the receive loop, which is what would read
-// that answer. The device answers at once; the call still ends at its APDU
-// timeout with ErrTimeout, and nothing else is received meanwhile. Once
-// the handler has returned the client works again. With WithEventDispatcher
-// the handler runs on a worker of its own and the same call is answered.
+// L9: an event notification handler that calls a Client method waiting
+// for an answer is answered at once: the handler runs off the receive loop,
+// on the client's handler queue or on a worker of the event dispatcher
+// (WithEventDispatcher), so the loop reads the answer meanwhile.
 func TestEventHandlerCallsTheClient(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -125,18 +122,8 @@ func TestEventHandlerCallsTheClient(t *testing.T) {
 				go servePresentValue(ctx, env)
 				injectEventNotification(t, env)
 				got := <-handled
-				if tc.dispatcher {
-					if got.err != nil || got.v.Real != 21.5 || got.elapsed != 0 {
-						t.Fatalf("ReadProperty from the dispatcher's handler: %+v, %v after %v; want 21.5 at once", got.v, got.err, got.elapsed)
-					}
-					return
-				}
-				if !errors.Is(got.err, bacnet.ErrTimeout) || got.elapsed != contractAPDUTimeout {
-					t.Fatalf("ReadProperty from the handler: %v after %v; want ErrTimeout after the APDU timeout %v", got.err, got.elapsed, contractAPDUTimeout)
-				}
-				v, err := env.Client.ReadProperty(ctx, env.Target, contractObject, contractProperty)
-				if err != nil || v.Real != 21.5 {
-					t.Fatalf("ReadProperty after the handler returned: %+v, %v", v, err)
+				if got.err != nil || got.v.Real != 21.5 || got.elapsed != 0 {
+					t.Fatalf("ReadProperty from the handler: %+v, %v after %v; want 21.5 at once", got.v, got.err, got.elapsed)
 				}
 			})
 		})

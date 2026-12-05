@@ -10,7 +10,9 @@ Package bbmd is a BACnet/IP Broadcast Management Device (ASHRAE 135 Annex J.4, J
 
 Where the annex leaves room the behaviour follows bacnet-stack (src/bacnet/basic/bbmd/h\_bbmd.c at the interop pin): the BDT is configured locally and Write-Broadcast-Distribution-Table is refused (J.4.4.2 for Protocol\_Revision 17 and later), a registration lives for its Time-to-Live plus a 30 second grace period, and a Forwarded-NPDU from a peer whose BDT mask is all ones (one-hop distribution) is rebroadcast on the local subnet. A Forwarded-NPDU from a node that is not a BDT peer is delivered to the local device only, a BDT peer cannot register as a foreign device, and packets from a node that is not an IPv4 endpoint are ignored.
 
-A BBMD is used through server.WithBBMD; it holds no goroutines and needs no Close.
+A BBMD is used through server.WithBBMD; it holds no goroutines and needs no Close. Its time is the system clock (time.Now): a registration ends at a wall-clock instant measured on the monotonic clock.
+
+The facts it reports (Config.Observe) never run on the goroutine that handed it a message: under server.WithBBMD they are queued, with the server's own facts and diagnostics, for the server's delivery goroutine (server.ObservationQueue), and one that does not fit is dropped and counted there (Fact.LostBefore, Server.ObservationsDropped). The application's code never runs while the BBMD holds its lock.
 
 ## Constants
 
@@ -119,16 +121,18 @@ type Config struct {
 	MaxForeignDevices int
 	// RejectRegistrations refuses Register-Foreign-Device.
 	RejectRegistrations bool
-	// Now returns the current time; nil means time.Now.
-	Now func() time.Time
 	// Observe receives the BBMD's admission facts (Fact): registrations
 	// made, refused and ended, and Distribute-Broadcast-To-Network refused.
-	// It is called synchronously on the goroutine that handed the message
-	// to the BBMD (the server's link goroutine) or called FDT or
-	// DeleteForeignDevice, on a goroutine of its own while that one waits:
-	// it must return at once. Its return, a panic or runtime.Goexit in it
-	// change nothing the BBMD does. Facts are not queued. nil reports
-	// nothing.
+	// Under server.WithBBMD each fact of a message the server handed over
+	// (HandleBVLC, LocalBroadcast) is queued for the server's delivery
+	// goroutine, which runs Observe one fact at a time, in order, together
+	// with the server's observer, diagnostic function and logger; a fact
+	// may arrive after the message was answered, and one that does not fit
+	// the queue is dropped and counted (Fact.LostBefore). The facts of a
+	// call of FDT or DeleteForeignDevice, and of a context that carries no
+	// such queue, are passed to Observe on a goroutine of its own while the
+	// caller waits. Its return, a panic or runtime.Goexit in it change
+	// nothing the BBMD does. nil reports nothing.
 	//
 	// The decisions about these messages are the server's
 	// (server.WithAuthorizer, RequestBVLC): the BBMD sees only what the
@@ -154,6 +158,9 @@ type Fact struct {
 	TTL uint16
 	// Err is the reason of a refusal.
 	Err error
+	// LostBefore counts the facts and diagnostics the server's delivery
+	// queue dropped just before this one (server.ObservationQueue).
+	LostBefore uint64
 }
 ```
 

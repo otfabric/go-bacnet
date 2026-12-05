@@ -54,7 +54,7 @@ func TestNodeToPeerHub(t *testing.T) {
 			if n.wire.count(true, bvlcsc.FunctionConnectRequest) == 0 || n.wire.count(false, bvlcsc.FunctionConnectAccept) == 0 {
 				s.Fatalf("no Connect-Request/Connect-Accept: %s", n.wire.summary())
 			}
-			f, ok := n.facts.waitFor(0, kind(sc.FactAdmitted))
+			f, ok := n.facts.waitFor(factWait, kind(sc.FactAdmitted))
 			if !ok || !f.Conn.PeerVMAC.Valid() || f.Conn.PeerCertificate == nil || f.Conn.PeerCertificate.Subject.CommonName != "hub" {
 				s.Fatalf("admitted fact %+v", f)
 			}
@@ -118,7 +118,7 @@ func TestNodeToPeerHub(t *testing.T) {
 		if d.wire.count(true, bvlcsc.FunctionDisconnectRequest) != 1 || d.wire.count(false, bvlcsc.FunctionDisconnectACK) != 1 {
 			s.Fatalf("no Disconnect-Request/ACK: %s", d.wire.summary())
 		}
-		if f, ok := d.facts.waitFor(0, kind(sc.FactClosed)); !ok || f.Err != nil {
+		if f, ok := d.facts.waitFor(factWait, kind(sc.FactClosed)); !ok || f.Err != nil {
 			s.Fatalf("closed fact %+v", f)
 		}
 		s.observe("Disconnect-ACK after %v", time.Since(start).Round(time.Millisecond))
@@ -270,7 +270,7 @@ func TestPeerDeviceToConsumerHub(t *testing.T) {
 			s.Fatal(err)
 		}
 		devConn := deviceConn(s, h)
-		if f, ok := h.facts.waitFor(0, func(f sc.Fact) bool { return f.Kind == sc.FactClosed && f.Conn.ID == devConn }); !ok || f.Err != nil {
+		if f, ok := h.facts.waitFor(factWait, func(f sc.Fact) bool { return f.Kind == sc.FactClosed && f.Conn.ID == devConn }); !ok || f.Err != nil {
 			s.Fatalf("device connection closed with %+v; %s", f, h.facts.summary())
 		}
 		var req, ack bool
@@ -489,15 +489,21 @@ func TestRegressionOwnHub(t *testing.T) {
 
 func mustAdmitted(s *sct, n *goNode) sc.Fact {
 	s.Helper()
-	f, ok := n.facts.waitFor(0, kind(sc.FactAdmitted))
+	f, ok := n.facts.waitFor(factWait, kind(sc.FactAdmitted))
 	if !ok {
 		s.Fatalf("no admission: %s", n.facts.summary())
 	}
 	return f
 }
 
+// factWait bounds the wait for a fact: since go-bacnet v0.23.0 the
+// Observer receives facts on a goroutine of its own, so a fact can arrive
+// after the call that caused it (WaitConnected, Close) returned. The wait
+// ends as soon as the fact is recorded.
+const factWait = 10 * time.Second
+
 func firstErr(f *facts, k sc.FactKind) error {
-	x, _ := f.waitFor(0, kind(k))
+	x, _ := f.waitFor(factWait, kind(k))
 	return x.Err
 }
 
@@ -505,7 +511,7 @@ func firstErr(f *facts, k sc.FactKind) error {
 // peer's device (certificate "device").
 func deviceConn(s *sct, h *goHub) uint64 {
 	s.Helper()
-	f, ok := h.facts.waitFor(0, func(f sc.Fact) bool {
+	f, ok := h.facts.waitFor(factWait, func(f sc.Fact) bool {
 		return f.Kind == sc.FactAdmitted && f.Conn.PeerCertificate != nil && f.Conn.PeerCertificate.Subject.CommonName == "device"
 	})
 	if !ok {

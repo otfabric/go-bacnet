@@ -52,10 +52,19 @@ type fakeClock struct{ t time.Time }
 
 func (c *fakeClock) now() time.Time { return c.t }
 
+// clocked is New with the BBMD's time read from clk.
+func clocked(cfg Config, clk *fakeClock) (*BBMD, error) {
+	b, err := New(cfg)
+	if err == nil {
+		b.now = clk.now
+	}
+	return b, err
+}
+
 func newTest(t *testing.T) (*BBMD, *recorder, *fakeClock) {
 	t.Helper()
 	clk := &fakeClock{t: time.Unix(1000, 0)}
-	b, err := New(Config{Self: self, BDT: []bvlc.BDTEntry{{Endpoint: self, Mask: ones}, {Endpoint: peerOne, Mask: ones}, {Endpoint: peerTwo, Mask: c24}}, MaxForeignDevices: 2, Now: clk.now})
+	b, err := clocked(Config{Self: self, BDT: []bvlc.BDTEntry{{Endpoint: self, Mask: ones}, {Endpoint: peerOne, Mask: ones}, {Endpoint: peerTwo, Mask: c24}}, MaxForeignDevices: 2}, clk)
 	if err != nil {
 		t.Fatal(err)
 	}

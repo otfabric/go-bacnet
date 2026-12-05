@@ -52,6 +52,7 @@ func TestRouteDecisionRefusesEveryRoute(t *testing.T) {
 			{10, bacnet.RemoteStation(10, bacnet.MustMAC([]byte{4}))},
 		}
 		asked := d.requests()
+		h.flush()
 		facts := d.factsOf(FactDecided)
 		if len(asked) != len(want) || len(facts) != len(want) {
 			t.Fatalf("asked %+v, facts %+v", asked, facts)
@@ -184,6 +185,7 @@ func TestRouteDecisionFailures(t *testing.T) {
 				if _, ok := h.s.routes.lookup(5); ok {
 					t.Fatal("route recorded")
 				}
+				h.flush()
 				if f := d.factsOf(FactDecided); len(f) != 1 || !errors.Is(f[0].Err, tc.want) {
 					t.Fatalf("facts %+v", f)
 				}
@@ -213,6 +215,7 @@ func TestRouteDecisionFailures(t *testing.T) {
 	if _, ok := h.s.routes.lookup(5); ok {
 		t.Fatal("route recorded after Close")
 	}
+	h.flush()
 	if f := d.factsOf(FactDecided); len(f) != 1 || !errors.Is(f[0].Err, ErrLateDecision) {
 		t.Fatalf("facts %+v", f)
 	}

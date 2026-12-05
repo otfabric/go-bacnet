@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 
@@ -57,13 +58,14 @@ import (
 // that it takes 8 sources to fill the queue. A source's next such work is
 // refused the same way while the work of other sources is still queued;
 // that refusal is counted rather than reported on the receive loop, and
-// the housekeeping goroutine reports the count once a second as one
+// the server's expiry goroutine reports the count once a second as one
 // queue_drop diagnostic, not as a FactLimit. A source address can be
 // forged over UDP: the share binds the senders that do not forge it, and
 // the queue's bound caps the others.
 //
-// The Request is the caller's: its Payload is borrowed for the call and
-// must not be kept or changed.
+// The Request is the Authorizer's: its Payload is a copy made for the
+// call, so nothing the Authorizer does to it, then or later, changes what
+// the server decodes or answers.
 type Authorizer func(ctx context.Context, r Request) error
 
 // WithAuthorizer installs the application's decision point (see
@@ -169,7 +171,7 @@ type Request struct {
 	// Write-Broadcast-Distribution-Table, the address of a
 	// Delete-Foreign-Device-Table-Entry; empty for the others) or the
 	// network layer message's data, undecoded: package service decodes a
-	// service request. It is borrowed for the call.
+	// service request. An Authorizer receives a copy of its own.
 	Payload []byte
 }
 
@@ -195,6 +197,7 @@ func (s *Server) authorize(ctx context.Context, r Request) error {
 func (s *Server) decide(ctx context.Context, name string, a Authorizer, r Request) error {
 	ctx, cancel := clock.ContextWithTimeout(ctx, s.clock, s.cfg.apduTimeout)
 	defer cancel()
+	r.Payload = bytes.Clone(r.Payload) // the decision point's own copy
 	var err error
 	if !s.call(name, map[string]any{"kind": r.Kind.String(), "service": r.Service, "function": int(r.Function), "network": r.Network}, func() { err = a(ctx, r) }) {
 		err = ErrDecisionFailed

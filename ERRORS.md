@@ -352,7 +352,12 @@ reasons of a `bbmd.Fact`.
 
 The client's `Authorizer` (`client.WithAuthorizer`) selects the answer to a
 refused confirmed notification the same way, as a bare Error by default;
-`client.ErrDecisionFailed` and `client.ErrLateDecision` are its sentinels.
+`client.ErrDecisionFailed` and `client.ErrLateDecision` (it allowed after
+its context ended or after `Close`, or the indication's time ran out while
+it waited for a decision) are its sentinels. `client.ErrDecisionQueueFull`
+is the refusal of an indication that arrived while 64 were waiting for a
+decision, without asking the `Authorizer`: a confirmed notification is
+answered with Abort out-of-resources, any other indication dropped.
 
 ### Rejects and Aborts
 

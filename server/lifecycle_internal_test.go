@@ -19,7 +19,6 @@ import (
 	"github.com/otfabric/go-bacnet/bvlc"
 	"github.com/otfabric/go-bacnet/internal/clock"
 	"github.com/otfabric/go-bacnet/internal/diag"
-	"github.com/otfabric/go-bacnet/internal/guard"
 	"github.com/otfabric/go-bacnet/npdu"
 	"github.com/otfabric/go-bacnet/server/object"
 	"github.com/otfabric/go-bacnet/service"
@@ -110,7 +109,7 @@ func TestLogger(t *testing.T) {
 
 	// Below the logger's level nothing is formatted.
 	var quiet syncBuffer
-	s := newDiagSink(slog.New(slog.NewTextHandler(&quiet, &slog.HandlerOptions{Level: slog.LevelError})), nil, guard.Call)
+	s := directDiagSink(slog.New(slog.NewTextHandler(&quiet, &slog.HandlerOptions{Level: slog.LevelError})), nil)
 	s.Report(diag.Event{Kind: diag.KindTransport, Message: "x"})
 	if quiet.String() != "" {
 		t.Fatalf("logged below level: %q", quiet.String())

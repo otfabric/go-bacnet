@@ -151,6 +151,7 @@ func TestLinkQueueFullRefusesAtOnce(t *testing.T) {
 		h.silent(0)
 
 		want := []RequestKind{RequestBVLC, RequestBVLC, RequestNetwork, RequestRoute}
+		h.flush()
 		limits := facts.factsOf(FactLimit)
 		if len(limits) != len(want) {
 			t.Fatalf("limit facts %+v", limits)
