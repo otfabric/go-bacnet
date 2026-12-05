@@ -988,18 +988,31 @@ client or server given the node closes it with its own `Close`.
 its own goroutines: the `Observer`, the `Dialer`, the `Conn` and
 `VerifyOptions.Revoked`. It then waits for every goroutine of the node but
 the one it was called on, and returns; that one ends when the code that
-called `Close` returns. Called on the hub connector (a refusal, an
-admission, the `Dialer`), which would disconnect, `Close` closes the hub
-connection at once, without a Disconnect-Request. Called on a connection's
-reader, `Close` still sends the Disconnect-Request, but the Disconnect-ACK
-cannot be read while the reader runs the observer: `Close` returns after
-the disconnect wait timeout. `Close` waits for the application's code that
-other goroutines of the node run up to `DisconnectWait` plus
+called `Close` returns. Called on the hub connector (the `Dialer`,
+`VerifyOptions.Revoked`), which would disconnect, `Close` closes the hub
+connection at once, without a Disconnect-Request. Called from the
+`Observer`, `Close` disconnects as any `Close` does. `Close` waits for the
+application's code that other goroutines of the node run, and delivers the
+observations queued before it, up to `DisconnectWait` plus
 `NodeConfig.CloseTimeout` (default `DefaultCloseTimeout`, 5 s); code still
 running then is abandoned, counted by `Node.Abandoned` until it returns, and
 no more of the application's code is started (observations not delivered
 are counted as discarded). A connection the `Dialer` returns after `Close`
 began is closed unused.
+
+### Observations
+
+`NodeConfig.Observer` and `HubConfig.Observer` receive the security-relevant
+facts (`sc.Fact`) in the order they were detected, on one goroutine of the
+node or hub that does nothing else. The hub connector, the accept loop, a
+connection's reader, heartbeat, idle timer and writer, and the caller of
+`Send` queue a fact without waiting for the observer, so an observer that
+is slow, or does not return, delays no connection, heartbeat or accept.
+The queue holds 256 facts; a fact that does not fit is dropped and counted
+(`Node.ObservationsDropped()`, `Hub.ObservationsDropped()`), and the next
+fact delivered carries the number dropped just before it in
+`Fact.LostBefore`. A panic or `runtime.Goexit` in the observer changes
+nothing. Each fact carries its own copy of the peer's certificate.
 
 ### Transport
 
@@ -1062,15 +1075,25 @@ serve goroutine, reader, idle timer and writer.
 its own goroutines: `Admit`, the `Observer`, the `Conn` and
 `VerifyOptions.Revoked`. It then waits for every goroutine of the hub but
 the one it was called on, and returns; that one ends when the code that
-called `Close` returns. Called on a connection's serve goroutine (`Admit`,
-an admission or refusal fact), `Close` closes that connection at once,
-without a Disconnect-Request; an `Admit` that allows after `Close` began
-refuses, as any late answer does. `Close` waits for the application's code
-that other goroutines of the hub run up to `DisconnectWait` plus
-`HubConfig.CloseTimeout` (default `DefaultCloseTimeout`, 5 s); code still
-running then (`Admit`, the `Observer`, `VerifyOptions.Revoked`) is
-abandoned, counted by `Hub.Abandoned` until it returns, and no more of the
-application's code is started.
+called `Close` returns. Called from `Admit` or `VerifyOptions.Revoked`,
+`Close` closes that connection at once, without a Disconnect-Request; an
+`Admit` that allows after `Close` began refuses, as any late answer does.
+Called from the `Observer`, it disconnects every node as any `Close` does.
+`Close` waits for the application's code that other goroutines of the hub
+run, and delivers the observations queued before it, up to
+`DisconnectWait` plus `HubConfig.CloseTimeout` (default
+`DefaultCloseTimeout`, 5 s); code still running then (`Admit`, the
+`Observer`, `VerifyOptions.Revoked`) is abandoned, counted by
+`Hub.Abandoned` until it returns, and no more of the application's code is
+started.
+
+That bound starts once `Close` has closed the `sc.Acceptor`, which it does
+first. With `scws.Listener`, the acceptor's `Close` waits up to the
+listener's `CloseTimeout` for the connections in their opening, so a
+`Hub.Close` returns at most `scws.Listener.CloseTimeout` +
+`HubConfig.DisconnectWait` + `HubConfig.CloseTimeout` after it was called
+(5 s + 10 s + 5 s with the defaults); what it stopped waiting for is
+counted in `scws.Stats.Abandoned` and `Hub.Abandoned`.
 
 `sc.Listener` and `sc.Acceptor` are the accepting side of the transport:
 `Listen(sc.ListenRequest)` gets the TLS configuration, the subprotocol and
@@ -1088,4 +1111,19 @@ an error refuses: the connection is closed without a Connect-Accept and
 `runtime.Goexit` in the decision, or an answer after `ctx` ended (the
 connect wait timeout, `Close`) also refuses. Each answer is reported as a
 `FactDecided`. A nil `Admit` admits every connection that passed TLS.
+
+`ctx` ends at the connect wait timeout (`ConnectWait`, default
+`DefaultConnectWait`), and the hub waits for the decision no longer than
+that: an `Admit` that has not returned by then refuses the connection at
+once (`sc.ErrRefused` wrapping `context.DeadlineExceeded`), the
+connection's `MaxConnections` slot is free again, and the call is counted
+by `Hub.Abandoned` until it returns; its answer changes nothing. `Admit`
+runs on a goroutine of its own and gets its own copy of the peer's
+certificate (as do `VerifyOptions.Revoked`, the `Observer` and the callers
+of `Connections()`): a change to it changes nothing the hub holds.
+
+`VerifyOptions.Revoked` that panics or calls `runtime.Goexit` refuses the
+connection as a revoked certificate does (`FactRefused`,
+`sc.ErrPeerCertificate`): the hub closes it and frees its slot, and the
+node reconnects as after any refusal.
 

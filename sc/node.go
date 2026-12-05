@@ -114,14 +114,18 @@ type NodeConfig struct {
 	// Default DefaultQueue.
 	SendQueue, ReceiveQueue int
 
-	// Observer receives the node's security-relevant facts (Fact),
-	// synchronously, on the goroutine that detected the fact: the hub
-	// connector (connection facts), the connection's reader (NAKs,
-	// malformed messages, receive limits) or the caller of Send (send
-	// limits). It must return at once; what it delays is that goroutine.
-	// Its return, a panic or runtime.Goexit in it, and a change to its
-	// argument change nothing the node does. Facts are not queued. It may
-	// call Close (Node.Close).
+	// Observer receives the node's security-relevant facts (Fact), in
+	// the order they were detected, on a goroutine of the node that does
+	// nothing else: the hub connector, the connection's reader, the
+	// heartbeat and the caller of Send queue each fact without waiting
+	// for it. The queue holds 256 facts; a fact that does not fit is
+	// dropped and counted (Node.ObservationsDropped), and the next fact
+	// delivered says how many were dropped just before it
+	// (Fact.LostBefore). Its delay, a panic or runtime.Goexit in it, and
+	// a change to its argument (the certificate included) change nothing
+	// the node does. Close delivers what was queued before it, within its
+	// bound (CloseTimeout); what is left then is not delivered, counted
+	// in Abandoned. It may call Close (Node.Close).
 	Observer func(Fact)
 
 	// Rand is the source of Random-48 VMACs; crypto/rand.Reader when nil.
@@ -320,7 +324,8 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		changed: make(chan struct{}),
 		recv:    make(chan bip.InboundPacket, cfg.ReceiveQueue),
 	}
-	n.obs = observer{fn: cfg.Observer, gr: &n.gr}
+	n.obs = newObserver(cfg.Observer, &n.gr)
+	n.obs.start()
 	n.gr.Go(n.connector)
 	return n, nil
 }
@@ -366,7 +371,8 @@ func (n *Node) WaitConnected(ctx context.Context) error {
 // for its goroutines. It is idempotent; every call returns once the node is
 // closed.
 //
-// The wait is bounded: by DisconnectWait plus CloseTimeout. A goroutine of
+// The wait is bounded: by DisconnectWait plus CloseTimeout. Within it,
+// Close also delivers the facts queued for the Observer. A goroutine of
 // the node that still runs the application's code then (the Observer, the
 // Dialer, VerifyOptions.Revoked, a Conn that does not end when its
 // context does) is abandoned: Close returns without it, Abandoned counts
@@ -402,9 +408,13 @@ func (n *Node) Close() error {
 	}
 	n.gr.Stop()
 	n.cancel()
-	n.gr.WaitFor(n.cfg.DisconnectWait + n.cfg.CloseTimeout)
+	n.obs.wait(n.cfg.DisconnectWait+n.cfg.CloseTimeout, n.obs.onTail(sh))
 	return nil
 }
+
+// ObservationsDropped returns how many facts the node dropped because the
+// Observer's queue was full (see NodeConfig.Observer).
+func (n *Node) ObservationsDropped() uint64 { return n.obs.dropped() }
 
 func (n *Node) setCurrent(p *peer, st HubStatus) {
 	n.mu.Lock()
@@ -581,7 +591,7 @@ func (n *Node) connect(uri string) *peer {
 		return nil
 	}
 	info.RemoteAddr = conn.RemoteAddr()
-	cert, err := verifyConn(conn, SubprotocolHub, n.roots, n.now, n.cfg.Verify)
+	cert, err := verifyConn(conn, SubprotocolHub, n.roots, n.now, n.cfg.Verify, n.gr.Call)
 	if err != nil {
 		conn.Abort()
 		n.refused(info, err)

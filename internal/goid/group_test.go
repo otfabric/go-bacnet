@@ -3,6 +3,7 @@
 package goid
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -355,5 +356,114 @@ func TestGroupAbandon(t *testing.T) {
 		if running, _, _ := g.Abandonment(); running != 0 {
 			t.Fatalf("running %d after the call returned", running)
 		}
+	})
+}
+
+// CallWithin stops waiting at its deadline: the call is counted as
+// abandoned until it returns, and the group goes on.
+func TestGroupCallWithin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		gate := make(chan struct{})
+		res := make(chan guard.Result, 1)
+		g.Go(func() {
+			d, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			res <- g.CallWithin(d.Done(), func() { <-gate })
+		})
+		if r := <-res; !r.Abandoned {
+			t.Fatalf("CallWithin: %+v", r)
+		}
+		if r, tot, d := g.Abandonment(); r != 1 || tot != 1 || d != 0 || g.Abandoning() {
+			t.Fatalf("running %d total %d discarded %d abandoning %v", r, tot, d, g.Abandoning())
+		}
+		close(gate)
+		synctest.Wait()
+		if r, tot, _ := g.Abandonment(); r != 0 || tot != 1 {
+			t.Fatalf("after return: running %d total %d, want 0 1", r, tot)
+		}
+		if r := g.CallWithin(nil, func() {}); !r.Returned {
+			t.Fatalf("CallWithin without a deadline: %+v", r)
+		}
+		g.Stop()
+		if n := g.WaitFor(time.Second); n != 0 {
+			t.Fatalf("abandoned %d", n)
+		}
+	})
+}
+
+// WaitForTail waits for the group, then for the tail once closeTail was
+// called, within one bound; at the bound it abandons and still waits for
+// the tail, which ends once it no longer waits for the application's code.
+func TestGroupWaitForTail(t *testing.T) {
+	// tail returns a goroutine that gave its count back and ends once
+	// closed; it delivers through g's Call while gate is open.
+	type tailer struct {
+		closed chan struct{}
+		done   chan struct{}
+	}
+	tail := func(g *Group, work func()) tailer {
+		tl := tailer{closed: make(chan struct{}), done: make(chan struct{})}
+		g.Go(func() {
+			defer close(tl.done)
+			g.Release()
+			<-tl.closed
+			g.Call(work)
+		})
+		return tl
+	}
+	t.Run("in time", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var g Group
+			g.Go(func() { time.Sleep(time.Second) })
+			tl := tail(&g, func() { time.Sleep(time.Second) })
+			g.Stop()
+			start := time.Now()
+			if n := g.WaitForTail(5*time.Second, func() { close(tl.closed) }, tl.done); n != 0 {
+				t.Fatalf("abandoned %d", n)
+			}
+			if d := time.Since(start); d != 2*time.Second {
+				t.Fatalf("WaitForTail took %v", d)
+			}
+		})
+	})
+	t.Run("tail past the bound", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var g Group
+			gate := make(chan struct{})
+			tl := tail(&g, func() { <-gate })
+			g.Stop()
+			start := time.Now()
+			if n := g.WaitForTail(5*time.Second, func() { close(tl.closed) }, tl.done); n != 0 {
+				t.Fatalf("abandoned %d", n)
+			}
+			if d := time.Since(start); d != 5*time.Second {
+				t.Fatalf("WaitForTail took %v", d)
+			}
+			if r, tot, _ := g.Abandonment(); r != 1 || tot != 1 {
+				t.Fatalf("running %d total %d, want 1 1", r, tot)
+			}
+			close(gate)
+		})
+	})
+	t.Run("group past the bound", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var g Group
+			gate := make(chan struct{})
+			g.Go(func() { <-gate })
+			tl := tail(&g, func() { t.Error("the tail delivered after abandonment") })
+			g.Stop()
+			start := time.Now()
+			if n := g.WaitForTail(5*time.Second, func() { close(tl.closed) }, tl.done); n != 1 {
+				t.Fatalf("abandoned %d, want 1", n)
+			}
+			if d := time.Since(start); d != 5*time.Second {
+				t.Fatalf("WaitForTail took %v", d)
+			}
+			if _, _, d := g.Abandonment(); d != 1 {
+				t.Fatalf("discarded %d, want 1", d)
+			}
+			close(gate)
+		})
 	})
 }

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/otfabric/go-bacnet/internal/guard"
 )
 
 // Errors of TLSConfig and of the verification of a peer (AB.7.4).
@@ -103,9 +105,11 @@ type VerifyOptions struct {
 	// Revoked reports whether the peer's operational certificate, directly
 	// signed by issuer, is known to be revoked (AB.7.4 (c); how the
 	// installation knows is a local matter). A revoked certificate is
-	// refused; a panic in Revoked refuses it too. Nil: no revocation
-	// information. It is called during the handshake and after it, on the
-	// goroutine verifying the connection, and must return at once.
+	// refused; a panic or runtime.Goexit in Revoked refuses it too, and
+	// the node or hub goes on as after any refusal. Nil: no revocation
+	// information. It is called during the handshake and after it, on a
+	// goroutine of its own, with copies of the certificates, and must
+	// return at once.
 	Revoked func(peer, issuer *x509.Certificate) bool
 }
 
@@ -212,7 +216,7 @@ func TLSConfigWith(base *tls.Config, opts VerifyOptions) (*tls.Config, error) {
 	// AB.7.4 verification; Go would call it before.
 	c.VerifyPeerCertificate = nil
 	c.VerifyConnection = func(cs tls.ConnectionState) error {
-		if err := verifyState(cs, roots, clock(now), opts); err != nil {
+		if err := verifyState(cs, roots, clock(now), opts, nil); err != nil {
 			return err
 		}
 		if verifyPeer != nil {
@@ -293,14 +297,15 @@ func VerifyStateWith(cs tls.ConnectionState, roots *x509.CertPool, now time.Time
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyState(cs, roots, func() time.Time { return now }, opts); err != nil {
+	if err := verifyState(cs, roots, func() time.Time { return now }, opts, nil); err != nil {
 		return nil, err
 	}
 	return cs.PeerCertificates[0], nil
 }
 
-// verifyState verifies cs with opts and roots as trust returned them.
-func verifyState(cs tls.ConnectionState, roots *x509.CertPool, now func() time.Time, opts VerifyOptions) error {
+// verifyState verifies cs with opts and roots as trust returned them. call
+// runs opts.Revoked, the application's code: guard.Call when nil.
+func verifyState(cs tls.ConnectionState, roots *x509.CertPool, now func() time.Time, opts VerifyOptions, call func(func()) guard.Result) error {
 	if cs.Version != tls.VersionTLS13 {
 		return fmt.Errorf("%w (0x%04X)", ErrTLSVersion, cs.Version)
 	}
@@ -341,8 +346,8 @@ func verifyState(cs tls.ConnectionState, roots *x509.CertPool, now func() time.T
 		}
 	}
 	// (c)
-	if opts.Revoked != nil && revoked(opts.Revoked, peer, issuer) {
-		return fmt.Errorf("%w: revoked", ErrPeerCertificate)
+	if opts.Revoked != nil {
+		return revoked(call, opts.Revoked, peer, issuer)
 	}
 	return nil
 }
@@ -357,11 +362,25 @@ var signatureAlgorithms = []x509.SignatureAlgorithm{
 	x509.PureEd25519,
 }
 
-// revoked calls f; a panic counts as revoked.
-func revoked(f func(peer, issuer *x509.Certificate) bool, peer, issuer *x509.Certificate) (r bool) {
-	r = true
-	defer func() { _ = recover() }()
-	return f(peer, issuer)
+// revoked calls f through call (guard.Call when nil), with copies of the
+// certificates: a change f makes to them changes nothing the caller holds.
+// It returns an ErrPeerCertificate when f reports the certificate revoked
+// or does not return (a panic, runtime.Goexit, or a call the caller stopped
+// waiting for): the connection is refused.
+func revoked(call func(func()) guard.Result, f func(peer, issuer *x509.Certificate) bool, peer, issuer *x509.Certificate) error {
+	if call == nil {
+		call = guard.Call
+	}
+	var r bool
+	p, i := copyCertificate(peer), copyCertificate(issuer)
+	res := call(func() { r = f(p, i) })
+	switch {
+	case !res.Returned:
+		return fmt.Errorf("%w: revoked: the revocation check did not return: %s", ErrPeerCertificate, res)
+	case r:
+		return fmt.Errorf("%w: revoked", ErrPeerCertificate)
+	}
+	return nil
 }
 
 // verifyChain is Go's chain validation of peer against roots at now: a

@@ -42,6 +42,7 @@ func TestNodeConnectsAndExchanges(t *testing.T) {
 		if n.Status() != HubPrimary || n.Local() != v.Endpoint() {
 			t.Fatalf("status %v local %v", n.Status(), n.Local())
 		}
+		synctest.Wait()
 		adm := f.of(FactAdmitted)
 		if len(adm) != 1 || adm[0].Conn.PeerVMAC != hubVMAC || adm[0].Conn.PeerUUID != hubUUID ||
 			adm[0].Conn.PeerCertificate == nil || adm[0].Conn.PeerCertificate.Subject.CommonName != "hub" ||
@@ -106,6 +107,7 @@ func TestNodeConnectsAndExchanges(t *testing.T) {
 		}
 
 		closeNode(t, n, a.conn)
+		synctest.Wait()
 		if !f.has(FactClosed, nil) || f.of(FactClosed)[0].Err != nil {
 			t.Fatalf("closed facts %+v", f.of(FactClosed))
 		}
@@ -147,6 +149,7 @@ func TestNodeDuplicateVMAC(t *testing.T) {
 		if second.VMAC == first.VMAC || VMAC(second.VMAC)[0]&0x0F != 0x02 {
 			t.Fatalf("VMAC %x then %x", first.VMAC, second.VMAC)
 		}
+		synctest.Wait()
 		vf := f.of(FactVMAC)
 		if len(vf) != 1 || vf[0].VMAC != VMAC(second.VMAC) {
 			t.Fatalf("VMAC facts %+v", vf)
@@ -192,6 +195,7 @@ func TestNodeRefusals(t *testing.T) {
 		if n.VMAC() != v {
 			t.Fatal("VMAC changed without a collision")
 		}
+		synctest.Wait()
 		if !f.has(FactRefused, ErrConnectWait) {
 			t.Fatalf("refused %+v", f.of(FactRefused))
 		}

@@ -42,6 +42,7 @@ func TestNodeHeartbeat(t *testing.T) {
 		// No answer: the connection fails after another heartbeat timeout,
 		// and the node reconnects.
 		b := hub.next()
+		synctest.Wait()
 		if !f.has(FactClosed, ErrHeartbeat) {
 			t.Fatalf("closed %+v", f.of(FactClosed))
 		}
@@ -77,6 +78,7 @@ func TestNodeAnswersHeartbeatAndPeerDisconnect(t *testing.T) {
 		}
 		<-a.conn.Closed()
 		b := hub.next()
+		synctest.Wait()
 		if !f.has(FactClosed, ErrDisconnected) {
 			t.Fatalf("closed %+v", f.of(FactClosed))
 		}
@@ -100,6 +102,7 @@ func TestNodeAnswersHeartbeatAndPeerDisconnect(t *testing.T) {
 		if time.Since(start) >= DefaultDisconnectWait {
 			t.Fatalf("Close took %v", time.Since(start))
 		}
+		synctest.Wait()
 		if !f.has(FactNAKReceived, nil) {
 			t.Fatal("no NAK fact")
 		}
@@ -171,6 +174,7 @@ func TestNodeFailover(t *testing.T) {
 		if n.Status() != HubPrimary {
 			t.Fatalf("status %v", n.Status())
 		}
+		synctest.Wait()
 		if !f.has(FactRefused, down) {
 			t.Fatal("no refusal of the primary")
 		}
@@ -290,6 +294,7 @@ func TestNodeMessages(t *testing.T) {
 				t.Fatalf("% X: %+v", pr.raw, r)
 			}
 		}
+		synctest.Wait()
 		if len(f.of(FactNAKSent)) != len(cases)+len(probe) || len(f.of(FactMalformed)) != len(probe)+3 {
 			t.Fatalf("NAKs sent %d malformed %d", len(f.of(FactNAKSent)), len(f.of(FactMalformed)))
 		}

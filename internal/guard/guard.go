@@ -36,7 +36,11 @@ func Call(fn func()) Result { return CallUntil(fn, nil) }
 // CallUntil is Call that stops waiting when stop is closed: it then
 // returns a Result with Abandoned set, and fn's goroutine ends when fn
 // does, unaccounted here. A nil stop never closes.
-func CallUntil(fn func(), stop <-chan struct{}) Result {
+func CallUntil(fn func(), stop <-chan struct{}) Result { return CallWithin(fn, stop, nil) }
+
+// CallWithin is CallUntil that also stops waiting when deadline is closed.
+// A nil deadline never closes.
+func CallWithin(fn func(), stop, deadline <-chan struct{}) Result {
 	r := new(Result)
 	done := make(chan struct{})
 	go func() {
@@ -56,6 +60,8 @@ func CallUntil(fn func(), stop <-chan struct{}) Result {
 	case <-done:
 		return *r
 	case <-stop:
+		return Result{Abandoned: true}
+	case <-deadline:
 		return Result{Abandoned: true}
 	}
 }

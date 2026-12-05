@@ -90,3 +90,19 @@ func TestDescribe(t *testing.T) {
 		}
 	}
 }
+
+// CallWithin stops waiting when deadline is closed, and a nil deadline
+// never closes.
+func TestCallWithin(t *testing.T) {
+	deadline := make(chan struct{})
+	gate := make(chan struct{})
+	close(deadline)
+	r := CallWithin(func() { <-gate }, nil, deadline)
+	close(gate)
+	if !r.Abandoned || r.Returned {
+		t.Fatalf("call past its deadline: %+v", r)
+	}
+	if r := CallWithin(func() {}, nil, nil); !r.Returned {
+		t.Fatalf("call without a deadline: %+v", r)
+	}
+}
