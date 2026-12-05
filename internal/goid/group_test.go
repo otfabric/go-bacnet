@@ -3,6 +3,7 @@
 package goid
 
 import (
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -279,4 +280,45 @@ func TestGroupCallLiveAfterRelease(t *testing.T) {
 			t.Fatalf("discarded %d, want 1", d)
 		}
 	})
+}
+
+// A Call whose wait WaitFor abandons is counted once: its goroutine,
+// which goes on once the wait ends, is not also counted as a goroutine
+// left in the application's code.
+func TestGroupWaitForCountsAnAbandonedCallOnce(t *testing.T) {
+	const calls = 20
+	var g Group
+	release := make(chan struct{})
+	var entered sync.WaitGroup
+	entered.Add(calls)
+	for range calls {
+		g.Go(func() {
+			g.Call(func() {
+				entered.Done()
+				<-release
+			})
+		})
+	}
+	entered.Wait()
+	// Time for the goroutines that stop waiting to run before abandon
+	// examines the group, were they told to.
+	abandonHook = func() { time.Sleep(50 * time.Millisecond) }
+	defer func() { abandonHook = nil }()
+	g.Stop()
+	g.WaitFor(10 * time.Millisecond)
+	if _, total, _ := g.Abandonment(); total != calls {
+		t.Errorf("total %d, want %d: a Call counted twice", total, calls)
+	}
+	close(release)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		running, _, _ := g.Abandonment()
+		if running == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("running %d after every call returned", running)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }

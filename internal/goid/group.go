@@ -291,15 +291,21 @@ func (g *Group) WaitFor(d time.Duration) (abandoned int) {
 }
 
 // abandon makes g stop waiting, as WaitFor describes.
+// abandonHook, when set (by tests), runs once the group is abandoning and
+// before abandon examines its goroutines.
+var abandonHook func()
+
 func (g *Group) abandon() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.abandoning.CompareAndSwap(false, true) {
-		if g.stop == nil {
-			g.stop = make(chan struct{})
-		}
-		close(g.stop)
+	first := g.abandoning.CompareAndSwap(false, true)
+	if abandonHook != nil {
+		abandonHook()
 	}
+	// The goroutines are examined before the waiting ones are told to
+	// stop (g.stop): a Call that stops waiting is counted by call, and
+	// once it no longer waits its goroutine must not look like one left
+	// in the application's code.
 	n := 0
 	for _, sh := range g.byID {
 		// A goroutine that stands for another's share (Adopt) appears
@@ -311,6 +317,12 @@ func (g *Group) abandon() int {
 		g.total.Add(1)
 		n++
 		sh.done()
+	}
+	if first {
+		if g.stop == nil {
+			g.stop = make(chan struct{})
+		}
+		close(g.stop)
 	}
 	return n
 }
