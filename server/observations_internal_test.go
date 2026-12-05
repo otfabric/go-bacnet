@@ -11,7 +11,11 @@ import (
 	"time"
 
 	"github.com/otfabric/go-bacnet/apdu"
+	"github.com/otfabric/go-bacnet/bbmd"
 	"github.com/otfabric/go-bacnet/bip"
+	"github.com/otfabric/go-bacnet/bvlc"
+	"github.com/otfabric/go-bacnet/internal/virtual"
+	"github.com/otfabric/go-bacnet/server/object"
 )
 
 // The observer, the diagnostic function and the logger's handler run on
@@ -317,5 +321,116 @@ func TestCloseBoundsTheDelivery(t *testing.T) {
 			t.Fatalf("dropped %d after Close, want 5", n)
 		}
 		close(gate)
+	})
+}
+
+var (
+	foreignOne = bip.NewEndpoint(netip.MustParseAddrPort("10.0.7.1:47808"))
+	foreignTwo = bip.NewEndpoint(netip.MustParseAddrPort("10.0.7.2:47808"))
+)
+
+func registerFD(h *harness, from bip.Endpoint) {
+	h.injectBVLC(from, bvlc.Message{Function: bvlc.FunctionRegisterForeignDevice, TTL: 60})
+}
+
+// TestBBMDObserveDoesNotHoldTheLinkGoroutine: a BBMD's Observe that does
+// not return from the fact of one registration does not stop the next.
+func TestBBMDObserveDoesNotHoldTheLinkGoroutine(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		b, err := bbmd.New(bbmd.Config{Self: serverEP, Observe: func(f bbmd.Fact) {
+			if f.Kind == bbmd.FactRegistered && f.Entry == foreignOne {
+				<-gate
+			}
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := newHarness(t, WithBBMD(b))
+		registerFD(h, foreignOne)
+		idle()
+		before := len(h.tr.Outbox())
+		registerFD(h, foreignTwo)
+		if !answeredWithin(h, before, 5*time.Second) {
+			t.Error("second registration not answered while Observe runs")
+		}
+		close(gate)
+	})
+}
+
+// TestBBMDFactsShareTheDeliveryQueue: a BBMD's facts wait in the server's
+// delivery queue, and the first one delivered after a drop says how many
+// were dropped before it.
+func TestBBMDFactsShareTheDeliveryQueue(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		var mu sync.Mutex
+		var got []bbmd.Fact
+		b, err := bbmd.New(bbmd.Config{Self: serverEP, Observe: func(f bbmd.Fact) {
+			mu.Lock()
+			got = append(got, f)
+			mu.Unlock()
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var once sync.Once
+		h := newHarness(t, WithBBMD(b), WithObserver(func(Fact) { once.Do(func() { <-gate }) }))
+		h.s.observe(Fact{Kind: FactLimit})
+		idle()
+		for range ObservationQueue + 2 {
+			h.s.observe(Fact{Kind: FactLimit})
+		}
+		close(gate)
+		idle()
+		registerFD(h, foreignOne)
+		idle()
+		h.flush()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(got) != 1 || got[0].Kind != bbmd.FactRegistered || got[0].LostBefore != 2 {
+			t.Fatalf("BBMD facts %+v", got)
+		}
+		if n := h.s.ObservationsDropped(); n != 2 {
+			t.Fatalf("dropped %d", n)
+		}
+	})
+}
+
+// TestBBMDAloneHasADeliveryGoroutine: without an observer, a diagnostic
+// function or a logger, a BBMD's Observe still runs on the delivery
+// goroutine.
+func TestBBMDAloneHasADeliveryGoroutine(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		b, err := bbmd.New(bbmd.Config{Self: serverEP, Observe: func(f bbmd.Fact) {
+			if f.Entry == foreignOne {
+				<-gate
+			}
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dev, err := object.NewDevice(object.DeviceConfig{Instance: 100, Name: "dev", VendorID: 999})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := virtual.New(serverEP, nil, 64)
+		s, err := New(dev, WithTransport(tr), WithBBMD(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := &harness{t: t, synced: true, dev: dev, tr: tr, s: s}
+		registerFD(h, foreignOne)
+		idle()
+		before := len(tr.Outbox())
+		registerFD(h, foreignTwo)
+		if !answeredWithin(h, before, 5*time.Second) {
+			t.Error("second registration not answered while Observe runs")
+		}
+		close(gate)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
 	})
 }

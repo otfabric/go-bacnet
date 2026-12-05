@@ -35,7 +35,7 @@ func FuzzHandleBVLC(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, data []byte, from uint8) {
 		clk := &fakeClock{}
-		b, err := New(Config{Self: self, BDT: []bvlc.BDTEntry{{Endpoint: self, Mask: ones}, {Endpoint: peerOne, Mask: ones}, {Endpoint: peerTwo, Mask: c24}}, MaxForeignDevices: 2, Now: clk.now})
+		b, err := clocked(Config{Self: self, BDT: []bvlc.BDTEntry{{Endpoint: self, Mask: ones}, {Endpoint: peerOne, Mask: ones}, {Endpoint: peerTwo, Mask: c24}}, MaxForeignDevices: 2}, clk)
 		if err != nil {
 			t.Fatal(err)
 		}

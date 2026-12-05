@@ -36,7 +36,7 @@ func (l *factLog) take() []Fact {
 func observed(t *testing.T, observe func(Fact), reject bool) (*BBMD, *recorder, *fakeClock) {
 	t.Helper()
 	clk := &fakeClock{t: time.Unix(1000, 0)}
-	b, err := New(Config{Self: self, BDT: []bvlc.BDTEntry{{Endpoint: self, Mask: ones}, {Endpoint: peerOne, Mask: ones}}, MaxForeignDevices: 1, Now: clk.now, Observe: observe, RejectRegistrations: reject})
+	b, err := clocked(Config{Self: self, BDT: []bvlc.BDTEntry{{Endpoint: self, Mask: ones}, {Endpoint: peerOne, Mask: ones}}, MaxForeignDevices: 1, Observe: observe, RejectRegistrations: reject}, clk)
 	if err != nil {
 		t.Fatal(err)
 	}

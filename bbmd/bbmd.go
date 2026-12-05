@@ -19,7 +19,15 @@
 // IPv4 endpoint are ignored.
 //
 // A BBMD is used through server.WithBBMD; it holds no goroutines and
-// needs no Close.
+// needs no Close. Its time is the system clock (time.Now): a registration
+// ends at a wall-clock instant measured on the monotonic clock.
+//
+// The facts it reports (Config.Observe) never run on the goroutine that
+// handed it a message: under server.WithBBMD they are queued, with the
+// server's own facts and diagnostics, for the server's delivery goroutine
+// (server.ObservationQueue), and one that does not fit is dropped and
+// counted there (Fact.LostBefore, Server.ObservationsDropped). The
+// application's code never runs while the BBMD holds its lock.
 package bbmd
 
 import (
@@ -35,6 +43,7 @@ import (
 	"github.com/otfabric/go-bacnet/bip"
 	"github.com/otfabric/go-bacnet/bvlc"
 	"github.com/otfabric/go-bacnet/internal/guard"
+	"github.com/otfabric/go-bacnet/internal/lane"
 )
 
 // GracePeriod is added to a foreign device's Time-to-Live (Annex J.5.2.3).
@@ -57,16 +66,18 @@ type Config struct {
 	MaxForeignDevices int
 	// RejectRegistrations refuses Register-Foreign-Device.
 	RejectRegistrations bool
-	// Now returns the current time; nil means time.Now.
-	Now func() time.Time
 	// Observe receives the BBMD's admission facts (Fact): registrations
 	// made, refused and ended, and Distribute-Broadcast-To-Network refused.
-	// It is called synchronously on the goroutine that handed the message
-	// to the BBMD (the server's link goroutine) or called FDT or
-	// DeleteForeignDevice, on a goroutine of its own while that one waits:
-	// it must return at once. Its return, a panic or runtime.Goexit in it
-	// change nothing the BBMD does. Facts are not queued. nil reports
-	// nothing.
+	// Under server.WithBBMD each fact of a message the server handed over
+	// (HandleBVLC, LocalBroadcast) is queued for the server's delivery
+	// goroutine, which runs Observe one fact at a time, in order, together
+	// with the server's observer, diagnostic function and logger; a fact
+	// may arrive after the message was answered, and one that does not fit
+	// the queue is dropped and counted (Fact.LostBefore). The facts of a
+	// call of FDT or DeleteForeignDevice, and of a context that carries no
+	// such queue, are passed to Observe on a goroutine of its own while the
+	// caller waits. Its return, a panic or runtime.Goexit in it change
+	// nothing the BBMD does. nil reports nothing.
 	//
 	// The decisions about these messages are the server's
 	// (server.WithAuthorizer, RequestBVLC): the BBMD sees only what the
@@ -132,6 +143,9 @@ type Fact struct {
 	TTL uint16
 	// Err is the reason of a refusal.
 	Err error
+	// LostBefore counts the facts and diagnostics the server's delivery
+	// queue dropped just before this one (server.ObservationQueue).
+	LostBefore uint64
 }
 
 // Reasons of a refusal (Fact.Err).
@@ -164,11 +178,8 @@ func New(cfg Config) (*BBMD, error) {
 	if cfg.MaxForeignDevices == 0 {
 		cfg.MaxForeignDevices = 128
 	}
-	if cfg.Now == nil {
-		cfg.Now = time.Now
-	}
 	return &BBMD{
-		self: cfg.Self, now: cfg.Now, max: cfg.MaxForeignDevices, reject: cfg.RejectRegistrations, observe: cfg.Observe,
+		self: cfg.Self, now: time.Now, max: cfg.MaxForeignDevices, reject: cfg.RejectRegistrations, observe: cfg.Observe,
 		bdt: append([]bvlc.BDTEntry(nil), cfg.BDT...), fdt: make(map[bip.Endpoint]foreign),
 	}, nil
 }
@@ -182,11 +193,13 @@ func (b *BBMD) BDT() []bvlc.BDTEntry {
 
 // FDT returns the live Foreign Device Table, ordered by address, with the
 // remaining time of each entry in seconds.
-func (b *BBMD) FDT() []bvlc.FDTEntry {
+func (b *BBMD) FDT() []bvlc.FDTEntry { return b.fdtTable(context.Background()) }
+
+func (b *BBMD) fdtTable(ctx context.Context) []bvlc.FDTEntry {
 	b.mu.Lock()
 	out := b.fdtLocked(b.now())
 	b.mu.Unlock()
-	b.report()
+	b.report(ctx)
 	return out
 }
 
@@ -198,20 +211,31 @@ func (b *BBMD) DeleteForeignDevice(ep bip.Endpoint) bool {
 	if !b.delete(ep) {
 		return false
 	}
-	b.emit(Fact{Kind: FactDeleted, Entry: ep})
+	b.emit(context.Background(), Fact{Kind: FactDeleted, Entry: ep})
 	return true
 }
 
-// emit passes f to Observe, on a goroutine of its own.
-func (b *BBMD) emit(f Fact) {
-	if b.observe != nil {
-		_ = guard.Call(func() { b.observe(f) })
+// emit passes f to Observe: queued on the lane ctx carries (the server's
+// delivery goroutine), or else on a goroutine of its own while the caller
+// waits. The caller does not hold b.mu.
+func (b *BBMD) emit(ctx context.Context, f Fact) {
+	if b.observe == nil {
+		return
 	}
+	if l := lane.FromContext(ctx); l != nil {
+		observe := b.observe
+		l.Submit(func(lost uint64) {
+			f.LostBefore = lost
+			l.Call(func() { observe(f) })
+		})
+		return
+	}
+	_ = guard.Call(func() { b.observe(f) })
 }
 
 // report passes the expiries fdtLocked found to Observe. The caller does
 // not hold b.mu.
-func (b *BBMD) report() {
+func (b *BBMD) report(ctx context.Context) {
 	if b.observe == nil {
 		return
 	}
@@ -220,7 +244,7 @@ func (b *BBMD) report() {
 	b.gone = nil
 	b.mu.Unlock()
 	for _, f := range gone {
-		b.emit(f)
+		b.emit(ctx, f)
 	}
 }
 
@@ -296,7 +320,7 @@ func (b *BBMD) distribute(ctx context.Context, origin, from bip.Endpoint, npdu [
 		dests = append(dests, f.Address)
 	}
 	b.mu.Unlock()
-	b.report()
+	b.report(ctx)
 	var errs []error
 	for _, to := range dests {
 		if err := send(ctx, bip.OutboundPacket{Data: frame, Destination: to}); err != nil {
@@ -428,7 +452,7 @@ func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 			if registered {
 				reason = ErrConfirmedBroadcast
 			}
-			b.emit(Fact{Kind: FactDistributeRefused, From: from, Entry: from, Err: reason})
+			b.emit(ctx, Fact{Kind: FactDistributeRefused, From: from, Entry: from, Err: reason})
 			result(ctx, from, bvlc.ResultDistributeBroadcastToNetworkNAK, send)
 			return false, bip.Endpoint{}
 		}
@@ -442,13 +466,13 @@ func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 		return true, from
 	case bvlc.FunctionRegisterForeignDevice:
 		err := b.admit(from, msg.TTL)
-		b.report()
+		b.report(ctx)
 		code := bvlc.ResultSuccessfulCompletion
 		if err != nil {
 			code = bvlc.ResultRegisterForeignDeviceNAK
-			b.emit(Fact{Kind: FactRegistrationRefused, From: from, Entry: from, TTL: msg.TTL, Err: err})
+			b.emit(ctx, Fact{Kind: FactRegistrationRefused, From: from, Entry: from, TTL: msg.TTL, Err: err})
 		} else {
-			b.emit(Fact{Kind: FactRegistered, From: from, Entry: from, TTL: msg.TTL})
+			b.emit(ctx, Fact{Kind: FactRegistered, From: from, Entry: from, TTL: msg.TTL})
 		}
 		result(ctx, from, code, send)
 	case bvlc.FunctionReadBroadcastDistributionTable:
@@ -466,7 +490,7 @@ func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 	case bvlc.FunctionWriteBroadcastDistributionTable:
 		result(ctx, from, bvlc.ResultWriteBroadcastDistributionTableNAK, send)
 	case bvlc.FunctionReadForeignDeviceTable:
-		body, err := bvlc.EncodeFDTEntries(nil, b.FDT())
+		body, err := bvlc.EncodeFDTEntries(nil, b.fdtTable(ctx))
 		if err != nil {
 			result(ctx, from, bvlc.ResultReadForeignDeviceTableNAK, send)
 			break
@@ -482,7 +506,7 @@ func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 		code := bvlc.ResultDeleteForeignDeviceTableEntryNAK
 		if err == nil && b.delete(ep) {
 			code = bvlc.ResultSuccessfulCompletion
-			b.emit(Fact{Kind: FactDeleted, From: from, Entry: ep})
+			b.emit(ctx, Fact{Kind: FactDeleted, From: from, Entry: ep})
 		}
 		result(ctx, from, code, send)
 	default:

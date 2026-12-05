@@ -152,8 +152,8 @@ func relay(t *testing.T, nodes map[bip.Endpoint]*BBMD, recs map[bip.Endpoint]*re
 func TestTwoBBMDsAsForeignDevicesStopAfterOneHop(t *testing.T) {
 	aEP, bEP := ep("10.0.0.1:47808"), ep("10.9.0.1:47808")
 	clk := &fakeClock{t: time.Unix(1000, 0)}
-	a, _ := New(Config{Self: aEP, Now: clk.now})
-	bb, _ := New(Config{Self: bEP, Now: clk.now})
+	a, _ := clocked(Config{Self: aEP}, clk)
+	bb, _ := clocked(Config{Self: bEP}, clk)
 	ra, rb := &recorder{}, &recorder{}
 	ctx := context.Background()
 	reg := bvlc.Message{Function: bvlc.FunctionRegisterForeignDevice, TTL: 0xFFFF}
@@ -186,8 +186,8 @@ func TestTwoPeerBBMDsDoNotLoop(t *testing.T) {
 	aEP, bEP := ep("10.0.0.1:47808"), ep("10.9.0.1:47808")
 	clk := &fakeClock{t: time.Unix(1000, 0)}
 	bdt := []bvlc.BDTEntry{{Endpoint: aEP, Mask: ones}, {Endpoint: bEP, Mask: ones}}
-	a, _ := New(Config{Self: aEP, BDT: bdt, Now: clk.now})
-	bb, _ := New(Config{Self: bEP, BDT: bdt, Now: clk.now})
+	a, _ := clocked(Config{Self: aEP, BDT: bdt}, clk)
+	bb, _ := clocked(Config{Self: bEP, BDT: bdt}, clk)
 	ra, rb := &recorder{}, &recorder{}
 	ctx := context.Background()
 	reg := bvlc.Message{Function: bvlc.FunctionRegisterForeignDevice, TTL: 0xFFFF}

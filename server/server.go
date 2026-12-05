@@ -71,8 +71,8 @@ type Server struct {
 	gr goid.Group
 
 	// lane delivers facts and diagnostics on a goroutine of its own
-	// (startObservations); nil without an observer, a diagnostic function
-	// or a logger. laneDone is closed when that goroutine has ended, and
+	// (startObservations); nil without an observer, a diagnostic function,
+	// a logger or a BBMD. laneDone is closed when that goroutine has ended, and
 	// delivering is the goroutine running the application's code an
 	// observation is delivered to.
 	lane       *lane.Lane

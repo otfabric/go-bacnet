@@ -25,17 +25,24 @@ const ObservationQueue = lane.DefaultLimit
 // observer, the diagnostic function and the logger's handler run on one
 // goroutine of their own, one at a time, in the order the server reported
 // to them; no other goroutine of the server waits for them.
+//
+// The server's context carries the lane (lane.WithContext), so that a BBMD
+// (WithBBMD) queues its facts there too: every context the server hands
+// to the BBMD derives from it.
 func (s *Server) startObservations() {
 	cfg := s.cfg
-	if cfg.observer == nil && cfg.diagFn == nil && cfg.logger == nil {
-		s.diag = diag.Discard{}
+	s.diag = diag.Discard{}
+	if cfg.observer == nil && cfg.diagFn == nil && cfg.logger == nil && cfg.bbmd == nil {
 		return
 	}
 	s.lane = lane.New(ObservationQueue, func(fn func()) { s.deliveryCall(fn) })
-	deliver := newDiagDelivery(cfg.logger, cfg.diagFn, s.deliveryCall)
-	s.diag = diag.Func(func(e diag.Event) {
-		s.lane.Submit(func(lost uint64) { deliver(e, lost) })
-	})
+	s.ctx = lane.WithContext(s.ctx, s.lane)
+	if cfg.diagFn != nil || cfg.logger != nil {
+		deliver := newDiagDelivery(cfg.logger, cfg.diagFn, s.deliveryCall)
+		s.diag = diag.Func(func(e diag.Event) {
+			s.lane.Submit(func(lost uint64) { deliver(e, lost) })
+		})
+	}
 	s.laneDone = make(chan struct{})
 	go func() {
 		defer close(s.laneDone)
