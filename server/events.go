@@ -219,6 +219,11 @@ func (e *eventEngine) mark(id bacnet.ObjectIdentifier) {
 	e.mu.Lock()
 	e.dirty[id] = struct{}{}
 	e.mu.Unlock()
+	e.wake()
+}
+
+// wake makes the event goroutine run, without waiting.
+func (e *eventEngine) wake() {
 	select {
 	case e.kick <- struct{}{}:
 	default:
@@ -338,10 +343,7 @@ func (e *eventEngine) evaluateApp(id bacnet.ObjectIdentifier) {
 	e.rmu.Lock()
 	e.results = append(e.results, trs...)
 	e.rmu.Unlock()
-	select {
-	case e.kick <- struct{}{}:
-	default:
-	}
+	e.wake()
 }
 
 // reportResults reports the transitions of the application's objects.
