@@ -25,6 +25,7 @@ type Diagnostic struct {
     Kind    string         // stable, bounded set (below)
     Message string
     Fields  map[string]any // small, per-kind; may be nil
+    LostBefore uint64      // dropped just before this one (Callback rules)
 }
 ```
 
@@ -32,7 +33,7 @@ type Diagnostic struct {
 |---|---|---|
 | `transport` | Warn | The socket failed to receive; the client retries with backoff (5 ms doubling to 500 ms) |
 | `foreign_device` | Warn | Registration with the BBMD failed or was refused (with `failure`, `attempts`, `retry_in`, and `valid_for` while the registration still holds), expired, or recovered after failures; a Distribute-Broadcast-To-Network-NAK made the client register again; a BVLC-Result or Forwarded-NPDU came from a peer that is not the BBMD; a local Original-Broadcast-NPDU was dropped (a foreign device does not execute one, IC 135-2024-8) |
-| `queue_drop` | Warn | A COV notification was dropped because the subscription's event buffer was full |
+| `queue_drop` | Warn | A COV notification was dropped because the subscription's event buffer was full; an EventNotification or Who-Am-I handler call was dropped because the handler queue was full or the client closed ("… handler call dropped"; field `dropped_total`); an indication was refused without asking the `Authorizer` because 64 were waiting for a decision ("indication refused: too many waiting for a decision"; fields `id`, `kind`, `service`, `message`) |
 | `registry_eviction` | Warn | A device or object observation was evicted (TTL, per-instance path limit, global limit) |
 | `duplicate_device_instance` | Warn | The same device instance announced itself from a second address |
 | `router` | Info | I-Am-Router-To-Network, Router-Busy/Available, Reject-Message-To-Network and other network-layer messages |
@@ -82,23 +83,33 @@ tag number. They do not include the offending octets.
 
 ## Callback rules
 
-`WithDiagnosticFunc` callbacks and `slog` handlers run **synchronously on the
-goroutine that noticed the condition**, in most cases the receive loop:
+The client runs none of the application's code on its receive loop or its
+timers. `WithDiagnosticFunc` callbacks, `slog` handlers and the observer's
+`FactDecided` facts are queued without waiting, in one queue of 256
+entries, and delivered **on a goroutine of their own, one at a time, in the
+order they were reported**:
 
-- return promptly: a slow callback delays every response the client is waiting for;
-- do not call methods of the same `Client` that wait for an answer from the callback (a `Subscription.Close` waits for the cancellation's answer, which the receive loop cannot read while it runs the callback, until the APDU timeout); `Client.Close` may be called from the callback: it waits for every goroutine of the client but the callback's own, up to `WithCloseTimeout`;
-- expect concurrent calls, since timers and request goroutines also report.
+- a slow callback delays only the diagnostics, facts and log entries queued behind it, never a response the client is waiting for;
+- what does not fit, or is reported once the client is closed, is dropped and counted: `Client.ObservationsDropped()`, and the next one delivered carries the number dropped just before it (`Diagnostic.LostBefore`, `Fact.LostBefore`, a `lost_before` attribute on the log entry);
+- the callback may call any method of the `Client`, one that waits for an answer included; `Client.Close` may be called from it: it waits for every goroutine of the client but the callback's own, up to `WithCloseTimeout`, and the entries still queued are delivered within that bound, the rest discarded and counted (`Client.Abandoned`).
 
-Each runs on a goroutine of its own while the goroutine that noticed the
-condition waits, so a callback that panics or calls `runtime.Goexit` ends
-neither that goroutine nor the process: the diagnostic function's failure
-is logged as a `callback` diagnostic, the logger handler's is dropped.
+Each call runs on a goroutine of its own, so a callback that panics or
+calls `runtime.Goexit` ends neither the client's goroutine nor the process:
+the diagnostic function's failure is logged as a `callback` diagnostic, the
+logger handler's is dropped.
 
-The same rules hold for `WithEventNotificationHandler`, the Who-Am-I
-handler and the handler of `WithEventDispatcher` (whose worker goes on); a
-failure of theirs is an `unexpected_apdu` diagnostic. For event handling
+`WithEventNotificationHandler` and the Who-Am-I handler share a second
+queue of 256 with the same rules (`EventNotificationDelivery.LostBefore`,
+`WhoAmIDelivery.LostBefore`, and a `queue_drop` diagnostic for each call
+dropped); the handler of `WithEventDispatcher` runs on its workers. A
+failure of a handler is an `unexpected_apdu` diagnostic. For event handling
 that takes time use `WithEventDispatcher` (bounded worker pool) or
 `OpenEventStream` (bounded channel); see [API.md](API.md#event-delivery).
+
+The client's `Authorizer` decides off the receive loop, from a queue of 64
+indications; one that does not fit is refused without asking
+(`ErrDecisionQueueFull`), reported as a `FactDecided` and a `queue_drop`
+diagnostic ("indication refused: too many waiting for a decision").
 
 ## Signals that are results, not diagnostics
 
@@ -193,19 +204,20 @@ go1.27.4 at the same counts as v0.12.0).
   sent. The library reports no
   fact of an answer written to the network: a failed send is a
   `transport` diagnostic.
-- **Delivery.** The server's facts and a BBMD's are queued: the goroutine
-  that detected one queues it without waiting, and the server's delivery
-  goroutine calls the observer one fact at a time, in the order they were
-  queued, with the diagnostic function and the logger. A fact may arrive
-  after the request it is about was answered. The queue's bound is
-  `server.ObservationQueue`; a fact that does not fit is dropped and
-  counted (`Server.ObservationsDropped`), and the next one delivered says
-  how many were dropped just before it (`server.Fact.LostBefore`,
-  `bbmd.Fact.LostBefore`). The facts of `bbmd.BBMD.FDT` and
-  `DeleteForeignDevice` are passed to `Observe` before the call returns.
-  The client's and BACnet/SC's observers are synchronous: each is called on
-  the goroutine that detected the fact, on a goroutine of its own while
-  that one waits, so none is queued or dropped, and it must return at once.
+- **Delivery.** Queued. The goroutine that detects a fact queues it
+  without waiting, and a delivery goroutine of its own calls the observer
+  one fact at a time, in the order they were queued: the server's (with
+  its diagnostic function, its logger and a BBMD's `Observe`), the
+  client's for `FactDecided` (with its diagnostic function and logger),
+  and each BACnet/SC node's and hub's. No observer runs on a goroutine
+  that reads, accepts, decides or keeps time, and a fact may arrive after
+  the request it is about was answered. Each queue is bounded (256): a
+  fact that does not fit is dropped and counted (`ObservationsDropped` of
+  the `Server`, `Client`, `Node` and `Hub`), and the next one delivered
+  says how many were dropped just before it (`LostBefore`). The facts of
+  `bbmd.BBMD.FDT` and `DeleteForeignDevice`, and the client's
+  `FactSendRefused`, are passed on the caller's goroutine before the call
+  returns.
 - **It changes nothing.** The observer's return, a panic or
   `runtime.Goexit` in it (a `callback` diagnostic) and a change to its
   argument leave what the library does next as it was. A `Fact` holds no

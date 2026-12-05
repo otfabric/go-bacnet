@@ -92,7 +92,7 @@ func TestWhoAmIMalformedOrAPanickingHandler(t *testing.T) {
 			kinds[d.Kind+"/"+d.Message]++
 		}
 	}), WithWhoAmIHandler(func(d WhoAmIDelivery) {
-		calls++ // the receive loop calls the handler from one goroutine
+		calls++ // the client calls the handler from one goroutine at a time
 		if calls == 1 {
 			panic("handler fault")
 		}
@@ -105,15 +105,21 @@ func TestWhoAmIMalformedOrAPanickingHandler(t *testing.T) {
 	if d := waitWhoAmI(t, got); d.Request.SerialNumber != "SN-0042" {
 		t.Fatalf("after a malformed request and a panic: %+v", d)
 	}
-	diagMu.Lock()
-	malformed, panics := 0, kinds["unexpected_apdu/Who-Am-I handler panic"]
-	for k, n := range kinds {
-		if strings.HasPrefix(k, "malformed/") {
-			malformed += n
+	counts := func() (malformed, panics int) {
+		diagMu.Lock()
+		defer diagMu.Unlock()
+		for k, n := range kinds {
+			if strings.HasPrefix(k, "malformed/") {
+				malformed += n
+			}
 		}
+		return malformed, kinds["unexpected_apdu/Who-Am-I handler panic"]
 	}
-	diagMu.Unlock()
-	if malformed != 1 || panics != 1 {
+	// The diagnostics are delivered on a goroutine of their own.
+	waitUntil(t, func() bool { m, p := counts(); return m >= 1 && p >= 1 })
+	if malformed, panics := counts(); malformed != 1 || panics != 1 {
+		diagMu.Lock()
+		defer diagMu.Unlock()
 		t.Fatalf("diagnostics %v, want one malformed and one handler panic (unexpected_apdu)", kinds)
 	}
 	select {

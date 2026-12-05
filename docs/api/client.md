@@ -48,8 +48,14 @@ var (
 	// called runtime.Goexit.
 	ErrDecisionFailed = errors.New("client: the decision did not return")
 	// ErrLateDecision is the refusal of a decision that allowed after its
-	// context ended or after Close.
+	// context ended or after Close, and of an indication whose time ran
+	// out while it waited for the Authorizer, or that it reached after
+	// Close.
 	ErrLateDecision = errors.New("client: the decision allowed too late")
+	// ErrDecisionQueueFull is the refusal of an indication that arrived
+	// while the most indications the client holds were waiting for the
+	// Authorizer; the Authorizer was not asked.
+	ErrDecisionQueueFull = errors.New("client: too many indications waiting for a decision")
 )
 ```
 
@@ -120,7 +126,9 @@ type Abandonment struct {
 	// Discarded counts the callback calls not made once Close had
 	// abandoned the client's callbacks, or after Close was called from a
 	// callback on that callback's goroutine: deliveries the event
-	// dispatcher still had queued, diagnostics, facts and handler calls.
+	// dispatcher still had queued, diagnostics, facts and handler calls,
+	// and the indications still waiting for the Authorizer when Close was
+	// called.
 	Discarded uint64
 }
 ```
@@ -162,7 +170,9 @@ Authorizer is the application's decision point for what the client acts on witho
 
 A decision grants one indication; nothing is remembered between two. What the client asked for itself (the answers to its requests, SegmentACKs, BVLC-Results of its own foreign-device registration and management requests) is not asked: those are matched to the request that is waiting for them.
 
-It runs on the receive loop, on a goroutine of its own while the loop waits, so a blocking decision holds every datagram, the answers the client waits for included. The context carries the APDU timeout (WithTransactionOptions) as its deadline. A decision that returns nil after its deadline or after Close refuses (ErrLateDecision); one that panics or calls runtime.Goexit refuses (ErrDecisionFailed) and the receive loop goes on. The Indication's Payload is borrowed for the call.
+It runs on a goroutine of its own, never on the receive loop: the client queues each indication its checks admit and asks the Authorizer about them one at a time, in the order they arrived, and acts on each it allows once it returns. The receive loop goes on meanwhile, so a blocking decision delays only the indications queued behind it, never the answers the client waits for. At most 64 indications wait for a decision; one that does not fit is refused without asking (ErrDecisionQueueFull): a confirmed request is answered with an Abort out-of-resources, any other indication is dropped, and the refusal is reported as a FactDecided and a queue-drop diagnostic. Close discards the indications still waiting (Abandonment.Discarded).
+
+The context carries as its deadline the APDU timeout (WithTransactionOptions) from the indication's arrival. An indication whose time ran out while it waited, or that is reached after Close, is refused without asking (ErrLateDecision); so is a decision that returns nil after its deadline or after Close. One that panics or calls runtime.Goexit refuses (ErrDecisionFailed), and the decisions go on. The Indication's Payload is a copy the Authorizer may keep or change.
 
 ### type BVLCOperationError
 
@@ -319,6 +329,17 @@ type Client struct {
 
 	// indications numbers what the Authorizer is asked (Indication.ID).
 
+	// The application's callbacks run on goroutines of their own, never on
+	// the receive loop: obs delivers the observer's facts, the diagnostic
+	// function and the logger; handlers the EventNotification handler
+	// (without an event dispatcher) and the Who-Am-I handler; decisions
+	// asks the Authorizer about the indications, in the order they arrived,
+	// and acts on those it allows. Each is bounded: what does not fit is
+	// dropped and counted.
+
+	// undecided counts the indications Close discarded before the
+	// Authorizer was asked about them.
+
 	// gr counts the client's goroutines for Close and runs the
 	// application's callbacks (CallLive), so that Close may be called from
 	// them and bounds its wait for them.
@@ -420,7 +441,7 @@ Close stops the client and releases its socket. It is idempotent and safe to cal
 
 Requests still waiting for a response return bacnet.ErrClosed, wrapped in \*bacnet.OutcomeUnknownError when the request was a write that had already been sent. COV subscriptions end with a Closed event and are not cancelled on the devices (they lapse with their lifetime); close each Subscription first to cancel it. A foreign-device registration is left to expire with its TTL.
 
-Close waits for the client's goroutines, and for the application's callbacks they run (handlers, the event dispatcher's handler, the Authorizer, the observer, the diagnostic function and the logger), up to the close timeout (WithCloseTimeout, DefaultCloseTimeout). The event dispatcher delivers what it has queued meanwhile. A callback that has not returned by then is abandoned: Close returns without it, and Abandoned counts it until it returns. What the dispatcher still has queued then is discarded, and no callback is started any more; Abandoned counts these too.
+Close waits for the client's goroutines, and for the application's callbacks they run (handlers, the event dispatcher's handler, the Authorizer, the observer, the diagnostic function and the logger), up to the close timeout (WithCloseTimeout, DefaultCloseTimeout). The event dispatcher, and the queues of facts, diagnostics and handler calls, deliver what they hold meanwhile; the indications still waiting for the Authorizer are discarded. A callback that has not returned by then is abandoned: Close returns without it, and Abandoned counts it until it returns. What is still queued then is discarded, and no callback is started any more; Abandoned counts these too.
 
 Close may be called from such a callback. It then waits for every goroutine of the client but the one that runs the callback, which ends by itself once the callback returns, and starts no callback after it.
 
@@ -590,6 +611,14 @@ func (c *Client) Objects() []ObjectObservation
 
 Objects returns the I-Have object observation registry snapshot.
 
+#### func (Client) ObservationsDropped
+
+```go
+func (c *Client) ObservationsDropped() uint64
+```
+
+ObservationsDropped returns how many of the application's callback calls the client dropped because their queue was full or the client was closed: facts, diagnostics (and their log entries), and EventNotification and Who-Am-I handler calls. The next call delivered after a drop carries the number dropped just before it (LostBefore).
+
 #### func (Client) OpenAuditStream
 
 ```go
@@ -606,7 +635,7 @@ func (c *Client) OpenEventStream(bufferSize int) EventStream
 
 OpenEventStream installs a bounded EventNotification stream.
 
-BufferSize is the soft capacity for notification events (Closed uses an extra slot when possible). The synchronous handler from SetEventNotificationHandler / WithEventNotificationHandler still runs when set; the stream is additive.
+BufferSize is the soft capacity for notification events (Closed uses an extra slot when possible). The handler from SetEventNotificationHandler / WithEventNotificationHandler still runs when set; the stream is additive.
 
 Only one stream may be open; OpenEventStream replaces a previous stream after closing it.
 
@@ -1125,6 +1154,10 @@ type Diagnostic struct {
 	Kind    string
 	Message string
 	Fields  map[string]any
+	// LostBefore is the number of diagnostics, facts and log entries the
+	// client dropped, because their queue was full or the client was
+	// closed, just before this one (see Client.ObservationsDropped).
+	LostBefore uint64
 }
 ```
 
@@ -1164,7 +1197,7 @@ type EventDispatcherConfig struct {
 
 EventDispatcherConfig configures an optional asynchronous event dispatcher.
 
-When unset, EventNotificationHandler remains synchronous on the receive path. With Workers=1, delivery order matches enqueue order. Panic recovery is always applied. Client.Close stops queueing, lets the workers deliver what is queued up to the close timeout (WithCloseTimeout), and then discards the rest, counted (Client.Abandoned).
+When unset, EventNotificationHandler runs from the client's handler queue, one call at a time (see EventNotificationHandler). With Workers=1, delivery order matches enqueue order. Panic recovery is always applied. Client.Close stops queueing, lets the workers deliver what is queued up to the close timeout (WithCloseTimeout), and then discards the rest, counted (Client.Abandoned).
 
 ### type EventNotificationDelivery
 
@@ -1175,6 +1208,12 @@ type EventNotificationDelivery struct {
 	Address      bacnet.Address
 	Origin       bip.Endpoint
 	Immediate    bip.Endpoint
+	// LostBefore is the number of EventNotification and Who-Am-I handler
+	// calls the client dropped, because their queue was full or the client
+	// was closed, just before this one (see Client.ObservationsDropped).
+	// It is 0 for a delivery of the event dispatcher or the event stream,
+	// which count their own (EventDispatcher.Dropped, EventStreamEvent.Gap).
+	LostBefore uint64
 }
 ```
 
@@ -1188,7 +1227,7 @@ type EventNotificationHandler func(EventNotificationDelivery)
 
 EventNotificationHandler receives decoded EventNotifications.
 
-Confirmed notifications are SimpleACK'd before the handler is invoked. The handler runs synchronously on the receive path: it must not block and must not call Client methods that wait for a response (ReadProperty, confirmed requests, Discover, etc.), or the receive loop can deadlock. Prefer copying the delivery and handling work on another goroutine. Handler panics are recovered so a faulty callback cannot stop reception.
+Confirmed notifications are SimpleACK'd before the handler is invoked. Without an event dispatcher (WithEventDispatcher) the handler runs on a goroutine of its own, never on the receive loop: the client queues each delivery, together with the Who-Am-I handler's, without waiting, and delivers them one at a time in the order they arrived. The queue holds 256 deliveries; one that does not fit, or that arrives once the client is closed, is dropped and counted (Client.ObservationsDropped), and the next one delivered carries the number dropped just before it (LostBefore). A handler that blocks delays only the deliveries queued behind it; it may call the Client's methods, Close included. Handler panics are recovered and reported.
 
 ### type EventOverflowPolicy
 
@@ -1264,6 +1303,11 @@ type Fact struct {
 	Outbound OutboundRequest
 	// Err is the fact's outcome (see the kinds).
 	Err error
+	// LostBefore is the number of facts, diagnostics and log entries the
+	// client dropped, because their queue was full or the client was
+	// closed, just before this FactDecided (see
+	// Client.ObservationsDropped).
+	LostBefore uint64
 }
 ```
 
@@ -1280,8 +1324,8 @@ FactKind is the class of a Fact.
 ```go
 const (
 	// FactDecided is a decision of the Authorizer: Err is nil when it
-	// allowed, else the refusal. It is reported before the client acts on
-	// the indication or answers it.
+	// allowed, else the refusal. It is queued for the observer before the
+	// client acts on the indication or answers it.
 	FactDecided FactKind = iota + 1
 	// FactSendRefused is a request of the application that the allow-list
 	// refused (WithAllowedConfirmedServices,
@@ -1383,8 +1427,8 @@ type Indication struct {
 	// sender can forge.
 	Immediate bip.Endpoint
 	// Payload is the service request or the network layer message's data,
-	// undecoded and borrowed for the call: package service decodes a
-	// service request.
+	// undecoded: package service decodes a service request. The Authorizer
+	// is given a copy of its own.
 	Payload []byte
 }
 ```
@@ -1546,7 +1590,7 @@ func WithDiagnosticFunc(fn func(Diagnostic)) Option
 
 WithDiagnosticFunc registers a callback for client diagnostics: malformed or unexpected frames, responses that match no transaction, route and foreign-device changes, dropped queue entries. See OBSERVABILITY.md for the kinds.
 
-The callback is invoked synchronously on the receive and timeout paths, possibly from several goroutines. It must return promptly, must not panic and must not call back into the Client. Nil removes the callback. It may be combined with WithLogger.
+The callback runs on a goroutine of its own, never on the receive loop or a timer: the client queues each diagnostic, together with the observer's facts and the log entries, without waiting, and delivers them one at a time in the order they were reported. The queue holds 256 entries; a diagnostic that does not fit, or that is reported once the client is closed, is dropped and counted (Client.ObservationsDropped), and the next one delivered carries the number dropped just before it (LostBefore). A callback that blocks delays only the diagnostics, facts and log entries queued behind it. A panic is recovered and logged; Close may be called from the callback. Nil removes the callback. It may be combined with WithLogger.
 
 #### func WithEventDispatcher
 
@@ -1554,7 +1598,7 @@ The callback is invoked synchronously on the receive and timeout paths, possibly
 func WithEventDispatcher(cfg EventDispatcherConfig) Option
 ```
 
-WithEventDispatcher enables a bounded asynchronous EventNotification worker pool. Confirmed notifications are still SimpleACK'd on the receive path before enqueue. Handler must be non-nil. When set, the synchronous WithEventNotificationHandler path is unused for deliveries (dispatcher owns the handler). OpenEventStream remains independent.
+WithEventDispatcher enables a bounded asynchronous EventNotification worker pool. Confirmed notifications are still SimpleACK'd before enqueue. Handler must be non-nil. When set, the handler queue of WithEventNotificationHandler is unused for deliveries (dispatcher owns the handler). OpenEventStream remains independent.
 
 #### func WithEventNotificationHandler
 
@@ -1564,7 +1608,7 @@ func WithEventNotificationHandler(h EventNotificationHandler) Option
 
 WithEventNotificationHandler registers a handler for inbound Confirmed/Unconfirmed EventNotification PDUs. Confirmed notifications are SimpleACK'd before the handler runs. Nil disables the handler.
 
-The handler is invoked synchronously on the receive path and must return promptly without panicking. Prefer WithEventDispatcher for asynchronous work.
+The handler runs on a goroutine of its own, off the receive loop, from a bounded queue (see EventNotificationHandler). Prefer WithEventDispatcher for work that takes time.
 
 #### func WithForeignDevice
 
@@ -1600,7 +1644,7 @@ func WithLogger(l *slog.Logger) Option
 
 WithLogger logs client diagnostics through l. The client is silent without it: nil (the default) disables logging, and slog.Default is never used.
 
-Each entry has the message of the diagnostic, a "kind" attribute and the diagnostic's fields. Frames the client drops (malformed, wrong source, no matching transaction) are logged at Debug; lost functionality (receive failures, foreign-device registration, dropped notifications, evictions) at Warn; route changes at Info. No payloads are logged.
+Each entry has the message of the diagnostic, a "kind" attribute, a "lost\_before" attribute when entries were dropped just before it (see WithDiagnosticFunc), and the diagnostic's fields. The logger's handler runs where the diagnostic function does, after it. Frames the client drops (malformed, wrong source, no matching transaction) are logged at Debug; lost functionality (receive failures, foreign-device registration, dropped notifications, evictions) at Warn; route changes at Info. No payloads are logged.
 
 #### func WithNetworkManagementEnabled
 
@@ -1616,7 +1660,7 @@ WithNetworkManagementEnabled opts into BVLC Write-BDT and similar OperationNetwo
 func WithObserver(fn func(Fact)) Option
 ```
 
-WithObserver receives the client's security-relevant facts (Fact), synchronously on a goroutine of its own while the one that detected the fact waits: the receive loop for a FactDecided, so it must return at once, and the application's own call for a FactSendRefused. Its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument change nothing the client does. Facts are not queued. A nil function is invalid.
+WithObserver receives the client's security-relevant facts (Fact). A FactDecided is queued, without waiting, together with the diagnostics and log entries (WithDiagnosticFunc), and delivered on a goroutine of its own in the order the decisions were made; one that does not fit is dropped and counted (Client.ObservationsDropped, Fact.LostBefore). A FactSendRefused is delivered on a goroutine of its own while the application's call that was refused waits. Its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument change nothing the client does; Close may be called from it. A nil function is invalid.
 
 #### func WithPort
 
@@ -2021,6 +2065,10 @@ type WhoAmIDelivery struct {
 	// came from (a router or a BBMD, else Origin).
 	Origin    bip.Endpoint
 	Immediate bip.Endpoint
+	// LostBefore is the number of Who-Am-I and EventNotification handler
+	// calls the client dropped, because their queue was full or the client
+	// was closed, just before this one (see Client.ObservationsDropped).
+	LostBefore uint64
 }
 ```
 
@@ -2042,7 +2090,7 @@ type WhoAmIHandler func(WhoAmIDelivery)
 
 WhoAmIHandler receives decoded Who-Am-I requests.
 
-The handler runs synchronously on the receive path: it must not block and must not call Client methods that wait for a response. Handler panics are recovered so a faulty callback cannot stop reception.
+The handler runs on a goroutine of its own, never on the receive loop, queued together with the EventNotification handler's calls (see EventNotificationHandler for the bound, the order and LostBefore). A handler that blocks delays only the calls queued behind it; it may call the Client's methods, Close included. Handler panics are recovered and reported.
 
 ### type WhoHasOptions
 

@@ -20,8 +20,8 @@ const (
 
 // EventDispatcherConfig configures an optional asynchronous event dispatcher.
 //
-// When unset, EventNotificationHandler remains synchronous on the receive path.
-// With Workers=1, delivery order matches enqueue order. Panic recovery is
+// When unset, EventNotificationHandler runs from the client's handler queue,
+// one call at a time (see EventNotificationHandler). With Workers=1, delivery order matches enqueue order. Panic recovery is
 // always applied. Client.Close stops queueing, lets the workers deliver what
 // is queued up to the close timeout (WithCloseTimeout), and then discards
 // the rest, counted (Client.Abandoned).

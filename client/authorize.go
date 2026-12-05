@@ -3,8 +3,10 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"time"
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/apdu"
@@ -33,14 +35,30 @@ import (
 // management requests) is not asked: those are matched to the request
 // that is waiting for them.
 //
-// It runs on the receive loop, on a goroutine of its own while the loop
-// waits, so a blocking decision holds every datagram, the answers the
-// client waits for included. The context carries the APDU timeout
-// (WithTransactionOptions) as its deadline. A decision that returns nil
-// after its deadline or after Close refuses (ErrLateDecision); one that
-// panics or calls runtime.Goexit refuses (ErrDecisionFailed) and the
-// receive loop goes on. The Indication's Payload is borrowed for the call.
+// It runs on a goroutine of its own, never on the receive loop: the
+// client queues each indication its checks admit and asks the Authorizer
+// about them one at a time, in the order they arrived, and acts on each it
+// allows once it returns. The receive loop goes on meanwhile, so a blocking
+// decision delays only the indications queued behind it, never the answers
+// the client waits for. At most 64 indications wait for a decision; one
+// that does not fit is refused without asking (ErrDecisionQueueFull): a
+// confirmed request is answered with an Abort out-of-resources, any other
+// indication is dropped, and the refusal is reported as a FactDecided and
+// a queue-drop diagnostic. Close discards the indications still waiting
+// (Abandonment.Discarded).
+//
+// The context carries as its deadline the APDU timeout
+// (WithTransactionOptions) from the indication's arrival. An indication
+// whose time ran out while it waited, or that is reached after Close, is
+// refused without asking (ErrLateDecision); so is a decision that returns
+// nil after its deadline or after Close. One that panics or calls
+// runtime.Goexit refuses (ErrDecisionFailed), and the decisions go on.
+// The Indication's Payload is a copy the Authorizer may keep or change.
 type Authorizer func(ctx context.Context, ind Indication) error
+
+// maxPendingDecisions is the number of indications that wait for the
+// Authorizer.
+const maxPendingDecisions = 64
 
 // WithAuthorizer installs the application's decision point (Authorizer).
 // Without it the client acts on every indication its checks admit. A nil
@@ -117,8 +135,8 @@ type Indication struct {
 	// sender can forge.
 	Immediate bip.Endpoint
 	// Payload is the service request or the network layer message's data,
-	// undecoded and borrowed for the call: package service decodes a
-	// service request.
+	// undecoded: package service decodes a service request. The Authorizer
+	// is given a copy of its own.
 	Payload []byte
 }
 
@@ -128,8 +146,14 @@ var (
 	// called runtime.Goexit.
 	ErrDecisionFailed = errors.New("client: the decision did not return")
 	// ErrLateDecision is the refusal of a decision that allowed after its
-	// context ended or after Close.
+	// context ended or after Close, and of an indication whose time ran
+	// out while it waited for the Authorizer, or that it reached after
+	// Close.
 	ErrLateDecision = errors.New("client: the decision allowed too late")
+	// ErrDecisionQueueFull is the refusal of an indication that arrived
+	// while the most indications the client holds were waiting for the
+	// Authorizer; the Authorizer was not asked.
+	ErrDecisionQueueFull = errors.New("client: too many indications waiting for a decision")
 )
 
 // FactKind is the class of a Fact.
@@ -137,8 +161,8 @@ type FactKind uint8
 
 const (
 	// FactDecided is a decision of the Authorizer: Err is nil when it
-	// allowed, else the refusal. It is reported before the client acts on
-	// the indication or answers it.
+	// allowed, else the refusal. It is queued for the observer before the
+	// client acts on the indication or answers it.
 	FactDecided FactKind = iota + 1
 	// FactSendRefused is a request of the application that the allow-list
 	// refused (WithAllowedConfirmedServices,
@@ -171,15 +195,23 @@ type Fact struct {
 	Outbound OutboundRequest
 	// Err is the fact's outcome (see the kinds).
 	Err error
+	// LostBefore is the number of facts, diagnostics and log entries the
+	// client dropped, because their queue was full or the client was
+	// closed, just before this FactDecided (see
+	// Client.ObservationsDropped).
+	LostBefore uint64
 }
 
-// WithObserver receives the client's security-relevant facts (Fact),
-// synchronously on a goroutine of its own while the one that detected the
-// fact waits: the receive loop for a FactDecided, so it must return at
-// once, and the application's own call for a FactSendRefused. Its return, a panic or
+// WithObserver receives the client's security-relevant facts (Fact). A
+// FactDecided is queued, without waiting, together with the diagnostics and
+// log entries (WithDiagnosticFunc), and delivered on a goroutine of its
+// own in the order the decisions were made; one that does not fit is
+// dropped and counted (Client.ObservationsDropped, Fact.LostBefore). A
+// FactSendRefused is delivered on a goroutine of its own while the
+// application's call that was refused waits. Its return, a panic or
 // runtime.Goexit in it (reported as a callback diagnostic) and a change to
-// its argument change nothing the client does. Facts are not queued. A nil
-// function is invalid.
+// its argument change nothing the client does; Close may be called from
+// it. A nil function is invalid.
 func WithObserver(fn func(Fact)) Option {
 	return func(c *config) {
 		if fn == nil {
@@ -189,13 +221,49 @@ func WithObserver(fn func(Fact)) Option {
 	}
 }
 
-// authorize asks the Authorizer about ind and reports the decision; the
-// caller checks that there is one. A nil error lets the client act on ind.
-func (c *Client) authorize(ind Indication) error {
-	a := c.cfg.authorizer
+// decide asks the Authorizer about ind, off the receive loop, and then
+// calls act when it allowed, else refuse (when not nil) with the refusal;
+// the caller checks that there is an Authorizer. act and refuse run on the
+// goroutine that decides, after the decision was queued for the observer,
+// or, for an indication that does not fit the queue, refuse runs at once
+// with ErrDecisionQueueFull. ind.Payload and whatever act uses must not be
+// borrowed from the caller.
+func (c *Client) decide(ind Indication, act func(), refuse func(error)) {
 	ind.ID = c.indications.Add(1)
-	ctx, cancel := clock.ContextWithTimeout(context.Background(), c.clock, c.cfg.apduTimeout)
+	arrival := c.clock.Now()
+	queued := c.decisions.Submit(func(uint64) {
+		err := c.authorize(ind, arrival)
+		c.observeDecision(ind, err)
+		if err == nil {
+			act()
+		} else if refuse != nil {
+			refuse(err)
+		}
+	})
+	if queued {
+		return
+	}
+	c.diag.Report(diag.Event{
+		Kind:    diag.KindQueueDrop,
+		Message: "indication refused: too many waiting for a decision",
+		Fields:  map[string]any{"id": ind.ID, "kind": ind.Kind.String(), "service": ind.Service, "message": ind.Message},
+	})
+	c.observeDecision(ind, ErrDecisionQueueFull)
+	if refuse != nil {
+		refuse(ErrDecisionQueueFull)
+	}
+}
+
+// authorize asks the Authorizer about ind, which arrived at arrival, and
+// returns its decision: nil lets the client act on ind.
+func (c *Client) authorize(ind Indication, arrival time.Time) error {
+	left := arrival.Add(c.cfg.apduTimeout).Sub(c.clock.Now())
+	if left <= 0 || c.isClosed() {
+		return ErrLateDecision
+	}
+	ctx, cancel := clock.ContextWithTimeout(context.Background(), c.clock, left)
 	defer cancel()
+	a := c.cfg.authorizer
 	var err error
 	r := c.gr.CallLive(func() { err = a(ctx, ind) })
 	switch {
@@ -205,19 +273,27 @@ func (c *Client) authorize(ind Indication) error {
 	case err == nil && (ctx.Err() != nil || c.isClosed()):
 		err = ErrLateDecision
 	}
-	if fn := c.cfg.observer; fn != nil {
-		ind.Payload = nil
-		f := Fact{Kind: FactDecided, Indication: ind, Err: err}
+	return err
+}
+
+// observeDecision queues the FactDecided of ind for the observer.
+func (c *Client) observeDecision(ind Indication, err error) {
+	fn := c.cfg.observer
+	if fn == nil {
+		return
+	}
+	ind.Payload = nil
+	c.obs.Submit(func(lostBefore uint64) {
+		f := Fact{Kind: FactDecided, Indication: ind, Err: err, LostBefore: lostBefore}
 		if r := c.gr.CallLive(func() { fn(f) }); !r.Returned {
 			c.callbackFailed("observer", r)
 		}
-	}
-	return err
+	})
 }
 
 // runHandler runs an application handler on a goroutine of its own
 // (goid.Group.CallLive): one that panics or calls runtime.Goexit is reported
-// with msg, and the calling goroutine (the receive loop, a dispatcher
+// with msg, and the calling goroutine (the handler queue, a dispatcher
 // worker) goes on.
 func (c *Client) runHandler(msg string, fn func()) { runHandler(c.diag, c.gr, msg, fn) }
 
@@ -241,9 +317,10 @@ func (c *Client) callbackFailed(name string, r guard.Result) {
 	})
 }
 
-// indication is the Indication of a request from src.
+// indication is the Indication of a request from src, with a copy of
+// payload of its own.
 func indication(kind IndicationKind, service, invokeID uint8, payload []byte, src packetSource) Indication {
-	return Indication{Kind: kind, Service: service, InvokeID: invokeID, Address: src.bacnetAddress, Origin: src.origin, Immediate: src.immediate, Payload: payload}
+	return Indication{Kind: kind, Service: service, InvokeID: invokeID, Address: src.bacnetAddress, Origin: src.origin, Immediate: src.immediate, Payload: bytes.Clone(payload)}
 }
 
 // refuseIndication answers a confirmed request the Authorizer refused.
@@ -251,6 +328,9 @@ func (c *Client) refuseIndication(req *apdu.ConfirmedRequest, err error, src pac
 	var rj *bacnet.RejectError
 	var ab *bacnet.AbortError
 	switch {
+	case errors.Is(err, ErrDecisionQueueFull):
+		c.sendIndicationAbort(req.InvokeID, bacnet.AbortReasonOutOfResources, src)
+		return
 	case errors.As(err, &rj):
 		c.sendReject(req.InvokeID, rj.Reason, src)
 		return

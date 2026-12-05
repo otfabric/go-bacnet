@@ -248,11 +248,17 @@ func TestBACnet4JSubscribeCOVPropertyMultipleParsed(t *testing.T) {
 	}
 	t.Logf("BACnet4J refuses the request without lifetime with %s/%s",
 		bacnet.ErrorClassName(remote.Class), bacnet.ErrorCodeName(remote.Code))
-	mu.Lock()
-	after := wrongService
-	mu.Unlock()
-	if after == 0 {
-		t.Fatal("without lifetime: no wrong_service diagnostic for the Error with a foreign error-choice")
+	// Diagnostics are delivered on a goroutine of their own.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		mu.Lock()
+		after := wrongService
+		mu.Unlock()
+		if after > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("without lifetime: no wrong_service diagnostic for the Error with a foreign error-choice")
+		}
 	}
 }
 

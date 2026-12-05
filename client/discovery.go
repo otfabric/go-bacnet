@@ -3,6 +3,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"net/netip"
 	"time"
@@ -128,10 +129,17 @@ func (c *Client) handleUnconfirmed(req *apdu.UnconfirmedRequest, src packetSourc
 		return
 	}
 	if c.cfg.authorizer != nil && servedUnconfirmed(req.ServiceChoice) {
-		if c.authorize(indication(IndicationUnconfirmed, req.ServiceChoice, 0, req.Payload, src)) != nil {
-			return
-		}
+		own := apdu.UnconfirmedRequest{ServiceChoice: req.ServiceChoice, Payload: bytes.Clone(req.Payload)}
+		c.decide(indication(IndicationUnconfirmed, req.ServiceChoice, 0, req.Payload, src),
+			func() { c.serveUnconfirmed(&own, src) }, nil)
+		return
 	}
+	c.serveUnconfirmed(req, src)
+}
+
+// serveUnconfirmed acts on an unconfirmed request the client serves and
+// the Authorizer, if any, allowed.
+func (c *Client) serveUnconfirmed(req *apdu.UnconfirmedRequest, src packetSource) {
 	switch req.ServiceChoice {
 	case apdu.ServiceIAm:
 		iam, err := service.DecodeIAm(req.Payload, c.limits)

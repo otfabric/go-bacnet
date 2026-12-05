@@ -4,7 +4,6 @@ package client
 
 import (
 	"context"
-	"errors"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -93,10 +92,10 @@ func drainClosed(ev <-chan SubscriptionEvent) bool {
 }
 
 // C2: the diagnostic function of a dropped COV notification closes the
-// subscription, to subscribe again. Close returns on the receive loop: the
-// cancellation it sends cannot be answered while that loop runs the
-// diagnostic function, so it ends at the APDU timeout. The subscription's
-// events end with Closed, and the client serves the next subscription.
+// subscription, to subscribe again. The diagnostic function runs off the
+// receive loop, so the cancellation Close sends is answered at once. The
+// subscription's events end with Closed, and the client serves the next
+// subscription.
 func TestDiagnosticClosesSubscriptionOnDrop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -127,8 +126,8 @@ func TestDiagnosticClosesSubscriptionOnDrop(t *testing.T) {
 		// The Active event fills the one place: the notification is dropped.
 		injectCOV(t, env, 1)
 		got := <-closed
-		if !errors.Is(got.err, bacnet.ErrTimeout) || got.elapsed != contractAPDUTimeout {
-			t.Fatalf("Subscription.Close from the diagnostic function: %v after %v; want ErrTimeout after %v", got.err, got.elapsed, contractAPDUTimeout)
+		if got.err != nil || got.elapsed != 0 {
+			t.Fatalf("Subscription.Close from the diagnostic function: %v after %v; want nil at once", got.err, got.elapsed)
 		}
 		if !drainClosed(s.Events()) {
 			t.Fatal("the events did not end with Closed")

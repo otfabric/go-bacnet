@@ -7,6 +7,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/otfabric/go-bacnet/internal/clock"
 	"github.com/otfabric/go-bacnet/internal/diag"
 	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/lane"
 	"github.com/otfabric/go-bacnet/internal/link"
 	"github.com/otfabric/go-bacnet/npdu"
 )
@@ -37,6 +39,20 @@ type Client struct {
 
 	// indications numbers what the Authorizer is asked (Indication.ID).
 	indications atomic.Uint64
+
+	// The application's callbacks run on goroutines of their own, never on
+	// the receive loop: obs delivers the observer's facts, the diagnostic
+	// function and the logger; handlers the EventNotification handler
+	// (without an event dispatcher) and the Who-Am-I handler; decisions
+	// asks the Authorizer about the indications, in the order they arrived,
+	// and acts on those it allows. Each is bounded: what does not fit is
+	// dropped and counted.
+	obs       *lane.Lane
+	handlers  *lane.Lane
+	decisions *lane.Lane
+	// undecided counts the indications Close discarded before the
+	// Authorizer was asked about them.
+	undecided atomic.Uint64
 
 	mu      sync.Mutex
 	closed  bool
@@ -90,7 +106,8 @@ func New(opts ...Option) (*Client, error) {
 		cfg.clock = clock.Real{}
 	}
 	gr := new(goid.Group)
-	cfg.diag = newDiagSink(cfg.logger, cfg.diagFn, gr.CallLive)
+	obs := lane.New(lane.DefaultLimit, nil)
+	cfg.diag = newDiagSink(cfg.logger, cfg.diagFn, gr.CallLive, obs)
 	if err := validateAdvertisedMaxAPDU(cfg.advertisedMaxAPDU, cfg.limits.MaxAPDUSize); err != nil {
 		return fail(fmt.Errorf("%w: %w", bacnet.ErrInvalidConfig, err))
 	}
@@ -135,7 +152,13 @@ func New(opts ...Option) (*Client, error) {
 		objReg:        newObjectRegistry(cfg.diag, cfg.clock, cfg.registry),
 		eventHandler:  cfg.eventHandler,
 		whoAmIHandler: cfg.whoAmIHandler,
+		obs:           obs,
+		handlers:      lane.New(lane.DefaultLimit, nil),
+		decisions:     lane.New(maxPendingDecisions, nil),
 	}
+	gr.Go(c.obs.Run)
+	gr.Go(c.handlers.Run)
+	gr.Go(c.decisions.Run)
 	if cfg.eventDispatcher != nil {
 		c.eventDispatcher = newEventDispatcher(*cfg.eventDispatcher, cfg.diag, gr)
 	}
@@ -161,11 +184,12 @@ func New(opts ...Option) (*Client, error) {
 // callbacks they run (handlers, the event dispatcher's handler, the
 // Authorizer, the observer, the diagnostic function and the logger), up to
 // the close timeout (WithCloseTimeout, DefaultCloseTimeout). The event
-// dispatcher delivers what it has queued meanwhile. A callback that has not
-// returned by then is abandoned: Close returns without it, and Abandoned
-// counts it until it returns. What the dispatcher still has queued then is
-// discarded, and no callback is started any more; Abandoned counts these
-// too.
+// dispatcher, and the queues of facts, diagnostics and handler calls,
+// deliver what they hold meanwhile; the indications still waiting for the
+// Authorizer are discarded. A callback that has not returned by then is
+// abandoned: Close returns without it, and Abandoned counts it until it
+// returns. What is still queued then is discarded, and no callback is
+// started any more; Abandoned counts these too.
 //
 // Close may be called from such a callback. It then waits for every
 // goroutine of the client but the one that runs the callback, which ends
@@ -193,6 +217,12 @@ func (c *Client) Close() error {
 	if c.eventDispatcher != nil {
 		c.eventDispatcher.close()
 	}
+	// The indications still waiting for a decision are not decided; the
+	// queued facts, diagnostics and handler calls are delivered within the
+	// close timeout, as the event dispatcher's are.
+	c.undecided.Add(uint64(c.decisions.Discard()))
+	c.handlers.Close()
+	c.obs.Close()
 	err := c.tr.Close()
 	c.gr.WaitFor(c.cfg.closeTimeout)
 	return err
@@ -209,7 +239,9 @@ type Abandonment struct {
 	// Discarded counts the callback calls not made once Close had
 	// abandoned the client's callbacks, or after Close was called from a
 	// callback on that callback's goroutine: deliveries the event
-	// dispatcher still had queued, diagnostics, facts and handler calls.
+	// dispatcher still had queued, diagnostics, facts and handler calls,
+	// and the indications still waiting for the Authorizer when Close was
+	// called.
 	Discarded uint64
 }
 
@@ -217,7 +249,16 @@ type Abandonment struct {
 // returned without waiting for a callback, or skipped one.
 func (c *Client) Abandoned() Abandonment {
 	running, total, discarded := c.gr.Abandonment()
-	return Abandonment{Running: running, Total: total, Discarded: discarded}
+	return Abandonment{Running: running, Total: total, Discarded: discarded + c.undecided.Load()}
+}
+
+// ObservationsDropped returns how many of the application's callback calls
+// the client dropped because their queue was full or the client was
+// closed: facts, diagnostics (and their log entries), and
+// EventNotification and Who-Am-I handler calls. The next call delivered
+// after a drop carries the number dropped just before it (LostBefore).
+func (c *Client) ObservationsDropped() uint64 {
+	return c.obs.Dropped() + c.handlers.Dropped()
 }
 
 // Devices returns the device observation registry snapshot.
@@ -390,9 +431,9 @@ func (c *Client) handlePacket(pkt InboundPacket) {
 		if routerMessage(n.NetMsgType) && c.cfg.authorizer != nil {
 			ind := indication(IndicationNetwork, 0, 0, n.NetMsgData, src)
 			ind.Message = n.NetMsgType
-			if c.authorize(ind) != nil {
-				return
-			}
+			own := npdu.NPDU{NetworkMessage: true, NetMsgType: n.NetMsgType, NetMsgData: bytes.Clone(n.NetMsgData)}
+			c.decide(ind, func() { c.handleNetworkMessage(own, src) }, nil)
+			return
 		}
 		c.handleNetworkMessage(n, src)
 		return

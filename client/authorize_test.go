@@ -19,6 +19,7 @@ import (
 	"github.com/otfabric/go-bacnet/bvlc"
 	"github.com/otfabric/go-bacnet/internal/diag"
 	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/lane"
 	"github.com/otfabric/go-bacnet/internal/virtual"
 	"github.com/otfabric/go-bacnet/npdu"
 	"github.com/otfabric/go-bacnet/service"
@@ -272,8 +273,8 @@ func TestAuthorizerRefusesRouterMessages(t *testing.T) {
 }
 
 // TestAuthorizerFailuresRefuse: a decision that panics, calls
-// runtime.Goexit or allows after its deadline refuses, and the receive
-// loop goes on.
+// runtime.Goexit or allows after its deadline refuses, and the decisions
+// go on.
 func TestAuthorizerFailuresRefuse(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -300,6 +301,7 @@ func TestAuthorizerFailuresRefuse(t *testing.T) {
 			}))
 			close(ready)
 			injectBroadcastNPDU(t, env.ClientTr, env.Peer, time.Now(), iAmAPDU(t, 7))
+			waitUntil(t, func() bool { _, facts := log.snapshot(); return len(facts) == 1 })
 			injectBroadcastNPDU(t, env.ClientTr, env.Peer, time.Now(), iAmAPDU(t, 8))
 			waitUntil(t, func() bool { return len(env.Client.Devices()) == 1 })
 			if d := env.Client.Devices(); d[0].Instance != 8 {
@@ -373,8 +375,11 @@ func TestNilClientDecisionPoints(t *testing.T) {
 func TestDiagnosticFunctionFailureIsLogged(t *testing.T) {
 	for _, fail := range []func(){func() { panic("diagnostic function panics") }, runtime.Goexit} {
 		var buf bytes.Buffer
-		sink := newDiagSink(slog.New(slog.NewTextHandler(&buf, nil)), func(Diagnostic) { fail() }, new(goid.Group).CallLive)
+		obs := lane.New(0, nil)
+		sink := newDiagSink(slog.New(slog.NewTextHandler(&buf, nil)), func(Diagnostic) { fail() }, new(goid.Group).CallLive, obs)
 		sink.Report(diag.Event{Kind: diag.KindTransport, Message: "the diagnostic"})
+		obs.Close()
+		obs.Run()
 		out := buf.String()
 		if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "callback=\"diagnostic function\"") || !strings.Contains(out, "the diagnostic") {
 			t.Fatalf("log %q", out)
