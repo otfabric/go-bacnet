@@ -22,6 +22,12 @@ const DefaultCloseTimeout = 5 * time.Second
 
 DefaultCloseTimeout is how long Close waits for the application's code that the server runs unless WithCloseTimeout sets another bound.
 
+```go
+const ObservationQueue = lane.DefaultLimit
+```
+
+ObservationQueue is how many facts and diagnostics (WithObserver, WithDiagnosticFunc, WithLogger, and the facts of a BBMD's Observe) wait at most for the delivery goroutine. One that finds it full is dropped and counted (ObservationsDropped), and the next one delivered says how many were dropped just before it (Fact.LostBefore, Diagnostic.LostBefore, the log attribute lost\_before).
+
 ## Variables
 
 ```go
@@ -101,9 +107,9 @@ A decision grants one request: one confirmed or unconfirmed service, one BVLC fu
 
 The context carries the deadline the server gives the decision (the APDU timeout of WithTransactionOptions) and ends at Close. A decision that returns nil after its context ended or after Close refuses (ErrLateDecision). One that panics or calls runtime.Goexit refuses (ErrDecisionFailed); it runs on a goroutine of its own, so the server's goroutine goes on. While it has not returned nothing is carried out.
 
-The goroutine that waits for it: a request worker for a confirmed or unconfirmed request, so a blocking decision holds that worker (and with every worker held, requests wait in the queue and then get Abort out-of-resources); the link goroutine for a BVLC function or a network layer message, so a blocking decision there holds the link-layer work behind it (BBMD functions, network layer messages, route decisions) and not the receive loop. With the link goroutine held and its queue full (64 datagrams), the next such work is refused at once: a BVLC function that has a NAK is answered with it, a broadcast, a network layer message or a route is dropped, each reported as a FactLimit with ErrLinkBusy and a queue\_drop diagnostic. One source holds at most 8 of those places, queued or running: the datagrams of one IPv4 address, whatever their port (an IPv4 address mapped into IPv6 counts as the IPv4 address), so that it takes 8 sources to fill the queue. A source's next such work is refused the same way while the work of other sources is still queued; that refusal is counted rather than reported on the receive loop, and the housekeeping goroutine reports the count once a second as one queue\_drop diagnostic, not as a FactLimit. A source address can be forged over UDP: the share binds the senders that do not forge it, and the queue's bound caps the others.
+The goroutine that waits for it: a request worker for a confirmed or unconfirmed request, so a blocking decision holds that worker (and with every worker held, requests wait in the queue and then get Abort out-of-resources); the link goroutine for a BVLC function or a network layer message, so a blocking decision there holds the link-layer work behind it (BBMD functions, network layer messages, route decisions) and not the receive loop. With the link goroutine held and its queue full (64 datagrams), the next such work is refused at once: a BVLC function that has a NAK is answered with it, a broadcast, a network layer message or a route is dropped, each reported as a FactLimit with ErrLinkBusy and a queue\_drop diagnostic. One source holds at most 8 of those places, queued or running: the datagrams of one IPv4 address, whatever their port (an IPv4 address mapped into IPv6 counts as the IPv4 address), so that it takes 8 sources to fill the queue. A source's next such work is refused the same way while the work of other sources is still queued; that refusal is counted rather than reported on the receive loop, and the server's expiry goroutine reports the count once a second as one queue\_drop diagnostic, not as a FactLimit. A source address can be forged over UDP: the share binds the senders that do not forge it, and the queue's bound caps the others.
 
-The Request is the caller's: its Payload is borrowed for the call and must not be kept or changed.
+The Request is the Authorizer's: its Payload is a copy made for the call, so nothing the Authorizer does to it, then or later, changes what the server decodes or answers.
 
 ### type BBMD
 
@@ -130,6 +136,10 @@ type Diagnostic struct {
 	Kind    string
 	Message string
 	Fields  map[string]any
+	// LostBefore counts the facts and diagnostics dropped just before this
+	// one because the delivery goroutine's queue was full
+	// (ObservationQueue).
+	LostBefore uint64
 }
 ```
 
@@ -146,6 +156,10 @@ type Fact struct {
 	Request Request
 	// Err is the fact's outcome (see the kinds).
 	Err error
+	// LostBefore counts the facts and diagnostics dropped just before this
+	// one because the delivery goroutine's queue was full
+	// (ObservationQueue).
+	LostBefore uint64
 }
 ```
 
@@ -245,7 +259,7 @@ Hooks are the application's part in services that act on the device rather than 
 The contract of a hook, and of every other piece of the application's code that the server calls (API.md, "Hooks"):
 
   - Goroutine: a request worker, so several hooks run at the same time. BeforeWrite also runs on the housekeeping goroutine, for the writes a Schedule makes.
-  - Blocking: a hook that waits holds its worker; with every worker held, requests wait in the queue and then get Abort out-of-resources. On the housekeeping goroutine it delays expiry, polling and event time delays. The context ends at the APDU timeout, counted from when the request arrived, and at Close.
+  - Blocking: a hook that waits holds its worker; with every worker held, requests wait in the queue and then get Abort out-of-resources. On the housekeeping goroutine it delays polling and event time delays; the expiry of COV subscriptions, DCC durations and reassemblies runs on a goroutine of its own and is not delayed. The context ends at the APDU timeout, counted from when the request arrived, and at Close.
   - Late result: a hook that returns after its context ended has its result discarded. What it allowed is not applied (the request is answered with services/service-request-denied); what it did itself (Reinitialize, TextMessage, PrivateTransfer) is not acknowledged. A diagnostic of kind "transaction" reports it.
   - Calling back: a hook may call the Server, the Device and its objects.
   - Close: a hook may call Server.Close; Close then does not wait for the goroutine the hook runs on.
@@ -273,7 +287,7 @@ WithAuthorizer installs the application's decision point (see Authorizer). Witho
 func WithBBMD(b BBMD) Option
 ```
 
-WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the server's link goroutine, in the order the datagrams arrived, and not on the receive loop; a broadcast it delivers is served from there. With the link goroutine held and its queue full, or the sender's address holding its share of it, a BVLC function that has a NAK is answered with it and a broadcast is dropped (see Authorizer).
+WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the server's link goroutine, in the order the datagrams arrived, and not on the receive loop; a broadcast it delivers is served from there. With the link goroutine held and its queue full, or the sender's address holding its share of it, a BVLC function that has a NAK is answered with it and a broadcast is dropped (see Authorizer). The contexts the server hands to HandleBVLC and LocalBroadcast carry its delivery queue: a BBMD of package bbmd queues the facts for its Observe there, for the delivery goroutine (ObservationQueue), and never calls Observe itself.
 
 #### func WithCOVLimits
 
@@ -313,7 +327,7 @@ WithDecodeLimits sets the decode limits for inbound frames. The default is bacne
 func WithDiagnosticFunc(fn func(Diagnostic)) Option
 ```
 
-WithDiagnosticFunc receives every diagnostic. It runs on whichever goroutine of the server noticed the condition (the receive loop, a worker, housekeeping, a notification) and must not block. It may call Server.Close. A function that does not return normally is stopped by the server and reported to the logger of WithLogger, if there is one.
+WithDiagnosticFunc receives every diagnostic. The goroutine of the server that noticed the condition (the receive loop, a worker, housekeeping, a notification) queues it without waiting, and the function runs on the server's delivery goroutine, one diagnostic at a time, in order, together with the observer (WithObserver) and the logger's handler (WithLogger). While it is slow the queue fills (ObservationQueue), and what does not fit is dropped and counted (ObservationsDropped, Diagnostic.LostBefore). It may call Server.Close. A function that does not return normally is stopped by the server and reported to the logger of WithLogger, if there is one.
 
 #### func WithHooks
 
@@ -345,7 +359,7 @@ WithLocalAddr binds the UDP socket to host:port.
 func WithLogger(l *slog.Logger) Option
 ```
 
-WithLogger logs diagnostics. The server is silent without it.
+WithLogger logs diagnostics. The server is silent without it. The logger's handler runs on the server's delivery goroutine, like the diagnostic function (WithDiagnosticFunc); a record that follows dropped diagnostics has the attribute lost\_before.
 
 #### func WithMaxAPDU
 
@@ -361,7 +375,7 @@ WithMaxAPDU sets Max\_APDU\_Length\_Accepted (50..1476, default 1476).
 func WithObserver(fn func(Fact)) Option
 ```
 
-WithObserver receives the server's security-relevant facts (Fact). It is called synchronously on the goroutine that detected the fact (the receive loop, a request worker, housekeeping), on a goroutine of its own while that one waits: it must return at once, and what it delays is what that goroutine serves (every datagram for the receive loop). Nothing it does changes what the server does next: its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument are ignored. Facts are not queued, so none is dropped. A nil function is invalid.
+WithObserver receives the server's security-relevant facts (Fact). The goroutine that detected the fact (the receive loop, the link goroutine, a request worker, housekeeping) queues it without waiting, and the observer runs on the server's delivery goroutine, one fact at a time, in the order they were detected, together with the diagnostic function and the logger's handler: a fact may arrive after the request it is about was answered. While the observer is slow the queue fills (ObservationQueue), and a fact that does not fit is dropped and counted (ObservationsDropped, Fact.LostBefore). Nothing it does changes what the server does next: its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument are ignored. A nil function is invalid.
 
 #### func WithPassword
 
@@ -501,7 +515,7 @@ type Request struct {
 	// Write-Broadcast-Distribution-Table, the address of a
 	// Delete-Foreign-Device-Table-Entry; empty for the others) or the
 	// network layer message's data, undecoded: package service decodes a
-	// service request. It is borrowed for the call.
+	// service request. An Authorizer receives a copy of its own.
 	Payload []byte
 }
 ```
@@ -634,6 +648,12 @@ type Server struct {
 	// gr counts the server's goroutines for Close, and stops new ones
 	// once Close has begun, so that none is added while Close waits.
 
+	// lane delivers facts and diagnostics on a goroutine of its own
+	// (startObservations); nil without an observer, a diagnostic function,
+	// a logger or a BBMD. laneDone is closed when that goroutine has ended, and
+	// delivering is the goroutine running the application's code an
+	// observation is delivered to.
+
 	// ids numbers the requests (Request.ID).
 
 }
@@ -716,3 +736,11 @@ func (s *Server) Local() bip.Endpoint
 ```
 
 Local returns the local BACnet/IP endpoint.
+
+#### func (Server) ObservationsDropped
+
+```go
+func (s *Server) ObservationsDropped() uint64
+```
+
+ObservationsDropped reports how many facts and diagnostics were not delivered because the delivery goroutine's queue (ObservationQueue) was full, or because they were reported after Close had ended the delivery or at its bound.

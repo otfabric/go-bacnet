@@ -96,7 +96,7 @@ UDP datagram → bvlc.Parse → npdu.Parse → apdu.Parse → service.Decode...
 | `internal/sctest` (test infrastructure) | stdlib only | root, `sc`, `bip`, `internal/bvlcsc` |
 | `internal/capture` (test infrastructure) | root, `bvlc`, `npdu`, `apdu`, `service` | `bip`, `client`, `server`, `server/object`, `bbmd`, `device` |
 | `server/object` | root, `service` | `client`, `server`, `bip`, wire codecs, `bbmd` |
-| `bbmd` | root, `bip`, `bvlc` | `client`, `server`, `server/object`, `service`, `apdu`, `npdu` |
+| `bbmd` | root, `bip`, `bvlc`, `internal/guard`, `internal/lane` | `client`, `server`, `server/object`, `service`, `apdu`, `npdu` |
 
 Enforced by `go test ./internal/imports/...`.
 
@@ -222,6 +222,9 @@ server on separate ports.
 
  object changes ─► COV engine (one goroutine per active notification run)
                 ─► event engine ─► Notification Class routing ─► notifications
+
+ facts, diagnostics, BBMD facts ─► bounded queue ─► delivery goroutine ─►
+                observer, diagnostic function, logger handler, BBMD Observe
 ```
 
 ### Server goroutines
@@ -231,7 +234,9 @@ server on separate ports.
 | Receive loop | `New` | `Close` |
 | Link goroutine, queue 64: the BBMD, the `Authorizer` of BVLC functions and network layer messages, the route decision | `New`, with any of them | `Close` |
 | Workers (`WithWorkers`, default 4, queue 64) | `New` | `Close` |
-| Housekeeping, every second: COV and DCC expiry, stale reassemblies, Trend Log polling, event time delays | `New` | `Close` |
+| Housekeeping, every second: Trend Log polling and the other objects' `Poll`, event time delays | `New` | `Close` |
+| Expiry, every second: COV and DCC expiry, stale reassemblies, the link share's refusal count; it runs none of the application's code | `New` | `Close` |
+| Delivery, queue `ObservationQueue` (256): the observer, the diagnostic function, the logger's handler, a BBMD's `Observe`, one at a time, in the order queued; what does not fit is dropped and counted | `New`, with any of them | `Close`, after the queue is delivered or the close timeout passed |
 | Event engine | `New` | `Close` |
 | COV notification run, one per subscription with pending changes | an object change | nothing left to send, or `Close` |
 | Confirmed event notification, one per confirmed recipient | a transition | answer, timeout, or `Close` |
@@ -239,7 +244,9 @@ server on separate ports.
 `Close` cancels the server's context, closes the transport and waits for all
 of them, up to the close timeout (`WithCloseTimeout`) for those that run the
 application's code; code still running then is abandoned and counted
-(`Abandoned`). Every confirmed request runs on a worker, read-only ones included;
+(`Abandoned`). The delivery goroutine is waited for last, within the same
+bound: what is still queued then is dropped and counted
+(`ObservationsDropped`). Every confirmed request runs on a worker, read-only ones included;
 the receive loop only parses, classifies, and answers what needs no handler.
 When the queue is full a confirmed request is answered with Abort
 (out-of-resources) and an unconfirmed one dropped.

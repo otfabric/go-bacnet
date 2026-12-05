@@ -121,7 +121,7 @@ diagnostics report what no answer shows.
 | Kind | Log level | Reported when |
 |---|---|---|
 | `transport` | Warn | The socket failed to receive (the server retries with backoff, 10 ms doubling to 1 s) or a send failed |
-| `queue_drop` | Warn | A confirmed request was answered with Abort out-of-resources, or an unconfirmed one dropped, because every worker was busy and the queue full; a BVLC function answered with its NAK, or a broadcast for the BBMD, a network layer message or a route not acted on, because the link goroutine was busy and its queue full ("… dropped: link goroutine busy"); such link-layer work refused because its source held its share of that queue (8 places), counted on the receive loop and reported once a second by the housekeeping goroutine as one diagnostic ("link-layer work dropped: its source holds its share of the link goroutine's queue"; fields `dropped` since the last report, `total` since `New`, `share` and `last_source`, the source of the latest refusal as a prefix such as `192.0.2.7/32`), not as a `FactLimit`; a confirmed request was dropped unanswered because it waited in the queue for its whole APDU timeout ("confirmed request dropped: its APDU timeout passed in the queue") |
+| `queue_drop` | Warn | A confirmed request was answered with Abort out-of-resources, or an unconfirmed one dropped, because every worker was busy and the queue full; a BVLC function answered with its NAK, or a broadcast for the BBMD, a network layer message or a route not acted on, because the link goroutine was busy and its queue full ("… dropped: link goroutine busy"); such link-layer work refused because its source held its share of that queue (8 places), counted on the receive loop and reported once a second by the expiry goroutine as one diagnostic ("link-layer work dropped: its source holds its share of the link goroutine's queue"; fields `dropped` since the last report, `total` since `New`, `share` and `last_source`, the source of the latest refusal as a prefix such as `192.0.2.7/32`), not as a `FactLimit`; a confirmed request was dropped unanswered because it waited in the queue for its whole APDU timeout ("confirmed request dropped: its APDU timeout passed in the queue") |
 | `malformed` | Debug | A datagram failed BVLC, NPDU or APDU decoding and was dropped |
 | `bvlc` | Debug | A datagram from a non-IPv4 node was discarded |
 | `transaction` | Debug | A repeated request was dropped while executing; a segmented reply ended without completing (timeout, requester Abort, send failure); a hook returned after its request's deadline or after `Close`, and its result was discarded ("late result of a hook discarded"; fields `callback`, `reason` (`closed` or the context's error), `uncertain` (true when the hook's own action, a reinitialization, text message or private transfer, may have happened) and `request_id`) |
@@ -131,13 +131,26 @@ diagnostics report what no answer shows.
 | `registry_eviction` | Warn | The address of an event recipient, or the route to a network, was dropped for a newer one because the table was full |
 | `callback` | Error | Application code that the server called (a hook, an object, a BBMD, the `Authorizer`, the observer, the diagnostic function) did not return normally, or ended one of the server's goroutines with `runtime.Goexit`, which the server then replaced ("server goroutine replaced"). Fields: `callback` (which call), `value` (what the code ended with: the panic value or `runtime.Goexit`), `stack` (the stack it ended on), and where known `service`, `from`, `object`, `to`, `kind` or `fact` |
 
-Diagnostics run on the receive loop, a worker, the housekeeping goroutine
-or the COV and event engines. The callback rules above apply, with the
-`Server` in place of the `Client` and two differences: the function may call
-`Server.Close` ([API.md](API.md#hooks)), and a function or a logger handler
-that does not return normally is stopped by the server, which goes on; the
-function's failure is logged as a `callback` diagnostic, the handler's is
-dropped. Fields carry addresses, invoke IDs, service choices, object
+The server's diagnostics do not follow the callback rules above. The
+goroutine that notices the condition (the receive loop, the link goroutine,
+a worker, housekeeping, expiry, the COV and event engines) queues it
+without waiting, and the diagnostic function and the logger's handler run
+on the server's **delivery goroutine**, one diagnostic at a time, in the
+order they were reported, together with the observer (`WithObserver`) and
+a BBMD's `Observe`. A slow or blocked function or handler delays only the
+deliveries behind it: the server goes on answering. The queue holds
+`server.ObservationQueue` (256) facts and diagnostics; one that does not
+fit is dropped and counted (`Server.ObservationsDropped`), and the next one
+delivered carries the number dropped just before it: `Diagnostic.LostBefore`,
+the log attribute `lost_before` (present only when not zero), and
+`Fact.LostBefore` for a fact. `Close` delivers what is queued within
+`WithCloseTimeout`; what is left then is dropped and counted in
+`ObservationsDropped`, the call running then is abandoned and counted in
+`Abandoned`, and anything reported after `Close` is dropped and counted.
+The function may call `Server.Close` ([API.md](API.md#hooks)); nothing more
+is delivered then. A function or a handler that does not return normally is
+stopped by the server, which goes on; the function's failure is logged as a
+`callback` diagnostic, the handler's is dropped. Fields carry addresses, invoke IDs, service choices, object
 identifiers and error texts, never property values, file data or passwords.
 The `value` and `stack` of a `callback` diagnostic come from the
 application's own code and hold what that code put in them.
@@ -152,11 +165,11 @@ go1.27.4 at the same counts as v0.12.0).
 
 | Where | Option | Facts | Key | Goroutine |
 |---|---|---|---|---|
-| server | `server.WithObserver(func(server.Fact))` | `FactDecided` (a decision of the `Authorizer` or of `WithRouteDecision`, with its error), `FactPassword` (a DeviceCommunicationControl or ReinitializeDevice password check, `ErrPasswordFailure` or nil), `FactMalformed` (a BVLC, NPDU or APDU header that did not decode), `FactLimit` (`ErrWorkersBusy`, `ErrLinkBusy`, `ErrSegmentLimit`, `ErrCOVLimit`) | `Request.ID`, and `Request.Requester` | the receive loop, the link goroutine, a worker or housekeeping, whichever detected it |
+| server | `server.WithObserver(func(server.Fact))` | `FactDecided` (a decision of the `Authorizer` or of `WithRouteDecision`, with its error), `FactPassword` (a DeviceCommunicationControl or ReinitializeDevice password check, `ErrPasswordFailure` or nil), `FactMalformed` (a BVLC, NPDU or APDU header that did not decode), `FactLimit` (`ErrWorkersBusy`, `ErrLinkBusy`, `ErrSegmentLimit`, `ErrCOVLimit`) | `Request.ID`, and `Request.Requester` | the server's delivery goroutine (queued by the goroutine that detected it) |
 | client | `client.WithObserver(func(client.Fact))` | `FactDecided` (a decision of the client's `Authorizer`), `FactSendRefused` (a request the allow-lists `WithAllowedConfirmedServices` and `WithAllowedUnconfirmedServices` refused, `ErrServiceNotAllowed`; nothing was sent) | `Indication.ID`, and its addresses; `Outbound` (service and destination) | the receive loop; for `FactSendRefused` the application's call |
 | sc | `sc.NodeConfig.Observer` | `FactAdmitted` (Connect-Accept received), `FactRefused` (a connection that ended before it, with why: transport, TLS state, subprotocol, NAK, connect wait), `FactClosed` (an admitted connection that ended, nil for a local disconnection), `FactVMAC` (a new VMAC after NODE_DUPLICATE_VMAC), `FactNAKReceived`, `FactNAKSent` (`*sc.NAKError`), `FactMalformed` (a BVLC-SC message that did not decode, an invalid originating VMAC, or a malformed Hello option in the Connect-Accept, which does not end the connection), `FactLimit` (`ErrQueueFull`, `ErrTooLong`) | `sc.ConnInfo.ID` in `Fact.Conn` (one per WebSocket connection, never reused while the node runs), the hub's verified certificate `sc.ConnInfo.PeerCertificate`, its claimed VMAC and Device UUID, and the capabilities of its Hello option (`PeerCapabilities`) | the hub connector, the connection's reader, or the caller of `Send` |
 | sc (hub) | `sc.HubConfig.Observer` | `FactDecided` (the answer of `HubConfig.Admit`, nil or `ErrRefused`), `FactAdmitted` (Connect-Accept queued), `FactRefused` (a connection that ended before it, with why: TLS state, subprotocol, connect wait, `ErrRefused`, a NAK for a duplicate or reserved VMAC), `FactClosed` (an admitted connection that ended: `ErrDisconnected`, `ErrHeartbeat` after the idle timeout, `ErrReplaced`, nil for the hub's own `Close`), `FactNAKReceived`, `FactNAKSent`, `FactMalformed` (with a malformed Hello option in the Connect-Request, which does not end the connection), `FactLimit` (`ErrTooManyConnections`, `ErrQueueFull` for a forwarded message dropped) | `sc.ConnInfo.ID` (one per accepted connection, never reused while the hub runs), the node's verified certificate, its claimed VMAC and Device UUID, the capabilities of its Hello option, and its remote address | the accept loop, the connection's reader, or the goroutine that disconnects it |
-| bbmd | `bbmd.Config.Observe` | `FactRegistered`, `FactRegistrationRefused` (with the reason), `FactDeleted` (by a peer's Delete-Foreign-Device-Table-Entry or `DeleteForeignDevice`), `FactExpired`, `FactDistributeRefused` (with the reason) | the foreign device's address (`Entry`) and the sender (`From`) | the server's link goroutine, or the caller of `FDT` or `DeleteForeignDevice` |
+| bbmd | `bbmd.Config.Observe` | `FactRegistered`, `FactRegistrationRefused` (with the reason), `FactDeleted` (by a peer's Delete-Foreign-Device-Table-Entry or `DeleteForeignDevice`), `FactExpired`, `FactDistributeRefused` (with the reason) | the foreign device's address (`Entry`) and the sender (`From`) | the server's delivery goroutine (queued by the link goroutine, a worker or housekeeping), or the caller of `FDT` or `DeleteForeignDevice` |
 
 - **Keys.** `server.Request.ID` is a number the server gives each request
   it asks about or executes, never twice while that `Server` runs; it
@@ -174,18 +187,25 @@ go1.27.4 at the same counts as v0.12.0).
   the request is carried out or answered: it is not "executed" and not
   "answered". `FactPassword` and `FactLimit` are reported when the server
   refuses or checks, before the answer is sent; a fact never says that the
-  peer received the answer. A bbmd fact is reported after the table
+  peer received the answer. A bbmd fact is queued after the table
   changed and before the BVLC-Result is sent. A client
   `FactSendRefused` is reported before the call returns, and nothing was
   sent. The library reports no
   fact of an answer written to the network: a failed send is a
   `transport` diagnostic.
-- **Delivery.** Synchronous: each observer is called on the goroutine
-  that detected the fact, on a goroutine of its own while that one waits,
-  so facts of one goroutine keep their order and none is queued or
-  dropped. It must return at once: on the receive loop it delays every
-  datagram. An application that forwards facts elsewhere owns the queue,
-  its bound and what it drops.
+- **Delivery.** The server's facts and a BBMD's are queued: the goroutine
+  that detected one queues it without waiting, and the server's delivery
+  goroutine calls the observer one fact at a time, in the order they were
+  queued, with the diagnostic function and the logger. A fact may arrive
+  after the request it is about was answered. The queue's bound is
+  `server.ObservationQueue`; a fact that does not fit is dropped and
+  counted (`Server.ObservationsDropped`), and the next one delivered says
+  how many were dropped just before it (`server.Fact.LostBefore`,
+  `bbmd.Fact.LostBefore`). The facts of `bbmd.BBMD.FDT` and
+  `DeleteForeignDevice` are passed to `Observe` before the call returns.
+  The client's and BACnet/SC's observers are synchronous: each is called on
+  the goroutine that detected the fact, on a goroutine of its own while
+  that one waits, so none is queued or dropped, and it must return at once.
 - **It changes nothing.** The observer's return, a panic or
   `runtime.Goexit` in it (a `callback` diagnostic) and a change to its
   argument leave what the library does next as it was. A `Fact` holds no
