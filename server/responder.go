@@ -289,7 +289,7 @@ func (r *responder) execute(t *rtx, payload []byte) {
 	req := t.header
 	req.Payload = payload
 	arrived := time.Now() // the clock of the request's context
-	ok := s.submit(func(ctx context.Context) {
+	ok := s.submit(t.peer.immediate, func(ctx context.Context) {
 		if time.Since(arrived) >= s.cfg.apduTimeout {
 			// The request waited in the queue for its whole APDU timeout:
 			// the requester has given up on this transmission. It is not

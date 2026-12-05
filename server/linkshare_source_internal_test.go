@@ -12,16 +12,12 @@ import (
 
 // shareHeld is how many places the source of ep holds.
 func (h *harness) shareHeld(ep bip.Endpoint) int {
-	h.s.share.mu.Lock()
-	defer h.s.share.mu.Unlock()
-	return h.s.share.held[sourceOf(ep.Addr)]
+	return h.s.links.held(sourceOf(ep.Addr))
 }
 
 // shareSources is how many sources hold places.
 func (h *harness) shareSources() int {
-	h.s.share.mu.Lock()
-	defer h.s.share.mu.Unlock()
-	return len(h.s.share.held)
+	return h.s.links.holders()
 }
 
 // shareRefused is how much work was refused at its source's share.
@@ -73,10 +69,8 @@ func TestLinkShareWithoutSource(t *testing.T) {
 		}
 		<-ran
 		idle()
-		h.s.share.mu.Lock()
-		defer h.s.share.mu.Unlock()
-		if len(h.s.share.held) != 0 || h.s.share.refused != 0 {
-			t.Fatalf("held %v, refused %d", h.s.share.held, h.s.share.refused)
+		if n, refused := h.s.links.holders(), h.shareRefused(); n != 0 || refused != 0 {
+			t.Fatalf("%d holders, refused %d", n, refused)
 		}
 	})
 }

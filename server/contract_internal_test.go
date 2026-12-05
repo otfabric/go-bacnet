@@ -115,7 +115,7 @@ func TestCloseFromTwoGoroutines(t *testing.T) {
 				t.Fatalf("Close: %v", err)
 			}
 		}
-		if h.s.submit(func(context.Context) {}) {
+		if h.s.submit(clientEP, func(context.Context) {}) {
 			t.Fatal("work accepted after Close")
 		}
 	})
@@ -332,6 +332,10 @@ func TestCloseFromTwoHooks(t *testing.T) {
 			return nil
 		}}))
 		srv.Store(h.s)
+		// Both workers wait for work: the second request, from the same
+		// source, is taken at once rather than queued over its share (1 of
+		// a queue of 4).
+		idle()
 		h.confirmed(1, apdu.ServiceWriteProperty, writeOf(t, av1, 5))
 		h.confirmed(2, apdu.ServiceWriteProperty, writeOf(t, av1, 6))
 		inHook.Wait()

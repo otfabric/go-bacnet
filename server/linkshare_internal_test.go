@@ -176,7 +176,7 @@ func TestLinkShareEightSourcesFillTheQueue(t *testing.T) {
 			h.register(sourceEP(sources, uint16(47808+i)))
 		}
 		h.silent(0)
-		if got := len(h.s.links); got != linkQueue {
+		if got := h.s.links.len(); got != linkQueue {
 			t.Fatalf("%d queued", got)
 		}
 		h.flush()

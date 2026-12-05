@@ -74,7 +74,7 @@ func TestUDPServer(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal("second Close:", err)
 	}
-	if s.submit(func(context.Context) {}) {
+	if s.submit(bip.Endpoint{}, func(context.Context) {}) {
 		t.Fatal("work accepted after Close")
 	}
 }

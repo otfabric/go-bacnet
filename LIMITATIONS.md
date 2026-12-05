@@ -284,15 +284,19 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   `WithRouteDecision` is set, which decides every route before the table
   records it. Its decision is on the claimed SNET/SADR and the router's
   address, never on an authenticated router.
-- **The link goroutine's share is per address, not per node.** One
-  source, the datagrams of one IPv4 address whatever their port, holds at
-  most 8 of the 64 places of the link goroutine's queue. A peer BBMD that
+- **The shares of the link goroutine and the workers are per address, not
+  per node.** One source, the datagrams of one IPv4 address whatever their
+  port, holds at most 8 of the 64 places of the link goroutine's queue, and,
+  once half of it is taken, an eighth of the workers' queue; the sources take turns, and while a
+  hook or a decision for a source has not returned past its deadline, that
+  source's requests are refused without one. A peer BBMD that
   forwards the broadcasts of a whole network, or the nodes behind one
   NAT address, share that one share while a decision waits. The source is
   the UDP source address, which a forging sender chooses, so the share
   binds only the senders that do not forge it; the queue's bound caps the
   rest. Over BACnet/SC it is the first four octets of the originating
-  VMAC, the node's own choice. The share is fixed; there is no option.
+  VMAC, the node's own choice. The share is fixed; there is no option
+  (the workers' follows `WithWorkers`).
 - **Granularity.** A decision is per request: an application that decides
   per object or property decodes `Request.Payload` with package `service`,
   or refuses in `Hooks.BeforeWrite` and `BeforeDelete`, which are asked per

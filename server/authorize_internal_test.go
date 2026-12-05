@@ -566,7 +566,7 @@ func TestFactsOfInputAndLimits(t *testing.T) {
 	h.confirmed(1, apdu.ServiceWriteProperty, confirmedPayloads(t)[apdu.ServiceWriteProperty])
 	<-entered
 	filled := 0
-	for h.s.submit(func(context.Context) {}) {
+	for h.s.submit(clientEP, func(context.Context) {}) {
 		filled++
 	}
 	if filled != 1 {

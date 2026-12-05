@@ -36,19 +36,40 @@ import (
 // and bbmd.BBMD.DeleteForeignDevice.
 //
 // The context carries the deadline the server gives the decision (the APDU
-// timeout of WithTransactionOptions) and ends at Close. A decision that
-// returns nil after its context ended or after Close refuses
-// (ErrLateDecision). One that panics or calls runtime.Goexit refuses
-// (ErrDecisionFailed); it runs on a goroutine of its own, so the server's
-// goroutine goes on. While it has not returned nothing is carried out.
+// timeout of WithTransactionOptions, and no later than the request's own
+// deadline) and ends at Close. A decision that returns nil after its
+// context ended or after Close refuses (ErrLateDecision). One that panics
+// or calls runtime.Goexit refuses (ErrDecisionFailed); it runs on a
+// goroutine of its own, so the server's goroutine goes on. While it has
+// not returned nothing is carried out.
+//
+// The server waits for a decision until that deadline, and 100 ms for it
+// to return once its context ended, not longer, whether or not the
+// decision watches its context. One that has not returned by
+// then refuses (an error that matches ErrLateDecision), is counted in
+// Server.Abandoned until it returns and is reported as a callback
+// diagnostic. Until it returns, the server asks the Authorizer nothing
+// about the requests of the same source (the datagram sender's IPv4
+// address, or its IPv6 /64) and calls none of the Hooks for them: they are
+// refused the same way, counted, and reported once a second as one
+// callback diagnostic. The server leaves at most 64 such calls (decisions
+// and hooks) running at a time; past that it makes none until one
+// returns.
 //
 // The goroutine that waits for it: a request worker for a confirmed or
-// unconfirmed request, so a blocking decision holds that worker (and with
-// every worker held, requests wait in the queue and then get Abort
-// out-of-resources); the link goroutine for a BVLC function or a network
-// layer message, so a blocking decision there holds the link-layer work
-// behind it (BBMD functions, network layer messages, route decisions) and
-// not the receive loop. With the link goroutine held and its queue full
+// unconfirmed request, so a slow decision holds that worker up to its
+// deadline. The workers take the requests of the source with the fewest
+// running first, the sources in turn, and once half of the queue is taken
+// one source holds at most an eighth of it (WithWorkers), so that a source whose decisions are
+// slow delays another source's requests by no more than the work already
+// running. With every worker held and the queue full, or the source's
+// share of it taken, requests get Abort out-of-resources. The link
+// goroutine for a BVLC function or a network layer message, so a slow
+// decision there holds the link-layer work behind it (BBMD functions,
+// network layer messages, route decisions) and not the receive loop. The
+// link goroutine takes the work of the sources in turn, one datagram each,
+// so that a source whose decisions are slow delays another source's by
+// about one decision. With the link goroutine held and its queue full
 // (64 datagrams), the next such work is refused at once: a BVLC function
 // that has a NAK is answered with it, a broadcast, a network layer message
 // or a route is dropped, each reported as a FactLimit with ErrLinkBusy and
@@ -197,12 +218,26 @@ func (s *Server) authorize(ctx context.Context, r Request) error {
 func (s *Server) decide(ctx context.Context, name string, a Authorizer, r Request) error {
 	ctx, cancel := clock.ContextWithTimeout(ctx, s.clock, s.cfg.apduTimeout)
 	defer cancel()
+	// The server waits for the decision until its deadline at most, not
+	// until Close: Close abandons it itself.
+	bound, release := boundOf(ctx)
+	defer release()
+	bound, stop := clock.ContextWithTimeout(bound, s.clock, s.cfg.apduTimeout+overrunGrace)
+	defer stop()
 	r.Payload = bytes.Clone(r.Payload) // the decision point's own copy
 	var err error
-	if !s.call(name, map[string]any{"kind": r.Kind.String(), "service": r.Service, "function": int(r.Function), "network": r.Network}, func() { err = a(ctx, r) }) {
+	fields := map[string]any{"kind": r.Kind.String(), "service": r.Service, "function": int(r.Function), "network": r.Network, "request_id": r.ID}
+	switch s.callBounded(bound.Done(), sourceOf(r.Requester.Via.Addr), name, fields, func() { err = a(ctx, r) }) {
+	case callReturned:
+		if err == nil && (ctx.Err() != nil || s.closed.Load()) {
+			err = ErrLateDecision
+		}
+	case callOverrun:
+		err = errDecisionOverrun
+	case callSkipped:
+		err = errDecisionSkipped
+	default:
 		err = ErrDecisionFailed
-	} else if err == nil && (ctx.Err() != nil || s.closed.Load()) {
-		err = ErrLateDecision
 	}
 	s.observe(Fact{Kind: FactDecided, Request: r, Err: err})
 	return err

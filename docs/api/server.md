@@ -98,11 +98,12 @@ RequestIDOf returns the ID (Request.ID) of the request whose context ctx is, as 
 
 ```go
 type Abandonment struct {
-	// Running counts the executions of the application's code that Close
-	// stopped waiting for and that have not returned yet.
+	// Running counts the executions of the application's code that Close,
+	// or a request's deadline (Hooks, Authorizer), stopped the server
+	// waiting for and that have not returned yet.
 	Running int
-	// Total counts the executions Close stopped waiting for, returned or
-	// not.
+	// Total counts the executions the server stopped waiting for, returned
+	// or not.
 	Total uint64
 	// Discarded counts the calls of the application's code not made once
 	// Close had abandoned the server's goroutines: hooks, objects,
@@ -111,7 +112,7 @@ type Abandonment struct {
 }
 ```
 
-Abandonment is what Close left behind (Server.Abandoned).
+Abandonment is what Close left behind (Server.Abandoned), and the hooks and decisions the server stopped waiting for at their deadline.
 
 ### type Authorizer
 
@@ -123,9 +124,11 @@ Authorizer is the application's decision point for what the server carries out (
 
 A decision grants one request: one confirmed or unconfirmed service, one BVLC function, one network layer message. Nothing is remembered between two. What a request starts that lasts (a COV subscription, a foreign-device registration, a DeviceCommunicationControl period, a route) is decided once, when it is asked for or renewed, and ends as the standard says (its lifetime, a cancellation, a Delete-Foreign-Device-Table-Entry, Close); a COV notification the subscription causes is not asked again. The application ends such a grant itself with Server.CancelSubscriptions, Server.EnableCommunication and bbmd.BBMD.DeleteForeignDevice.
 
-The context carries the deadline the server gives the decision (the APDU timeout of WithTransactionOptions) and ends at Close. A decision that returns nil after its context ended or after Close refuses (ErrLateDecision). One that panics or calls runtime.Goexit refuses (ErrDecisionFailed); it runs on a goroutine of its own, so the server's goroutine goes on. While it has not returned nothing is carried out.
+The context carries the deadline the server gives the decision (the APDU timeout of WithTransactionOptions, and no later than the request's own deadline) and ends at Close. A decision that returns nil after its context ended or after Close refuses (ErrLateDecision). One that panics or calls runtime.Goexit refuses (ErrDecisionFailed); it runs on a goroutine of its own, so the server's goroutine goes on. While it has not returned nothing is carried out.
 
-The goroutine that waits for it: a request worker for a confirmed or unconfirmed request, so a blocking decision holds that worker (and with every worker held, requests wait in the queue and then get Abort out-of-resources); the link goroutine for a BVLC function or a network layer message, so a blocking decision there holds the link-layer work behind it (BBMD functions, network layer messages, route decisions) and not the receive loop. With the link goroutine held and its queue full (64 datagrams), the next such work is refused at once: a BVLC function that has a NAK is answered with it, a broadcast, a network layer message or a route is dropped, each reported as a FactLimit with ErrLinkBusy and a queue\_drop diagnostic. One source holds at most 8 of those places, queued or running: the datagrams of one IPv4 address, whatever their port (an IPv4 address mapped into IPv6 counts as the IPv4 address), so that it takes 8 sources to fill the queue. A source's next such work is refused the same way while the work of other sources is still queued; that refusal is counted rather than reported on the receive loop, and the server's expiry goroutine reports the count once a second as one queue\_drop diagnostic, not as a FactLimit. A source address can be forged over UDP: the share binds the senders that do not forge it, and the queue's bound caps the others.
+The server waits for a decision until that deadline, and 100 ms for it to return once its context ended, not longer, whether or not the decision watches its context. One that has not returned by then refuses (an error that matches ErrLateDecision), is counted in Server.Abandoned until it returns and is reported as a callback diagnostic. Until it returns, the server asks the Authorizer nothing about the requests of the same source (the datagram sender's IPv4 address, or its IPv6 /64) and calls none of the Hooks for them: they are refused the same way, counted, and reported once a second as one callback diagnostic. The server leaves at most 64 such calls (decisions and hooks) running at a time; past that it makes none until one returns.
+
+The goroutine that waits for it: a request worker for a confirmed or unconfirmed request, so a slow decision holds that worker up to its deadline. The workers take the requests of the source with the fewest running first, the sources in turn, and once half of the queue is taken one source holds at most an eighth of it (WithWorkers), so that a source whose decisions are slow delays another source's requests by no more than the work already running. With every worker held and the queue full, or the source's share of it taken, requests get Abort out-of-resources. The link goroutine for a BVLC function or a network layer message, so a slow decision there holds the link-layer work behind it (BBMD functions, network layer messages, route decisions) and not the receive loop. The link goroutine takes the work of the sources in turn, one datagram each, so that a source whose decisions are slow delays another source's by about one decision. With the link goroutine held and its queue full (64 datagrams), the next such work is refused at once: a BVLC function that has a NAK is answered with it, a broadcast, a network layer message or a route is dropped, each reported as a FactLimit with ErrLinkBusy and a queue\_drop diagnostic. One source holds at most 8 of those places, queued or running: the datagrams of one IPv4 address, whatever their port (an IPv4 address mapped into IPv6 counts as the IPv4 address), so that it takes 8 sources to fill the queue. A source's next such work is refused the same way while the work of other sources is still queued; that refusal is counted rather than reported on the receive loop, and the server's expiry goroutine reports the count once a second as one queue\_drop diagnostic, not as a FactLimit. A source address can be forged over UDP: the share binds the senders that do not forge it, and the queue's bound caps the others.
 
 The Request is the Authorizer's: its Payload is a copy made for the call, so nothing the Authorizer does to it, then or later, changes what the server decodes or answers.
 
@@ -272,12 +275,13 @@ type Hooks struct {
 }
 ```
 
-Hooks are the application's part in services that act on the device rather than on an object. Each runs on a worker with the request's deadline; a nil hook keeps the default given per field.
+Hooks are the application's part in services that act on the device rather than on an object. Each runs for a worker with the request's deadline (an unconfirmed request's is the APDU timeout from the hook's call); a nil hook keeps the default given per field.
 
 The contract of a hook, and of every other piece of the application's code that the server calls (API.md, "Hooks"):
 
-  - Goroutine: a request worker, so several hooks run at the same time. BeforeWrite also runs on the housekeeping goroutine, for the writes a Schedule makes.
-  - Blocking: a hook that waits holds its worker; with every worker held, requests wait in the queue and then get Abort out-of-resources. On the housekeeping goroutine it delays polling and event time delays; the expiry of COV subscriptions, DCC durations and reassemblies runs on a goroutine of its own and is not delayed. The context ends at the APDU timeout, counted from when the request arrived, and at Close.
+  - Goroutine: a goroutine of its own that a request worker waits for, so several hooks run at the same time. BeforeWrite also runs on the housekeeping goroutine, for the writes a Schedule makes.
+  - Blocking: a hook that waits holds its worker up to the request's deadline and 100 ms for it to return once its context ended, not longer: the worker then goes on without it (see Bound). With every worker held, requests wait in the queue and then get Abort out-of-resources; the workers serve the sources in turn (WithWorkers). On the housekeeping goroutine it delays polling and event time delays; the expiry of COV subscriptions, DCC durations and reassemblies runs on a goroutine of its own and is not delayed. The context ends at the APDU timeout, counted from when the request arrived, and at Close.
+  - Bound: a hook that has not returned by then refuses what it was asked about (services/service-request-denied), is counted in Server.Abandoned until it returns and reported as a callback diagnostic; what it allows once it returns is not applied. Until it returns, no hook is called and no decision asked for the requests of the same source, which are refused the same way (see Authorizer).
   - Late result: a hook that returns after its context ended has its result discarded. What it allowed is not applied (the request is answered with services/service-request-denied); what it did itself (Reinitialize, TextMessage, PrivateTransfer) is not acknowledged. A diagnostic of kind "transaction" reports it.
   - Calling back: a hook may call the Server, the Device and its objects.
   - Close: a hook may call Server.Close; Close then does not wait for the goroutine the hook runs on.
@@ -305,7 +309,7 @@ WithAuthorizer installs the application's decision point (see Authorizer). Witho
 func WithBBMD(b BBMD) Option
 ```
 
-WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the server's link goroutine, in the order the datagrams arrived, and not on the receive loop; a broadcast it delivers is served from there. With the link goroutine held and its queue full, or the sender's address holding its share of it, a BVLC function that has a NAK is answered with it and a broadcast is dropped (see Authorizer). The contexts the server hands to HandleBVLC and LocalBroadcast carry its delivery queue: a BBMD of package bbmd queues the facts for its Observe there, for the delivery goroutine (ObservationQueue), and never calls Observe itself.
+WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the server's link goroutine, the sources in turn (see Authorizer), and not on the receive loop; a broadcast it delivers is served from there. With the link goroutine held and its queue full, or the sender's address holding its share of it, a BVLC function that has a NAK is answered with it and a broadcast is dropped (see Authorizer). The contexts the server hands to HandleBVLC and LocalBroadcast carry its delivery queue: a BBMD of package bbmd queues the facts for its Observe there, for the delivery goroutine (ObservationQueue), and never calls Observe itself.
 
 #### func WithCOVLimits
 
@@ -429,7 +433,7 @@ WithRouteDecision installs a decision point for the server's router table: d is 
 
 Without it the table records every route it learns, as before; the Authorizer is not asked about routes. The decision is supplemental: the table's own rules (the answered route kept against observations, the limit of WithRecipientLimits) apply after an allow. It grants one route, which lasts until a newer route replaces it, the table makes room for another, Server.ForgetRoute removes it, or Close.
 
-It runs on the server's link goroutine, on a goroutine of its own while that one waits, so a blocking decision holds the link-layer work behind it, not the receive loop: the datagram that revealed the route is served meanwhile, and the route is recorded once the decision allows it. With the link goroutine held and its queue full, the route is not learnt (a FactLimit with ErrLinkBusy and a queue\_drop diagnostic), and the next NPDU that reveals it asks again (see Authorizer). The context carries the APDU timeout (WithTransactionOptions) and ends at Close. A decision that panics or calls runtime.Goexit refuses (ErrDecisionFailed), one that allows after its context ended or after Close refuses (ErrLateDecision). Each decision is reported as a FactDecided. A nil decision is invalid.
+It runs on the server's link goroutine, on a goroutine of its own while that one waits, so a blocking decision holds the link-layer work behind it, not the receive loop: the datagram that revealed the route is served meanwhile, and the route is recorded once the decision allows it. With the link goroutine held and its queue full, the route is not learnt (a FactLimit with ErrLinkBusy and a queue\_drop diagnostic), and the next NPDU that reveals it asks again (see Authorizer). The context carries the APDU timeout (WithTransactionOptions) and ends at Close; the server waits for the decision that long at most, as for the Authorizer. A decision that panics or calls runtime.Goexit refuses (ErrDecisionFailed), one that allows after its context ended or after Close, or that has not returned by its deadline, refuses (ErrLateDecision). Each decision is reported as a FactDecided. A nil decision is invalid.
 
 #### func WithSegmentLimits
 
@@ -469,7 +473,7 @@ WithTransport serves on t instead of opening a UDP socket. Close closes t.
 func WithWorkers(workers, queue int) Option
 ```
 
-WithWorkers sets the number of request workers (default 4) and the number of requests that may wait for one (default 64). A confirmed request that finds the queue full is answered with Abort (out-of-resources); an unconfirmed one is dropped.
+WithWorkers sets the number of request workers (default 4) and the number of requests that may wait for one (default 64). Once half of the queue is taken, the requests of one source (the datagram sender's IPv4 address, whatever the port, or its IPv6 /64) take at most an eighth of its places (at least one), so that one source fills half of it at most and the rest holds four more sources' shares; the workers take the requests of the source with the fewest running first, and the sources in turn. A confirmed request that finds the queue full, or its source's share of it taken, is answered with Abort (out-of-resources); an unconfirmed one is dropped.
 
 ### type RecipientLimits
 
@@ -658,10 +662,16 @@ SegmentLimits bound the server's segmented transactions as a whole. A zero field
 ```go
 type Server struct {
 
+	// jobs queues the requests for the workers, by source (workerShare).
+
 	// links queues the link-layer work that asks the application's code
 	// (the BBMD, the Authorizer for BVLC and network layer messages, the
-	// route decision) for the link goroutine; nil without any of them.
-	// share counts that work by source (linkShare).
+	// route decision) for the link goroutine, by source (linkShare); nil
+	// without any of them. share counts the work refused at a source's
+	// share.
+
+	// overrun counts the hooks and decisions the server stopped waiting
+	// for at their bound, by source (callBounded).
 
 	// gr counts the server's goroutines for Close, and stops new ones
 	// once Close has begun, so that none is added while Close waits.
@@ -697,7 +707,7 @@ New starts a server for dev. It opens a UDP socket unless WithTransport is given
 func (s *Server) Abandoned() Abandonment
 ```
 
-Abandoned reports what Close left behind. It is zero until Close has returned without waiting for some of the application's code.
+Abandoned reports what Close left behind, and the hooks and decisions the server stopped waiting for at their deadline (see Hooks). It is zero until the server went on without some of the application's code.
 
 #### func (Server) CancelSubscriptions
 

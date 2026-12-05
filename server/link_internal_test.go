@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"testing"
 
 	"github.com/otfabric/go-bacnet"
@@ -229,11 +230,10 @@ func TestLinkWorkAfterClose(t *testing.T) {
 		t.Fatal("queued after Close")
 	}
 	for range 20 {
-		h.s.links <- linkWork{fn: func() { t.Error("run after Close") }}
+		h.s.links.push(netip.Prefix{}, func() { t.Error("run after Close") })
 		h.s.linkLoop() // returns: the server's context ended
-		select {
-		case <-h.s.links:
-		default:
-		}
+	}
+	if n := h.s.links.len(); n != 20 {
+		t.Fatalf("%d queued, want the 20 not run", n)
 	}
 }
