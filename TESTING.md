@@ -240,8 +240,7 @@ the local number can fall below what CI measures.
 
 Codecov receives the coverage of `ci.yml`'s `coverpkg`, the same packages
 as the gate's (`make coverpkg-check`, part of `make check`, compares the
-two). `ci.yml` runs on every push to main as well as on pull requests, so
-Codecov compares a pull request's patch with the coverage of main's head.
+two).
 
 ## Fuzzing
 
