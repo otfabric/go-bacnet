@@ -238,6 +238,11 @@ The gate is 90%, in `make coverage` (`COVERAGE_MIN`) and in `ci.yml`
 `interop`. Without a `bacnet-interop` checkout the fixture corpus skips, so
 the local number can fall below what CI measures.
 
+Codecov receives the coverage of `ci.yml`'s `coverpkg`, the same packages
+as the gate's (`make coverpkg-check`, part of `make check`, compares the
+two). `ci.yml` runs on every push to main as well as on pull requests, so
+Codecov compares a pull request's patch with the coverage of main's head.
+
 ## Fuzzing
 
 Targets are discovered with `go test -list` in the packages of `FUZZ_PKGS`.

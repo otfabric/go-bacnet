@@ -9,7 +9,7 @@ PKGS     := ./...
 DOCSYNC_VERSION := v0.4.0
 FUZZTIME ?= 5s
 
-.PHONY: help test test-scws test-race frames chaos vet lint lint-ci fmt tidy vuln coverage coverage-check coverage-pkg-check e2e check fuzz fuzz-list bench cross imports interop interop-required interop-pinned interop-sc interop-sc-pinned dissector clean docs-check captures-fetch captures-extended captures-generate captures-report
+.PHONY: help test test-scws test-race frames chaos vet lint lint-ci fmt tidy vuln coverage coverage-check coverage-pkg-check coverpkg-check e2e check fuzz fuzz-list bench cross imports interop interop-required interop-pinned interop-sc interop-sc-pinned dissector clean docs-check captures-fetch captures-extended captures-generate captures-report
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_.-]+:.*## / {printf "%-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -74,6 +74,8 @@ vuln: ## Run govulncheck
 COVER_TEST_PKGS := $(shell go list ./... | grep -v '/examples/' | grep -v '/interop$$')
 COVER_GATE_PKGS := $(shell go list ./... | grep -v '/examples/' | grep -v '/interop$$' | grep -v '/e2e$$' | grep -v '/internal/fixtures$$' | grep -v '/internal/leak$$' | grep -v '/internal/sctest$$')
 COVERAGE_MIN ?= 90
+# The workflow whose coverpkg Codecov's upload uses (coverpkg-check).
+CI_WORKFLOW ?= .github/workflows/ci.yml
 # Per-package floor (TEST-012); needs the -coverpkg coverage.out of `make coverage`.
 COVER_PKG_MIN := 85
 
@@ -227,11 +229,20 @@ captures-generate: ## Rebuild the manifest, the committed captures and the golde
 captures-report: ## Rewrite testdata/captures/report/*.json from the golden suites
 	@BACNET_CAPTURE_REPORT=1 go test -count=1 -run '^TestCapture|^TestGolden|^TestCorpus' ./internal/capture/ ./client/ ./server/
 
+coverpkg-check: ## Check that ci.yml's coverpkg (Codecov) lists the packages of COVER_GATE_PKGS
+	@want="$$(printf '%s\n' $(COVER_GATE_PKGS) | sort)"; \
+	got="$$(sed -n '/coverpkg: >-/{n;p;}' $(CI_WORKFLOW) | tr -d ' ' | tr ',' '\n' | sort)"; \
+	if [ "$$want" != "$$got" ]; then \
+		echo "$(CI_WORKFLOW) coverpkg and COVER_GATE_PKGS differ in:"; \
+		printf '%s\n%s\n' "$$want" "$$got" | sort | uniq -u; \
+		exit 1; \
+	fi
+
 # The documents against the code (DOC-008): docsync, as docs-check.yml runs it.
 docs-check: ## Check that the documents agree with the code (docsync)
 	@go run github.com/otfabric/docsync@$(DOCSYNC_VERSION) check .
 
-check: fmt tidy vet lint lint-ci vuln test test-race frames coverage coverage-pkg-check imports test-scws docs-check ## Aggregate local release checks (includes CI linters)
+check: fmt tidy vet lint lint-ci vuln test test-race frames coverage coverage-pkg-check imports test-scws docs-check coverpkg-check ## Aggregate local release checks (includes CI linters)
 	@echo "check: ok"
 
 clean: ## Remove coverage artifacts and test cache
