@@ -95,6 +95,7 @@ func lateCases() []lateCase {
 				if err := h.dev.Add(o); err != nil {
 					t.Fatal(err)
 				}
+				idle() // the server has evaluated the new object
 				h.confirmed(1, apdu.ServiceAddListElement, mustEncode(t)(service.EncodeListElementRequest(service.ListElementRequest{
 					Object: lateList, Property: bacnet.PropertyReference{Identifier: bacnet.PropertySubordinateList},
 					Elements: []bacnet.Element{{Value: bacnet.UnsignedValue(1)}},
@@ -110,6 +111,7 @@ func lateCases() []lateCase {
 				if err := h.dev.Add(f); err != nil {
 					t.Fatal(err)
 				}
+				idle() // the server has evaluated the new object
 				h.confirmed(1, apdu.ServiceAtomicWriteFile, mustEncode(t)(service.EncodeAtomicWriteFile(service.AtomicWriteFileRequest{
 					File: lateFile, Access: service.FileAccessStream, StartPosition: -1, Data: []byte("+X")})))
 				return func() bool { return bytes.Equal(f.Data(), []byte("original")) }
@@ -124,6 +126,7 @@ func lateCases() []lateCase {
 				if err := h.dev.Add(o); err != nil {
 					t.Fatal(err)
 				}
+				idle() // the server has evaluated the new object
 				h.confirmed(1, apdu.ServiceDeleteObject, mustEncode(t)(service.EncodeDeleteObject(service.DeleteObjectRequest{Object: app2})))
 				return func() bool { _, ok := h.dev.Object(app2); return ok }
 			}},
@@ -186,9 +189,10 @@ func TestLateHookAllowAfterDeadline(t *testing.T) {
 	}
 }
 
-// C7: the hook calls Server.Close, then allows. Nothing is applied,
-// nothing is sent, and the diagnostic of the late result, reported once
-// Close has returned, is counted rather than delivered.
+// C7: the hook calls Server.Close, then allows. Close does not wait for
+// the hook that called it: the server stops waiting for it at once, and
+// counts it in Abandoned until it returns. Nothing is applied, nothing is
+// sent, and its late result is not looked at.
 func TestLateHookAllowAfterClose(t *testing.T) {
 	for _, tc := range lateCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -200,15 +204,19 @@ func TestLateHookAllowAfterClose(t *testing.T) {
 					}
 				})))
 				srv.Store(h.s)
+				// The server's first event detection has ended: what Close
+				// abandons is the hook alone.
+				idle()
 				unchanged := tc.send(t, h)
 				h.silent(time.Second)
 				if !unchanged() {
 					t.Fatal("the allow after Close was applied")
 				}
-				// The late-result diagnostic is reported once Close has
-				// returned: it is not delivered, and it is counted.
-				if h.lateDiagnostic(tc.hook, tc.uncertain, "closed") || h.s.ObservationsDropped() == 0 {
-					t.Fatalf("late-result diagnostic after Close: delivered %v, dropped %d", h.diagnostics("transaction"), h.s.ObservationsDropped())
+				if h.lateDiagnostic(tc.hook, tc.uncertain, "closed") {
+					t.Fatalf("late-result diagnostic after Close: delivered %v", h.diagnostics("transaction"))
+				}
+				if a := h.s.Abandoned(); a.Total != 1 || a.Running != 0 {
+					t.Fatalf("Abandoned %+v, want the hook counted once, returned", a)
 				}
 			})
 		})

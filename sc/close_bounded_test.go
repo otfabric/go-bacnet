@@ -384,11 +384,12 @@ func TestNothingDoneAfterAbandonment(t *testing.T) {
 	// it stopped waiting for.
 	abandon := func(t *testing.T, gr interface {
 		Go(func()) bool
+		Inline(func()) bool
 		Stop() bool
 		WaitFor(time.Duration) int
 	}) func() {
 		gate := make(chan struct{})
-		gr.Go(func() { <-gate })
+		gr.Go(func() { gr.Inline(func() { <-gate }) })
 		gr.Stop()
 		if n := gr.WaitFor(time.Second); n != 1 {
 			t.Fatalf("abandoned %d", n)
@@ -465,6 +466,74 @@ func TestNothingDoneAfterAbandonment(t *testing.T) {
 					t.Fatalf("%s: wrote %d messages", name, len(c.written))
 				}
 			}
+			// Abandoned before Close cancelled the hub's context (Close
+			// from the application's code abandons first): the Conn's
+			// methods are not called, the call not made is counted
+			// (Discarded), and nothing is reported.
+			var f facts
+			h.obs = observer{fn: f.observe}
+			h.ctx, h.cancel = context.WithCancel(context.Background())
+			defer h.cancel()
+			discarded := h.Abandoned().Discarded
+			notCalled := func(what string) {
+				t.Helper()
+				if got := h.Abandoned().Discarded; got != discarded+1 {
+					t.Fatalf("%s: Discarded %d, want %d", what, got, discarded+1)
+				}
+				discarded++
+			}
+			// serve: neither RemoteAddr nor the verification; the
+			// connection is aborted.
+			c = newStuckConn()
+			h.serve(c, ConnInfo{})
+			select {
+			case <-c.done:
+			default:
+				t.Fatal("serve: the connection is open")
+			}
+			notCalled("serve")
+			// await: nothing is read; the connection ends, not refused.
+			ac := newStuckConn()
+			p := newPeer(ac, ConnInfo{}, 1, time.Hour, &h.gr)
+			if h.await(p) {
+				t.Fatal("await: connected")
+			}
+			if err := p.reason(); err != nil {
+				t.Fatalf("await: ended with %v", err)
+			}
+			<-ac.done
+			notCalled("await")
+			// The closer, before and after Close cancelled the context:
+			// the connections waiting for it are left open, each counted
+			// (RefusedUnclosed).
+			h.refused = make(chan refusedConn, 3)
+			for _, closer := range []struct {
+				name string
+				run  func()
+			}{{"closeRefused", h.closeRefused}, {"drainRefused", h.drainRefused}} {
+				unclosed := h.RefusedUnclosed()
+				var conns []*stuckConn
+				for range cap(h.refused) {
+					c := newStuckConn()
+					conns = append(conns, c)
+					h.refused <- refusedConn{c: c}
+				}
+				closer.run()
+				for i, c := range conns {
+					select {
+					case <-c.done:
+						t.Fatalf("%s: connection %d aborted", closer.name, i)
+					default:
+					}
+				}
+				if got := h.RefusedUnclosed(); got != unclosed+uint64(len(conns)) || len(h.refused) != 0 {
+					t.Fatalf("%s: RefusedUnclosed %d, want %d; %d still waiting", closer.name, got, unclosed+uint64(len(conns)), len(h.refused))
+				}
+				notCalled(closer.name)
+			}
+			if len(f.l) != 0 {
+				t.Fatalf("facts %+v", f.l)
+			}
 		})
 	})
 }
@@ -489,5 +558,126 @@ func TestCloseTimeoutConfig(t *testing.T) {
 	hcfg.CloseTimeout = 0
 	if _, err := hcfg.normalize(); err != nil || hcfg.CloseTimeout != DefaultCloseTimeout {
 		t.Fatalf("HubConfig: %v, CloseTimeout %v", err, hcfg.CloseTimeout)
+	}
+}
+
+// Close while the application's code of a connection being established
+// (the node's Dialer, VerifyOptions.Revoked of the node or the hub) runs,
+// and returns within Close's bound: Close waits for it and returns once it
+// did. The connection is then closed, unverified or unanswered: nothing is
+// sent on it, it is not refused (FactRefused) or admitted, and nothing is
+// abandoned.
+func TestCloseDuringEstablishment(t *testing.T) {
+	// revokedOnce holds the second call of VerifyOptions.Revoked, the
+	// verification after the TLS handshake.
+	revokedOnce := func(g *gated) func(*x509.Certificate, *x509.Certificate) bool {
+		var calls atomic.Int32
+		return func(*x509.Certificate, *x509.Certificate) bool {
+			if calls.Add(1) == 2 {
+				g.hold()
+			}
+			return false
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// start starts a node or hub whose code named blocks on g. It
+		// returns its Close and Abandoned, and ended, which checks the end
+		// of the connection.
+		start func(t *testing.T, p pki, g *gated, f *facts) (close func() error, abandoned func() Abandonment, ended func(t *testing.T))
+	}{
+		{"node, the Dialer", func(t *testing.T, p pki, g *gated, f *facts) (func() error, func() Abandonment, func(*testing.T)) {
+			conn := newStuckConn()
+			var revoked atomic.Int32
+			cfg := boundedNodeConfig(p, dialerFunc(func(context.Context, DialRequest) (Conn, error) {
+				g.hold()
+				return conn, nil
+			}))
+			cfg.Verify.Revoked = func(*x509.Certificate, *x509.Certificate) bool { revoked.Add(1); return false }
+			cfg.Observer = f.observe
+			n := mustNode(t, cfg)
+			return n.Close, n.Abandoned, func(t *testing.T) {
+				<-conn.done
+				if conn.written != nil || revoked.Load() != 0 || n.LateConnections() != 0 {
+					t.Fatalf("%d messages written, Revoked called %d times, %d late connections", len(conn.written), revoked.Load(), n.LateConnections())
+				}
+			}
+		}},
+		{"node, VerifyOptions.Revoked", func(t *testing.T, p pki, g *gated, f *facts) (func() error, func() Abandonment, func(*testing.T)) {
+			hub, d := newScript(t, p.hubTLS())
+			cfg := boundedNodeConfig(p, d)
+			cfg.Verify.Revoked = revokedOnce(g)
+			cfg.Observer = f.observe
+			n := mustNode(t, cfg)
+			a := hub.next()
+			return n.Close, n.Abandoned, func(t *testing.T) {
+				<-a.conn.Closed()
+				if b, err := a.conn.ReadMessage(context.Background()); err == nil {
+					t.Fatalf("message % X sent", b)
+				}
+			}
+		}},
+		{"hub, VerifyOptions.Revoked", func(t *testing.T, p pki, g *gated, f *facts) (func() error, func() Abandonment, func(*testing.T)) {
+			l := newPipeListener()
+			cfg := boundedHubConfig(p, l)
+			cfg.Verify.Revoked = revokedOnce(g)
+			cfg.Observer = f.observe
+			h := mustHub(t, cfg)
+			ncfg, _ := testTLS(p.nodeTLS())
+			c, err := l.dial(ncfg, SubprotocolHub)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return h.Close, h.Abandoned, func(t *testing.T) {
+				<-c.Closed()
+				if b, err := c.ReadMessage(context.Background()); err == nil {
+					t.Fatalf("message % X sent", b)
+				}
+				if conns := h.Connections(); len(conns) != 0 {
+					t.Fatalf("connections %+v", conns)
+				}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := newGated()
+				var f facts
+				closeFn, abandoned, ended := tc.start(t, newPKI(t), g, &f)
+				<-g.entered
+				type result struct {
+					err error
+					d   time.Duration
+				}
+				closed := make(chan result, 1)
+				go func() {
+					start := time.Now()
+					err := closeFn()
+					closed <- result{err, time.Since(start)}
+				}()
+				synctest.Wait()
+				select {
+				case r := <-closed:
+					t.Fatalf("Close returned (%v) while the code ran", r.err)
+				default:
+				}
+				close(g.release)
+				if r := <-closed; r.err != nil || r.d != 0 {
+					t.Fatalf("Close: %v after %v, want nil once the code returned, at once", r.err, r.d)
+				}
+				g.closed.Store(true)
+				ended(t)
+				if got := abandoned(); got != (Abandonment{}) {
+					t.Fatalf("Abandoned %+v, want none", got)
+				}
+				if r, a := f.of(FactRefused), f.of(FactAdmitted); len(r) != 0 || len(a) != 0 {
+					t.Fatalf("refused %+v, admitted %+v", r, a)
+				}
+				synctest.Wait()
+				if left := libraryGoroutines(); left != "" || g.late.Load() != 0 {
+					t.Fatalf("%d late calls; goroutines of package sc after Close:\n%s", g.late.Load(), left)
+				}
+			})
+		})
 	}
 }

@@ -5,6 +5,7 @@ package sc
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"runtime"
@@ -16,7 +17,7 @@ import (
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/internal/bvlcsc"
-	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/group"
 	"github.com/otfabric/go-bacnet/internal/lane"
 )
 
@@ -151,8 +152,8 @@ func TestHubAdmitBoundedByConnectWait(t *testing.T) {
 		write(t, c, connectRequest(vmacA, uuidN(1)))
 		<-entered
 		<-c.Closed()
-		if d := time.Since(start); d != DefaultConnectWait {
-			t.Fatalf("refused after %v, want %v", d, DefaultConnectWait)
+		if d := time.Since(start); d != DefaultConnectWait+callGrace {
+			t.Fatalf("refused after %v, want %v", d, DefaultConnectWait+callGrace)
 		}
 		synctest.Wait()
 		if r := f.of(FactRefused); len(r) != 1 || !errors.Is(r[0].Err, ErrRefused) || !errors.Is(r[0].Err, context.DeadlineExceeded) {
@@ -176,6 +177,63 @@ func TestHubAdmitBoundedByConnectWait(t *testing.T) {
 		}
 		if len(f.of(FactAdmitted)) != 1 {
 			t.Fatalf("admitted %+v", f.of(FactAdmitted))
+		}
+		done := b.answerClose()
+		_ = h.Close()
+		<-done
+	})
+}
+
+// VerifyOptions.Revoked that does not return after the handshake refuses
+// the hub's connection at the connect wait timeout, and callGrace: the
+// connection is closed, refused (FactRefused, ErrPeerCertificate) and its
+// slot freed; the call is counted in Abandoned until it returns, and what
+// it reports then changes nothing. Before, the hub waited for it until
+// Close.
+func TestHubRevokedBoundedByConnectWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPKI(t)
+		l := newPipeListener()
+		gate, entered := make(chan struct{}), make(chan struct{})
+		var f facts
+		cfg := hubConfig(p, l, &f)
+		cfg.MaxConnections = 1
+		var calls atomic.Int32
+		cfg.Verify.Revoked = func(*x509.Certificate, *x509.Certificate) bool {
+			if calls.Add(1) == 2 { // the first is in the TLS handshake
+				close(entered)
+				<-gate
+			}
+			return false
+		}
+		h := mustHub(t, cfg)
+		ncfg, _ := testTLS(p.nodeTLS())
+		c, err := l.dial(ncfg, SubprotocolHub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-entered
+		start := time.Now()
+		<-c.Closed()
+		if d := time.Since(start); d != DefaultConnectWait+callGrace {
+			t.Fatalf("refused after %v, want %v", d, DefaultConnectWait+callGrace)
+		}
+		synctest.Wait()
+		if r := f.of(FactRefused); len(r) != 1 || !errors.Is(r[0].Err, ErrPeerCertificate) {
+			t.Fatalf("refused %+v", r)
+		}
+		if got := h.Abandoned(); got != (Abandonment{Running: 1, Total: 1}) {
+			t.Fatalf("Abandoned %+v", got)
+		}
+		// The slot is free while Revoked still runs.
+		b := mustJoin(t, l, p, vmacB, uuidN(2))
+		close(gate)
+		synctest.Wait()
+		if got := h.Abandoned(); got != (Abandonment{Total: 1}) {
+			t.Fatalf("after Revoked returned: Abandoned %+v", got)
+		}
+		if conns := h.Connections(); len(conns) != 1 || conns[0].PeerVMAC != vmacB {
+			t.Fatalf("connections %+v", conns)
 		}
 		done := b.answerClose()
 		_ = h.Close()
@@ -269,6 +327,83 @@ func TestNodeRevokedThatDoesNotReturnRefuses(t *testing.T) {
 				closeNode(t, n, b.conn)
 			})
 		})
+	}
+}
+
+// endingConn is a Conn whose ReadMessage is passed to end before it reads.
+type endingConn struct {
+	Conn
+	end func(method string)
+}
+
+func (c endingConn) ReadMessage(ctx context.Context) ([]byte, error) {
+	c.end("ReadMessage")
+	return c.Conn.ReadMessage(ctx)
+}
+
+func (c endingConn) RemoteAddr() string {
+	c.end("RemoteAddr")
+	return c.Conn.RemoteAddr()
+}
+
+func (c endingConn) ConnectionState() tls.ConnectionState {
+	c.end("ConnectionState")
+	return c.Conn.ConnectionState()
+}
+
+// The node's Dialer, a Conn method the verification needs (RemoteAddr,
+// ConnectionState), or the Conn's ReadMessage of the Connect-Accept, that
+// does not return (a panic, runtime.Goexit) refuses the connection
+// (FactRefused, saying which code and how it ended); the connection
+// opened is closed, and the node goes on connecting.
+func TestNodeConnectorCodeThatDoesNotReturnRefuses(t *testing.T) {
+	for _, method := range []string{"Dial", "RemoteAddr", "ConnectionState", "ReadMessage"} {
+		for _, e := range endings {
+			t.Run(method+"/"+e.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					p := newPKI(t)
+					hub, d := newScript(t, p.hubTLS())
+					var once sync.Once
+					// end ends the first call of method without returning.
+					end := func(name string) {
+						first := false
+						if name == method {
+							once.Do(func() { first = true })
+						}
+						if first {
+							e.end()
+						}
+					}
+					var f facts
+					cfg := nodeConfig(p, dialerFunc(func(ctx context.Context, r DialRequest) (Conn, error) {
+						end("Dial")
+						c, err := d.Dial(ctx, r)
+						if err != nil {
+							return nil, err
+						}
+						return endingConn{Conn: c, end: end}, nil
+					}), &f)
+					n := mustNode(t, cfg)
+					if method != "Dial" {
+						a := hub.next()
+						<-a.conn.Closed() // the connection opened is closed
+					}
+					b := hub.next() // the node connects again
+					accept(t, b.conn)
+					if err := n.WaitConnected(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+					who := map[string]string{"Dial": "the Dialer", "RemoteAddr": "the Dialer", "ConnectionState": "the Dialer", "ReadMessage": "the Conn's ReadMessage"}[method]
+					how := map[string]string{"panic": "revocation check", "Goexit": "runtime.Goexit"}[e.name]
+					want := "sc: " + who + " did not return: " + how
+					if r := f.of(FactRefused); len(r) != 1 || r[0].Err == nil || r[0].Err.Error() != want {
+						t.Fatalf("refused %+v, want one: %q", r, want)
+					}
+					closeNode(t, n, b.conn)
+				})
+			})
+		}
 	}
 }
 
@@ -446,17 +581,18 @@ func TestCloseDeliversObservedFacts(t *testing.T) {
 }
 
 // Without an Observer nothing is queued or dropped; an observer whose
-// delivery goroutine cannot start (its group already stopped) does not
+// delivery goroutine cannot start (its group already abandoned) does not
 // hold up Close.
 func TestObserverWithoutDelivery(t *testing.T) {
-	var g goid.Group
+	var g group.Group
 	if o := newObserver(nil, &g); o.dropped() != 0 {
 		t.Fatal("dropped without an observer")
 	}
 	g.Stop()
+	g.Abandon()
 	o := newObserver(func(Fact) {}, &g)
 	o.start()
-	o.wait(time.Second, false)
+	o.wait(time.Second)
 	select {
 	case <-o.tail.done:
 	default:

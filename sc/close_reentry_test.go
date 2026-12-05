@@ -14,7 +14,7 @@ import (
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/internal/bvlcsc"
-	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/group"
 )
 
 // Rows C4 and L1 to L3 of the lifecycle and callback evidence (TESTING.md)
@@ -366,7 +366,7 @@ func (a *oneConn) Addr() string { return "one" }
 // have done is done at once, without a Disconnect-Request.
 func TestNothingStartedAfterClose(t *testing.T) {
 	t.Run("writer", func(t *testing.T) {
-		var g goid.Group
+		var g group.Group
 		g.Stop()
 		p := newPeer(newStuckConn(), ConnInfo{}, 1, time.Hour, &g)
 		select {

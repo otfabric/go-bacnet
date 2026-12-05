@@ -16,7 +16,8 @@ import (
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/internal/bvlcsc"
-	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/group"
+	"github.com/otfabric/go-bacnet/internal/guard"
 )
 
 // Defaults of a HubConfig.
@@ -184,11 +185,11 @@ type Hub struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	// gr counts the hub's goroutines: the accept loop, each connection's
-	// serve goroutine, reader, idle timer and writer, and those that end
-	// a replaced connection. Close waits for them, but for the one it is
-	// called on.
-	gr    goid.Group
+	// gr counts the hub's goroutines: the accept loop, the closer of
+	// refused connections, each connection's serve goroutine, reader, idle
+	// timer and writer, and those that end a replaced connection. Close
+	// waits for them.
+	gr    group.Group
 	slots chan struct{}
 	ids   atomic.Uint64
 	msgID atomic.Uint32
@@ -196,11 +197,23 @@ type Hub struct {
 	mu     sync.Mutex
 	byVMAC map[VMAC]*peer
 	byUUID map[DeviceUUID]*peer
-	// owner is the connection each serve goroutine runs, by its share of
-	// gr: Close called on that goroutine ends the connection, which the
-	// goroutine would end.
-	owner map[*goid.Share]*peer
+
+	// refused holds the connections over MaxConnections, which the closer
+	// (closeRefused) aborts, so that the accept loop calls none of a
+	// Conn's methods; unclosed counts those it could not take.
+	refused  chan refusedConn
+	unclosed atomic.Uint64
 }
+
+// refusedConn is a connection over MaxConnections, waiting for the closer.
+type refusedConn struct {
+	c    Conn
+	info ConnInfo
+}
+
+// RefusedQueue bounds the connections over HubConfig.MaxConnections that
+// wait for the hub's closer, which aborts them one at a time.
+const RefusedQueue = 64
 
 // NewHub starts a hub function: it validates cfg, starts listening and
 // accepts connections until Close.
@@ -215,19 +228,20 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Hub{
-		cfg:    cfg,
-		roots:  tlsCfg.RootCAs,
-		now:    clock(tlsCfg.Time),
-		acc:    acc,
-		ctx:    ctx,
-		cancel: cancel,
-		slots:  make(chan struct{}, cfg.MaxConnections),
-		byVMAC: map[VMAC]*peer{},
-		byUUID: map[DeviceUUID]*peer{},
-		owner:  map[*goid.Share]*peer{},
+		cfg:     cfg,
+		roots:   tlsCfg.RootCAs,
+		now:     clock(tlsCfg.Time),
+		acc:     acc,
+		ctx:     ctx,
+		cancel:  cancel,
+		slots:   make(chan struct{}, cfg.MaxConnections),
+		byVMAC:  map[VMAC]*peer{},
+		byUUID:  map[DeviceUUID]*peer{},
+		refused: make(chan refusedConn, RefusedQueue),
 	}
 	h.obs = newObserver(cfg.Observer, &h.gr)
 	h.obs.start()
+	h.gr.Go(h.closeRefused)
 	h.gr.Go(h.accept)
 	return h, nil
 }
@@ -266,31 +280,34 @@ func (h *Hub) Connections() []ConnInfo {
 // waiting for at the connect wait timeout is such a goroutine too.
 //
 // Close may be called from the application's code that the hub runs: Admit,
-// the Observer, the Conn or VerifyOptions.Revoked. It then waits for every
-// goroutine of the hub but the one it was called on, and returns. That
-// goroutine ends by itself once the code that called Close returns.
+// the Observer, the Acceptor, the Conn or VerifyOptions.Revoked. It then
+// does not wait for the application's code in progress, the code that
+// called it included: it abandons it at once, as at its bound, counted in
+// Abandoned. The hub connections end at once, without a
+// Disconnect-Request, and the facts still queued are not delivered. Close
+// recognises such code by the library's function that called it on the
+// stack, whichever node or hub called it: a Close called there of another
+// hub abandons that hub's code at once as well. Called from a goroutine
+// that code started, Close waits as from any other goroutine, within its
+// bound.
 func (h *Hub) Close() error {
-	// On one of the hub's own goroutines: give its count back first, so
-	// that the wait below (in this call or in a Close that is already
-	// waiting) does not include it.
-	sh := h.gr.Release()
-	if sh != nil {
-		// Called on a serve goroutine, which cannot disconnect while it
-		// waits for this call: its connection ends at once, without a
-		// Disconnect-Request.
-		h.mu.Lock()
-		p := h.owner[sh]
-		h.mu.Unlock()
-		if p != nil {
-			p.end(nil)
-		}
+	if guard.OnCallback() {
+		// The code that called Close is not waited for, nor any other
+		// the hub runs.
+		h.gr.Abandon()
 	}
 	h.gr.Stop()
 	h.cancel()
 	err := h.acc.Close()
-	h.obs.wait(h.cfg.DisconnectWait+h.cfg.CloseTimeout, h.obs.onTail(sh))
+	h.obs.wait(h.cfg.DisconnectWait + h.cfg.CloseTimeout)
 	return err
 }
+
+// RefusedUnclosed returns how many connections over MaxConnections the hub
+// left open: its closer had RefusedQueue of them waiting, because a Conn's
+// RemoteAddr or Abort did not return, or Close had begun. Each was
+// reported as a FactLimit without its remote address.
+func (h *Hub) RefusedUnclosed() uint64 { return h.unclosed.Load() }
 
 // ObservationsDropped returns how many facts the hub dropped because the
 // Observer's queue was full (see HubConfig.Observer).
@@ -298,22 +315,22 @@ func (h *Hub) ObservationsDropped() uint64 { return h.obs.dropped() }
 
 func (h *Hub) nextMsgID() uint16 { return uint16(h.msgID.Add(1)) }
 
-// accept accepts connections until the hub is closed.
+// accept accepts connections until the hub is closed. The Acceptor's
+// Accept is the only application code it runs: a connection over
+// MaxConnections goes to the closer, and an admitted one to a serve
+// goroutine of its own, which reads its remote address.
 func (h *Hub) accept() {
 	for {
-		if h.gr.Abandoning() {
+		var c Conn
+		var err error
+		if !h.gr.Inline(func() { c, err = h.acc.Accept(h.ctx) }) || err != nil {
 			return
 		}
-		c, err := h.acc.Accept(h.ctx)
-		if err != nil {
-			return
-		}
-		info := ConnInfo{ID: h.ids.Add(1), Role: Accepting, RemoteAddr: c.RemoteAddr()}
+		info := ConnInfo{ID: h.ids.Add(1), Role: Accepting}
 		select {
 		case h.slots <- struct{}{}:
 		default:
-			c.Abort()
-			h.obs.observe(Fact{Kind: FactLimit, Conn: info, Err: ErrTooManyConnections})
+			h.refuse(c, info)
 			continue
 		}
 		if !h.gr.Go(func() {
@@ -322,7 +339,84 @@ func (h *Hub) accept() {
 		}) {
 			// Close has begun.
 			<-h.slots
-			c.Abort()
+			h.gr.Final(c.Abort)
+			return
+		}
+	}
+}
+
+// refuse hands a connection over MaxConnections to the closer, without
+// waiting. One the closer cannot take is left open, counted
+// (RefusedUnclosed) and reported at once.
+func (h *Hub) refuse(c Conn, info ConnInfo) {
+	select {
+	case h.refused <- refusedConn{c: c, info: info}:
+	default:
+		h.unclosed.Add(1)
+		h.obs.observe(Fact{Kind: FactLimit, Conn: info, Err: ErrTooManyConnections})
+	}
+}
+
+// closeRefused is the closer: it aborts the connections over
+// MaxConnections one at a time and reports each (FactLimit) with its
+// remote address, until Close; then it aborts those still waiting, and
+// ends. Once Close abandoned the hub's code, those left are counted in
+// RefusedUnclosed.
+func (h *Hub) closeRefused() {
+	for {
+		select {
+		case r := <-h.refused:
+			if !h.abortRefused(r) {
+				h.leaveRefused()
+				return
+			}
+		case <-h.ctx.Done():
+			h.drainRefused()
+			return
+		}
+	}
+}
+
+// drainRefused is the end of the closer, once Close has begun: it aborts
+// the connections still waiting for it, as closeRefused does, and returns
+// when none is left.
+func (h *Hub) drainRefused() {
+	for {
+		select {
+		case r := <-h.refused:
+			if !h.abortRefused(r) {
+				h.leaveRefused()
+				return
+			}
+		default:
+			return
+		}
+	}
+}
+
+// abortRefused aborts r's connection and reports it; false once Close
+// abandoned the hub's code, when it is not aborted.
+func (h *Hub) abortRefused(r refusedConn) bool {
+	ok := h.gr.Inline(func() {
+		r.info.RemoteAddr = r.c.RemoteAddr()
+		r.c.Abort()
+	})
+	if !ok {
+		h.unclosed.Add(1)
+		return false
+	}
+	h.obs.observe(Fact{Kind: FactLimit, Conn: r.info, Err: ErrTooManyConnections})
+	return true
+}
+
+// leaveRefused counts the connections left waiting for the closer once
+// Close abandoned the hub's code.
+func (h *Hub) leaveRefused() {
+	for {
+		select {
+		case <-h.refused:
+			h.unclosed.Add(1)
+		default:
 			return
 		}
 	}
@@ -332,36 +426,44 @@ func (h *Hub) accept() {
 // to its end.
 func (h *Hub) serve(c Conn, info ConnInfo) {
 	if h.ctx.Err() != nil {
-		c.Abort() // closed: not verified (VerifyOptions.Revoked)
+		h.gr.Final(c.Abort) // closed: not verified (VerifyOptions.Revoked)
 		return
 	}
-	cert, err := verifyConn(c, SubprotocolHub, h.roots, h.now, h.cfg.Verify, h.gr.Call)
+	var subprotocol string
+	var state tls.ConnectionState
+	if !h.gr.Inline(func() {
+		info.RemoteAddr = c.RemoteAddr()
+		subprotocol, state = c.Subprotocol(), c.ConnectionState()
+	}) {
+		h.gr.Final(c.Abort)
+		return
+	}
+	err := ErrSubprotocol
+	if subprotocol == SubprotocolHub {
+		// VerifyOptions.Revoked is waited for until the connect wait
+		// timeout and callGrace at most: one that has not returned by then
+		// refuses the connection, and is counted in Abandoned until it
+		// returns.
+		bound, cancel := context.WithTimeout(context.Background(), h.cfg.ConnectWait+callGrace)
+		err = verifyState(state, h.roots, h.now, h.cfg.Verify, func(f func()) guard.Result { return h.gr.CallWithin(bound.Done(), f) })
+		cancel()
+	}
 	if err != nil {
-		c.Abort()
+		h.gr.Final(c.Abort)
 		h.obs.observe(Fact{Kind: FactRefused, Conn: info, Err: err})
 		return
 	}
 	if h.ctx.Err() != nil {
-		c.Abort() // closed during the verification
+		h.gr.Final(c.Abort) // closed during the verification
 		return
 	}
-	info.PeerCertificate = cert
+	info.PeerCertificate = state.PeerCertificates[0]
 	p := newPeer(c, info, h.cfg.SendQueue, h.cfg.WriteTimeout, &h.gr)
-	if sh := h.gr.Current(); sh != nil {
-		h.mu.Lock()
-		h.owner[sh] = p
-		h.mu.Unlock()
-		defer func() {
-			h.mu.Lock()
-			delete(h.owner, sh)
-			h.mu.Unlock()
-		}()
-	}
 	if !h.await(p) {
 		return
 	}
 	if !h.gr.GoFrom(func() { h.idle(p) }) || !h.gr.GoFrom(func() { h.read(p) }) {
-		// Close was called on this goroutine: no Disconnect-Request.
+		// Close abandoned the hub's code: no Disconnect-Request.
 		p.end(nil)
 	}
 	select {
@@ -388,7 +490,12 @@ func (h *Hub) await(p *peer) bool {
 	ctx, cancel := context.WithTimeout(h.ctx, h.cfg.ConnectWait)
 	defer cancel()
 	for {
-		b, err := p.conn.ReadMessage(ctx)
+		b, err, ok := p.read(ctx)
+		if !ok {
+			// Close abandoned the hub's code.
+			p.fail(nil)
+			return false
+		}
 		if err != nil {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				err = ErrConnectWait
@@ -428,11 +535,12 @@ func (h *Hub) decide(ctx context.Context, info ConnInfo) error {
 	if h.cfg.Admit == nil {
 		return nil
 	}
-	// The wait for the decision ends at the connect wait timeout, not at
-	// Close: Close waits for it as for the hub's other application code.
+	// The wait for the decision ends callGrace after the connect wait
+	// timeout, not at Close: Close waits for it as for the hub's other
+	// application code.
 	var within <-chan struct{}
 	if d, ok := ctx.Deadline(); ok {
-		w, cancel := context.WithDeadline(context.WithoutCancel(ctx), d)
+		w, cancel := context.WithDeadline(context.WithoutCancel(ctx), d.Add(callGrace))
 		defer cancel()
 		within = w.Done()
 	}
@@ -543,9 +651,7 @@ func (h *Hub) disconnectFor(p *peer, reason error) {
 func (h *Hub) idle(p *peer) {
 	t := time.NewTimer(h.cfg.IdleTimeout)
 	defer t.Stop()
-	sh, abandoned := h.gr.Current(), h.gr.Done()
-	sh.Park()
-	defer sh.Unpark()
+	abandoned := h.gr.Done()
 	for {
 		select {
 		case <-p.ctx.Done():
@@ -570,8 +676,10 @@ func (h *Hub) read(p *peer) {
 			p.fail(nil)
 			return
 		}
-		b, err := p.conn.ReadMessage(p.ctx)
-		if err != nil {
+		b, err, ok := p.read(p.ctx)
+		if !ok || err != nil {
+			// Not ok: Close no longer waits, nothing was read (err is
+			// nil), and the connection ends at once.
 			p.fail(err)
 			return
 		}

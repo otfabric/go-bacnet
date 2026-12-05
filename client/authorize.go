@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/otfabric/go-bacnet"
@@ -13,7 +14,7 @@ import (
 	"github.com/otfabric/go-bacnet/bip"
 	"github.com/otfabric/go-bacnet/internal/clock"
 	"github.com/otfabric/go-bacnet/internal/diag"
-	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/group"
 	"github.com/otfabric/go-bacnet/internal/guard"
 	"github.com/otfabric/go-bacnet/npdu"
 )
@@ -54,6 +55,18 @@ import (
 // nil after its deadline or after Close. One that panics or calls
 // runtime.Goexit refuses (ErrDecisionFailed), and the decisions go on.
 // The Indication's Payload is a copy the Authorizer may keep or change.
+//
+// The deadline also bounds the client's wait: a decision that has not
+// returned 100 ms after it refuses its indication (ErrDecisionTimeout), whatever
+// the Authorizer does with its context. The client stops waiting for it,
+// counts it (Client.DecisionsOverrun, Abandoned) and reports a callback
+// diagnostic; its answer changes nothing. Until it returns, the client asks
+// the Authorizer nothing more and refuses each indication it reaches
+// (ErrDecisionBusy, Client.DecisionsSkipped), so that one decision that
+// does not return holds no more than one goroutine and leaves no
+// indication waiting past its deadline. A refusal for either is answered
+// as one for a full queue: an Abort out-of-resources for a confirmed
+// request.
 type Authorizer func(ctx context.Context, ind Indication) error
 
 // maxPendingDecisions is the number of indications that wait for the
@@ -154,6 +167,15 @@ var (
 	// while the most indications the client holds were waiting for the
 	// Authorizer; the Authorizer was not asked.
 	ErrDecisionQueueFull = errors.New("client: too many indications waiting for a decision")
+	// ErrDecisionTimeout is the refusal of a decision that had not
+	// returned by its context's deadline; the client stopped waiting for
+	// it (Authorizer).
+	// It wraps ErrLateDecision.
+	ErrDecisionTimeout = fmt.Errorf("%w: it did not return by its deadline", ErrLateDecision)
+	// ErrDecisionBusy is the refusal of an indication that reached the
+	// Authorizer while a decision that did not return in time still ran;
+	// the Authorizer was not asked.
+	ErrDecisionBusy = errors.New("client: a decision that did not return in time still runs")
 )
 
 // FactKind is the class of a Fact.
@@ -254,27 +276,68 @@ func (c *Client) decide(ind Indication, act func(), refuse func(error)) {
 	}
 }
 
+// decisionGrace is how long past the deadline of its context the client
+// waits for a decision (Authorizer): one that watches its context returns
+// within it, and its late answer is refused as such (ErrLateDecision).
+const decisionGrace = 100 * time.Millisecond
+
 // authorize asks the Authorizer about ind, which arrived at arrival, and
-// returns its decision: nil lets the client act on ind.
+// returns its decision: nil lets the client act on ind. It waits for the
+// decision until ind's deadline at most (Authorizer).
 func (c *Client) authorize(ind Indication, arrival time.Time) error {
 	left := arrival.Add(c.cfg.apduTimeout).Sub(c.clock.Now())
 	if left <= 0 || c.isClosed() {
 		return ErrLateDecision
 	}
+	if c.overrun.Load() {
+		c.decisionsSkipped.Add(1)
+		return ErrDecisionBusy
+	}
 	ctx, cancel := clock.ContextWithTimeout(context.Background(), c.clock, left)
 	defer cancel()
+	// The wait ends decisionGrace after the deadline: a decision that
+	// watches its context returns within it.
+	bound, boundCancel := clock.ContextWithTimeout(context.Background(), c.clock, left+decisionGrace)
+	defer boundCancel()
 	a := c.cfg.authorizer
-	var err error
-	r := c.gr.CallLive(func() { err = a(ctx, ind) })
+	// A decision whose wait ended before it started is not asked
+	// (group.Pending). aerr is read only once it returned.
+	var call group.Pending
+	var aerr error
+	r := c.gr.CallWithin(bound.Done(), func() { call.Run(func() { aerr = a(ctx, ind) }) })
 	switch {
+	case r.Abandoned && c.gr.Abandoning():
+		// Close stopped waiting: counted as abandoned.
+		return ErrLateDecision
+	case r.Abandoned:
+		// One that still runs holds the client's decisions until it
+		// returns (ErrDecisionBusy).
+		call.End(func() { c.overrun.Store(true) }, func() { c.overrun.Store(false) })
+		c.decisionsOverrun.Add(1)
+		c.diag.Report(diag.Event{
+			Kind:    diag.KindCallback,
+			Message: "Authorizer did not return within its deadline: the client asks it nothing more until it does",
+			Fields:  map[string]any{"callback": "Authorizer", "id": ind.ID, "kind": ind.Kind.String()},
+		})
+		return ErrDecisionTimeout
 	case !r.Returned:
 		c.callbackFailed("Authorizer", r)
-		err = ErrDecisionFailed
-	case err == nil && (ctx.Err() != nil || c.isClosed()):
-		err = ErrLateDecision
+		return ErrDecisionFailed
+	case aerr == nil && (ctx.Err() != nil || c.isClosed()):
+		return ErrLateDecision
 	}
-	return err
+	return aerr
 }
+
+// DecisionsOverrun returns how many decisions of the Authorizer did not
+// return by their deadline: the client refused their indications
+// (ErrDecisionTimeout) without waiting for them.
+func (c *Client) DecisionsOverrun() uint64 { return c.decisionsOverrun.Load() }
+
+// DecisionsSkipped returns how many indications the client refused
+// without asking the Authorizer, because a decision that did not return
+// by its deadline still ran (ErrDecisionBusy).
+func (c *Client) DecisionsSkipped() uint64 { return c.decisionsSkipped.Load() }
 
 // observeDecision queues the FactDecided of ind for the observer.
 func (c *Client) observeDecision(ind Indication, err error) {
@@ -285,20 +348,20 @@ func (c *Client) observeDecision(ind Indication, err error) {
 	ind.Payload = nil
 	c.obs.Submit(func(lostBefore uint64) {
 		f := Fact{Kind: FactDecided, Indication: ind, Err: err, LostBefore: lostBefore}
-		if r := c.gr.CallLive(func() { fn(f) }); !r.Returned {
+		if r := c.gr.Call(func() { fn(f) }); !r.Returned {
 			c.callbackFailed("observer", r)
 		}
 	})
 }
 
 // runHandler runs an application handler on a goroutine of its own
-// (goid.Group.CallLive): one that panics or calls runtime.Goexit is reported
+// (group.Group.Call): one that panics or calls runtime.Goexit is reported
 // with msg, and the calling goroutine (the handler queue, a dispatcher
 // worker) goes on.
 func (c *Client) runHandler(msg string, fn func()) { runHandler(c.diag, c.gr, msg, fn) }
 
-func runHandler(sink diag.Sink, gr *goid.Group, msg string, fn func()) {
-	if r := gr.CallLive(fn); !r.Returned && !r.Abandoned {
+func runHandler(sink diag.Sink, gr *group.Group, msg string, fn func()) {
+	if r := gr.Call(fn); !r.Returned && !r.Abandoned {
 		sink.Report(diag.Event{Kind: diag.KindUnexpectedAPDU, Message: msg, Fields: map[string]any{"panic": r.String()}})
 	}
 }
@@ -328,7 +391,7 @@ func (c *Client) refuseIndication(req *apdu.ConfirmedRequest, err error, src pac
 	var rj *bacnet.RejectError
 	var ab *bacnet.AbortError
 	switch {
-	case errors.Is(err, ErrDecisionQueueFull):
+	case errors.Is(err, ErrDecisionQueueFull), errors.Is(err, ErrDecisionTimeout), errors.Is(err, ErrDecisionBusy):
 		c.sendIndicationAbort(req.InvokeID, bacnet.AbortReasonOutOfResources, src)
 		return
 	case errors.As(err, &rj):

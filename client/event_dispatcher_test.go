@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/otfabric/go-bacnet/internal/diag"
-	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/group"
 	"github.com/otfabric/go-bacnet/service"
 )
 
@@ -20,7 +20,7 @@ func TestEventDispatcherOverflowDropNewest(t *testing.T) {
 			time.Sleep(30 * time.Millisecond)
 			got.Add(1)
 		},
-	}, diag.Discard{}, new(goid.Group))
+	}, diag.Discard{}, new(group.Group))
 	defer closeDispatcher(d)
 	d.publish(EventNotificationDelivery{Notification: service.EventNotification{ProcessIdentifier: 1}})
 	d.publish(EventNotificationDelivery{Notification: service.EventNotification{ProcessIdentifier: 2}})

@@ -147,17 +147,24 @@ func TestFairQueueIdleTakesAtOnce(t *testing.T) {
 			}()
 		}
 		synctest.Wait()
+		// Each push finds a goroutine waiting that has not taken a work
+		// yet, whichever of them has run meanwhile: both are queued
+		// whatever the share.
 		for i := range 2 {
 			if ok, over := q.push(src(1), i); !ok || over {
 				t.Fatalf("push %d with goroutines waiting: queued %v, over %v", i, ok, over)
 			}
 		}
-		if ok, over := q.push(src(1), 2); ok || !over {
-			t.Fatalf("push over the share with none waiting: queued %v, over %v", ok, over)
-		}
 		synctest.Wait()
 		if a, b := <-got, <-got; a+b != 1 {
 			t.Fatalf("taken %d and %d, want 0 and 1", a, b)
+		}
+		// None waits now: the source holds its share of one, then no more.
+		if ok, over := q.push(src(1), 2); !ok || over {
+			t.Fatalf("push within the share with none waiting: queued %v, over %v", ok, over)
+		}
+		if ok, over := q.push(src(1), 3); ok || !over {
+			t.Fatalf("push over the share with none waiting: queued %v, over %v", ok, over)
 		}
 	})
 }

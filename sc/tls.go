@@ -109,7 +109,13 @@ type VerifyOptions struct {
 	// the node or hub goes on as after any refusal. Nil: no revocation
 	// information. It is called during the handshake and after it, on a
 	// goroutine of its own, with copies of the certificates, and must
-	// return at once.
+	// return at once. One that does not is waited for until a bound, then
+	// refuses the connection and is counted in the node's or hub's
+	// Abandoned until it returns: after the handshake, the connect wait
+	// timeout (ConnectWait); in the node's handshake, the same, since the
+	// whole opening of the connection is bounded by it; in the hub's
+	// handshake, the listener's handshake timeout (scws HandshakeTimeout),
+	// which counts it in the listener's statistics.
 	Revoked func(peer, issuer *x509.Certificate) bool
 }
 

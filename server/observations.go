@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/otfabric/go-bacnet/internal/diag"
-	"github.com/otfabric/go-bacnet/internal/goid"
 	"github.com/otfabric/go-bacnet/internal/lane"
 )
 
@@ -60,16 +59,9 @@ func (s *Server) startObservations() {
 }
 
 // deliveryCall runs fn, the application's code an observation is delivered
-// to, on a goroutine of its own that Close stops waiting for at its bound,
-// and notes that goroutine so that a Close called from it does not wait
-// for the delivery goroutine.
+// to, on a goroutine of its own that Close stops waiting for at its bound.
 func (s *Server) deliveryCall(fn func()) (r callResult) {
-	g := s.gr.Call(func() {
-		id := goid.ID()
-		s.delivering.Store(id)
-		defer s.delivering.CompareAndSwap(id, 0)
-		fn()
-	})
+	g := s.gr.Call(fn)
 	return callResult{returned: g.Returned, abandoned: g.Abandoned, how: g.String(), stack: g.Stack}
 }
 
@@ -87,15 +79,16 @@ func (r callResult) failed() bool { return !r.returned && !r.abandoned }
 
 // closeObservations ends the delivery of facts and diagnostics once the
 // server's other goroutines have stopped: what is queued is delivered
-// until deadline, and what is left then is dropped. Called from the
-// delivery itself (an observer or the diagnostic function calling Close),
-// nothing more is delivered.
+// until deadline, and what is left then is dropped. Once Close abandoned
+// the server's code (called from that code), nothing more is delivered.
 func (s *Server) closeObservations(deadline time.Time) {
 	if s.lane == nil {
 		return
 	}
-	if id := goid.ID(); id != 0 && s.delivering.Load() == id {
+	if s.gr.Abandoning() {
 		s.lane.Discard()
+		s.lane.Close()
+		<-s.laneDone
 		return
 	}
 	s.lane.Close()

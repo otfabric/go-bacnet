@@ -191,6 +191,9 @@ func TestCloseAbandonsApplicationCode(t *testing.T) {
 				idle()
 				trigger()
 				within(t, entered, 30*time.Second, "the application's code is called")
+				// What the server sends besides, such as the answer of the
+				// request whose fact the observer holds, is sent before Close.
+				idle()
 				sent := len(h.tr.Outbox())
 				start := time.Now()
 				closed := make(chan error, 1)
@@ -201,6 +204,9 @@ func TestCloseAbandonsApplicationCode(t *testing.T) {
 				if d := time.Since(start); d != testCloseTimeout {
 					t.Fatalf("Close returned after %v, want the close timeout %v", d, testCloseTimeout)
 				}
+				// The goroutine that waited for the code ends at once: what
+				// stays is the code itself.
+				idle()
 				if a := h.s.Abandoned(); a.Running != 1 || a.Total != 1 {
 					t.Fatalf("Abandoned after Close: %+v, want 1 running of 1", a)
 				}
@@ -306,6 +312,32 @@ func TestPanicValueDescribedWithoutApplicationCode(t *testing.T) {
 		d := h.diagnostics("callback")
 		if len(d) != 1 || d[0].Fields["value"] != "panic value of type server.panicValue" {
 			t.Fatalf("callback diagnostics: %+v", d)
+		}
+	})
+}
+
+// Once Close has abandoned the server's code, nothing more is sent. A
+// Close from a hook abandons first: the worker that waited for the hook
+// goes on before Close has marked the server closed and closed the
+// transport, and does not answer its request. The hook abandons as such a
+// Close does and holds that moment open.
+func TestNothingSentOnceAbandoned(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		defer close(gate)
+		var srv atomic.Pointer[Server]
+		h := newHarness(t, WithHooks(Hooks{BeforeWrite: func(context.Context, bacnet.ObjectIdentifier, object.Write) error {
+			srv.Load().gr.Abandon()
+			<-gate
+			return nil
+		}}))
+		srv.Store(h.s)
+		idle()
+		sent := len(h.tr.Outbox())
+		h.confirmed(1, apdu.ServiceWriteProperty, writeOf(t, av1, 5))
+		idle()
+		if n := len(h.tr.Outbox()) - sent; n != 0 {
+			t.Fatalf("%d packets sent once Close abandoned the server's code", n)
 		}
 	})
 }

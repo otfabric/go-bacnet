@@ -83,7 +83,8 @@ func (s *Server) callBounded(bound <-chan struct{}, src netip.Prefix, name strin
 	// state: 0 while fn runs, 1 once it returned, 2 once the server went on
 	// without it, counted in overruns until it returns.
 	var state atomic.Int32
-	r := s.gr.CallWithin(bound, func() {
+	// Called within guard: the goroutine is inside the group's Inline.
+	r := s.gr.CallInlineWithin(bound, func() {
 		defer func() {
 			if state.Swap(1) == 2 {
 				s.overrun.mu.Lock()

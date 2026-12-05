@@ -4,6 +4,77 @@ What an application changes when it moves to a release with `### Breaking`
 notes in [RELEASE.md](../RELEASE.md). Releases without such notes need no
 change.
 
+## v0.24.0 to v0.25.0
+
+### `WithSourceWorkers` is capped at all workers but one
+
+One source's requests run on at most `workers-1` workers, and on at least
+one. In v0.24.0, `WithSourceWorkers(n)` with `n` at or above the number of
+workers let one source take every worker, as in v0.23.0. Now at least one
+worker always stays for the other sources, so a source whose hooks or
+decisions are slow cannot delay every other source's requests to their
+deadline. There is no option to take every worker any more.
+
+With a single worker (`WithWorkers(1, queue)`) the share is 1, and that worker
+serves the sources in turn: another source's request waits for the request
+that runs and one more of each source whose turn came first, not behind one
+source's whole queue.
+
+An application that set `WithSourceWorkers` to the number of workers so that
+one source, such as a gateway, could run that many requests at once adds one
+worker:
+
+```go
+srv, err := server.New(dev,
+	server.WithWorkers(17, 64),
+	server.WithSourceWorkers(16), // 16 for the gateway, 1 left for the others
+)
+```
+
+### The client's `Authorizer` is bounded by the indication's deadline
+
+The client waits for a decision for 100 ms past its context's deadline at
+most. That deadline is the APDU timeout from the indication's arrival. A
+decision that has not returned by then refuses its indication
+(`ErrDecisionTimeout`). Until it returns, every indication is refused
+without asking (`ErrDecisionBusy`).
+
+An `Authorizer` that consults a slow source should answer from what it
+already holds, or watch `ctx` and return when it ends; its refusal is then
+`ErrLateDecision`. `Client.DecisionsOverrun` and `Client.DecisionsSkipped`
+count the decisions that did not return and the indications refused
+meanwhile.
+
+### BACnet/SC: the Dialer, the Conn and `Revoked` are bounded by `ConnectWait`
+
+A node opens and verifies a hub connection within `ConnectWait`, plus 100 ms
+for code that watches its context. The hub verifies a connection after the
+handshake within the same bound. Code that has not returned by then refuses
+the connection, and is counted in `Abandoned` until it returns. While such
+code of the node still runs, the node opens no connection
+(`ErrConnectorBusy`).
+
+A Dialer or Conn should watch the context it is given. `VerifyOptions.Revoked`
+should answer from what the application already knows, not by fetching.
+
+### `Close` from a callback abandons the callbacks at once
+
+`Close` called from the application's code that a server, client, node or hub
+runs abandons that code at once and returns. It no longer waits for the
+other goroutines, and the facts and diagnostics still queued are not
+delivered.
+
+An application that needs them delivered calls `Close` from a goroutine of
+its own:
+
+```go
+cfg.Observer = func(f sc.Fact) {
+	if f.Kind == sc.FactClosed {
+		go node.Close() // not from the callback: Close waits within its bound
+	}
+}
+```
+
 ## v0.23.0 to v0.24.0
 
 ### One source's requests run on an eighth of the workers at most
@@ -15,19 +86,19 @@ or its IPv6 /64. The source's other requests wait in the queue.
 
 A client that sends several requests at once from one address now has them
 run one after the other. This includes a router, or the nodes behind one
-NAT address. To let one source use more workers, raise the share. Setting it
-to the number of workers restores the v0.23.0 behaviour, in which one source
-whose hooks or decisions are slow delays every other source's requests:
+NAT address. To let one source use more workers, raise the share with
+`WithSourceWorkers`:
 
 ```go
 srv, err := server.New(dev,
 	server.WithWorkers(16, 64),
-	server.WithSourceWorkers(16), // as v0.23.0: one source may take every worker
+	server.WithSourceWorkers(4), // one source runs on 4 of the 16 workers at most
 )
 ```
 
-`WithSourceWorkers(2)` with `WithWorkers(16, 64)` keeps the share but lets
-each source run two requests at a time.
+From v0.25.0, `WithSourceWorkers` is capped at all workers but one. In
+v0.24.0 a value of the number of workers let one source take every worker,
+as in v0.23.0; see [v0.24.0 to v0.25.0](#v0240-to-v0250).
 
 ### Hooks and decisions are bounded by the request's deadline
 

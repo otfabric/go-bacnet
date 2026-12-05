@@ -175,7 +175,11 @@ and the hub:
   for the check when the status is known and makes its upkeep a local
   matter; the application reports what it knows through
   `sc.VerifyOptions.Revoked`, and a certificate it reports revoked is
-  refused.
+  refused. `Revoked` must answer from what the application already knows:
+  one that does not return refuses the connection at a bound (the connect
+  wait timeout, or in the hub's TLS handshake the listener's handshake
+  timeout) and is counted as abandoned until it returns, so a slow
+  revocation source refuses connections rather than admitting them.
 - The default verification (`sc.BACnetSCValidation`, 135-2024 AB.7.4,
   printed pp. 1488-1489) checks the peer's operational certificate: well
   formed, valid at the current time, not revoked when known, and directly

@@ -1,5 +1,95 @@
 # go-bacnet Releases
 
+## v0.25.0
+
+**Date:** 2026-12-05
+**Previous release:** v0.24.0
+
+Requires **Go 1.26+**. Interop pins unchanged. A minor release that bounds the rest of the application's code that the client and BACnet/SC wait for, and lets `Close` recognise the application's code that called it without goroutine identifiers. In particular:
+
+- the client's `Authorizer`;
+- a BACnet/SC node's Dialer, its Conn and `VerifyOptions.Revoked` while it connects;
+- the hub's `VerifyOptions.Revoked` after the handshake, and the abort of connections over `MaxConnections`;
+- one source's share of the server's workers, which leaves at least one worker to the others.
+
+`scws` is unchanged.
+
+Consumers in otfabric:
+
+- **bacnetctl** sets no client `Authorizer`, `Admit` or `Revoked`, uses `scws.Dialer`, and calls no `Close` from a callback.
+- **bacnet-interop `own/go-bacnet`** sets none of these.
+
+Neither needs a code change.
+
+### Breaking
+
+- **`WithSourceWorkers` is capped at all workers but one.** Up to v0.24.0 a value of the number of workers or more let one source's requests run on every worker, as in v0.23.0; a source whose hooks or decisions were slow then delayed every other source's requests up to their deadline. Now one source runs on at most `workers-1` workers (at least one), so a worker always stays for the other sources; with a single worker (`WithWorkers(1, queue)`) the share is 1 and that worker serves the sources in turn. Who notices: an application that set `WithSourceWorkers` to the number of workers so that one source could run that many requests at once. Migration: add a worker (`WithWorkers(n+1, queue)`, `WithSourceWorkers(n)`); see [docs/upgrading.md](docs/upgrading.md#v0240-to-v0250).
+- **The client waits for a decision of the `Authorizer` until its deadline, and 100 ms, at most.** Up to v0.24.0 the client waited for each decision until it returned, so a decision that did not return held every indication behind it. Now:
+  - A decision that has not returned 100 ms after its context's deadline (the APDU timeout from the indication's arrival) refuses its indication with `ErrDecisionTimeout`, which wraps `ErrLateDecision`. It is counted in `Client.DecisionsOverrun` and `Abandoned`, and reported as a `callback` diagnostic.
+  - Until it returns, the client asks the `Authorizer` nothing more and refuses each indication with `ErrDecisionBusy`, counted in `Client.DecisionsSkipped`.
+  - A confirmed request refused either way is answered with an Abort out-of-resources.
+
+  Who notices: an `Authorizer` that takes longer than the APDU timeout.
+- **A BACnet/SC node's connection is opened and verified within the connect wait timeout.** Up to v0.24.0 the connector waited for the Dialer, the Conn's methods and `VerifyOptions.Revoked` until they returned. Now:
+  - They run on goroutines of their own. The node waits for the opening and verification together, and for each read of the Connect-Accept, for `ConnectWait` and 100 ms at most.
+  - One that has not returned by then refuses the connection and is counted in `Abandoned` until it returns. While it runs, the connector opens no connection (`ErrConnectorBusy`).
+  - A connection the Dialer returns after the node stopped waiting is aborted (`Node.LateConnections`).
+  - A refused connection's `Close` or `Abort` is waited for within `ConnectWait`.
+
+  Who notices: a Dialer or Conn that does not watch its context, and a slow `Revoked`.
+- **The hub waits for `VerifyOptions.Revoked` after the handshake for `ConnectWait` and 100 ms at most.** Up to v0.24.0 it waited until `Revoked` returned, or until `Close`. Now one that has not returned by then refuses the connection (`FactRefused` with `ErrPeerCertificate`), frees its slot, and is counted in `Abandoned` until it returns. The wait for `Admit` also ends 100 ms after its context's deadline, no longer exactly at it. Who notices: a slow `Revoked`.
+- **The hub aborts the connections over `MaxConnections` on a closer of its own.** Up to v0.24.0 the accept loop read their remote address and aborted them itself. Now the accept loop hands them to a closer, which aborts them one at a time and reports each `FactLimit`. When `RefusedQueue` (64) of them already wait, the next one is left open, counted (`Hub.RefusedUnclosed`) and reported without its remote address. Who notices: an application that reads the remote address of such a `FactLimit`.
+- **`Close` called from the application's code abandons that code at once.** This applies to the server, the client, a BACnet/SC node and a hub. Up to v0.24.0 such a `Close` waited for every goroutine but the one it was called on. Now:
+  - It does not wait for the application's code in progress, the code that called it included. It abandons it at once, counted in `Abandoned`, and does not deliver the facts and diagnostics still queued.
+  - It recognises such code by the library's function that called it on the stack, whichever component that is: a `Close` of another component called there abandons that component's code at once as well.
+  - What a hook that called `Close` returns afterwards is not looked at.
+  - Nothing more is sent once it abandoned that code: the request or indication whose code called `Close` is not answered.
+
+  Who notices: an application that calls `Close` from a callback and expects the queued facts to be delivered.
+
+### Added
+
+- `client.ErrDecisionTimeout`, `client.ErrDecisionBusy`, `Client.DecisionsOverrun`, `Client.DecisionsSkipped`.
+- `sc.ErrConnectorBusy`, `Node.LateConnections`, `sc.RefusedQueue`, `Hub.RefusedUnclosed`.
+- `make frames` (part of `make check`): the tests of `Close` called from the application's code, built without inlining and without optimisations.
+
+### Tests
+
+Fail at v0.24.0:
+
+- `server/fairness_internal_test.go`: `TestSourceWorkers` (`WithSourceWorkers` 2, 3, 4 and 64 with 4 workers: one source's burst runs on 2, 3, 3 and 3 of them, and another source's write is acknowledged while the burst's hooks have not returned). At v0.24.0, with 4 and 64, the burst runs on all 4.
+- `server/late_hook_internal_test.go`: `TestLateHookAllowAfterClose` (a hook that calls `Close` is counted in `Abandoned` once, and its late result is not looked at).
+- `client/close_bound_test.go`: `TestCloseFromCallback` and `TestNoCallbackAfterCloseOnItsGoroutine` (a `Close` from the `Authorizer` or a handler abandons that code at once and counts it in `Abandoned`).
+- `client/decision_bound_test.go`: `TestDecisionBoundedByItsDeadline`, `TestDecisionTimeoutAnswersAbort`. At v0.24.0 the client waits for the decision until it returns.
+- `sc/establishment_test.go`:
+  - `TestConnectorBoundsTheApplicationCode`: the Dialer, the Conn and `Revoked`, each held, refuse the connection at the bound.
+  - `TestConnectorBoundsAbort`: an `Abort` that does not return leaves the connector free.
+  - `TestHubAcceptLoopRunsNoConnMethod`: the accept loop runs no Conn method.
+- `sc/callbacks_test.go`:
+  - `TestHubRevokedBoundedByConnectWait`: a `Revoked` that does not return after the handshake refuses at `ConnectWait` and 100 ms, frees the slot, and is counted until it returns.
+  - `TestNodeConnectorCodeThatDoesNotReturnRefuses`: the Dialer, `RemoteAddr`, `ConnectionState` or the `ReadMessage` of the Connect-Accept panics or calls `runtime.Goexit`. The connection is refused, saying which code ended and how; a connection already opened is closed; and the node connects again. At v0.24.0 these run on the connector's goroutine.
+
+Guard the new code (they pass at v0.24.0, or test code that v0.24.0 does not have):
+
+- `server/fairness_internal_test.go`: `TestSingleWorkerServesSourcesInTurn`: with one worker the share is 1, and another source's write waits for three hooks of 100 ms at most, not behind the 8 queued.
+- `client/decision_bound_test.go`: `TestDecisionReturningAtItsDeadlineIsNotOverrun`: a decision that returns as its context ends is refused as late, not counted as overrun. It fails without the 100 ms grace.
+- `server/close_bound_internal_test.go`, `client/close_bound_test.go`: `TestNothingSentOnceAbandoned`: the hook or `Authorizer` abandons as a `Close` from it does, and holds that moment, before the server or client is marked closed. Its request or indication is not answered. It fails without the check in the send path.
+- `sc/close_bounded_test.go`:
+  - `TestCloseDuringEstablishment`: `Close` while the node's Dialer or `Revoked`, or the hub's `Revoked`, runs. The connection is closed unused, with nothing refused or admitted.
+  - `TestNothingDoneAfterAbandonment/hub`: once `Close` abandoned the hub's code, nothing more is called on its connections.
+- `sc/establishment_test.go`: `TestHubCloserLeavesTheRefusedOnceAbandoned`: with the closer held, the connections still waiting are left open and counted in `RefusedUnclosed`.
+- `internal/group`: the group without goroutine identifiers (`TestGroupCallInline`, `TestGroupCallWithin`), and `TestPending` (a call the wait gave up on before it started never runs).
+- `internal/guard`: `TestOnCallback`, `TestFramesNotInlined`.
+- `internal/imports`: `TestStackReadOnlyInGuard`.
+
+Made deterministic:
+
+- `TestCloseAbandonsApplicationCode`, `TestLateHookAllowAfterClose`: they wait for the server's other goroutines (`synctest.Wait`) before they count what was sent or abandoned.
+- `TestDecisionBoundedByItsDeadline`: it counts the facts per source; the facts of different sources are delivered in no set order.
+- `TestFairQueueIdleTakesAtOnce`: it pushes past the share only once both goroutines have taken their work. Before, the push could come after they had, when the source held no work and the push was within its share; this failed about once in 10,000 runs, at v0.24.0 too.
+
+---
+
 ## v0.24.0
 
 **Date:** 2026-12-05

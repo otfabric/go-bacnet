@@ -7,11 +7,10 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-bacnet"
-	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/group"
 	"github.com/otfabric/go-bacnet/internal/guard"
 	"github.com/otfabric/go-bacnet/internal/lane"
 )
@@ -50,6 +49,11 @@ var (
 	// ErrUnsupportedFunction is an Annex J frame a node cannot send as a
 	// BACnet/SC message.
 	ErrUnsupportedFunction = errors.New("sc: BVLC function not supported over BACnet/SC")
+	// ErrConnectorBusy is a connection the node did not open because
+	// application code of an earlier one (the Dialer, a Conn method,
+	// VerifyOptions.Revoked) had not returned within the connect wait
+	// timeout and still runs (Node.Abandoned).
+	ErrConnectorBusy = errors.New("sc: the application's code of an earlier connection has not returned")
 )
 
 // NAKError is a BVLC-Result NAK (AB.2.4): received from the peer, or sent
@@ -268,20 +272,19 @@ type Fact struct {
 // application makes to one changes nothing the node or hub holds.
 type observer struct {
 	fn   func(Fact)
-	gr   *goid.Group
+	gr   *group.Group
 	lane *lane.Lane
 	tail *observerTail
 }
 
 // observerTail is the goroutine that delivers the lane.
 type observerTail struct {
-	share atomic.Pointer[goid.Share]
-	done  chan struct{}
+	done chan struct{}
 }
 
 // newObserver returns the observer of a node or hub whose goroutines are
 // in gr; start starts its delivery.
-func newObserver(fn func(Fact), gr *goid.Group) observer {
+func newObserver(fn func(Fact), gr *group.Group) observer {
 	o := observer{fn: fn, gr: gr}
 	if fn != nil {
 		o.lane = lane.New(0, func(f func()) { gr.Call(f) })
@@ -290,38 +293,29 @@ func newObserver(fn func(Fact), gr *goid.Group) observer {
 	return o
 }
 
-// start starts the delivery goroutine. It gives its count in gr back at
-// once: Close waits for it apart, after the other goroutines (close).
+// start starts the delivery goroutine. It is not one of gr's: Close waits
+// for it apart, after the other goroutines (wait). The observer runs on a
+// goroutine of its own (gr's Call), never on the delivery goroutine, so
+// that a Close called from it can still end the delivery.
 func (o observer) start() {
 	if o.lane == nil {
 		return
 	}
-	if !o.gr.Go(func() {
-		o.tail.share.Store(o.gr.Release())
+	if o.gr.Abandoning() {
+		close(o.tail.done)
+		return
+	}
+	go func() {
 		o.lane.Run()
 		close(o.tail.done)
-	}) {
-		close(o.tail.done)
-	}
-}
-
-// onTail reports whether sh is the delivery goroutine's share: Close called
-// from the observer.
-func (o observer) onTail(sh *goid.Share) bool {
-	return o.tail != nil && sh != nil && o.tail.share.Load() == sh
+	}()
 }
 
 // wait is the wait of Close: the node's or hub's goroutines, then the
-// delivery of what they queued, within d. Called from the observer, it does
-// not wait for the delivery, which ends once the observer returns.
-func (o observer) wait(d time.Duration, onTail bool) {
+// delivery of what they queued, within d.
+func (o observer) wait(d time.Duration) {
 	if o.lane == nil {
 		o.gr.WaitFor(d)
-		return
-	}
-	if onTail {
-		o.gr.WaitFor(d)
-		o.lane.Close()
 		return
 	}
 	o.gr.WaitForTail(d, o.lane.Close, o.tail.done)

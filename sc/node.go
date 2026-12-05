@@ -19,10 +19,17 @@ import (
 	"github.com/otfabric/go-bacnet/bip"
 	"github.com/otfabric/go-bacnet/bvlc"
 	"github.com/otfabric/go-bacnet/internal/bvlcsc"
-	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/group"
+	"github.com/otfabric/go-bacnet/internal/guard"
 )
 
 // Defaults of NodeConfig.
+// callGrace is how long past the deadline of its context the node or the
+// hub waits for the application's code (a Dialer, a Conn's ReadMessage, an
+// Admit decision): code that watches its context returns within it, and is
+// not counted as abandoned.
+const callGrace = 100 * time.Millisecond
+
 const (
 	// DefaultConnectWait is the recommended connect wait timeout (AB.6.2).
 	DefaultConnectWait = 10 * time.Second
@@ -277,13 +284,17 @@ type Node struct {
 	cancel context.CancelFunc
 	// gr counts the node's goroutines: the hub connector, each hub
 	// connection's reader, heartbeat and writer, and those that end a
-	// replaced failover connection. Close waits for them, but for the one
-	// it is called on.
-	gr goid.Group
+	// replaced failover connection. Close waits for them.
+	gr group.Group
 
-	// connector is the hub connector's share of gr: Close called on it
-	// ends the hub connections, which the connector would end.
-	connectorShare atomic.Pointer[goid.Share]
+	// stuck counts the calls of the application's code (the Dialer, a
+	// Conn, VerifyOptions.Revoked) that the node stopped waiting for at
+	// their bound (within) and that have not returned: while there is
+	// one, the connector opens no connection (ErrConnectorBusy).
+	stuck atomic.Int32
+	// late counts the connections the Dialer returned after the connector
+	// stopped waiting for it (LateConnections).
+	late atomic.Uint64
 
 	ids   atomic.Uint64
 	msgID atomic.Uint32
@@ -397,36 +408,39 @@ func (n *Node) WaitConnected(ctx context.Context) error {
 // goroutine running that code is left, and it ends once the code returns.
 //
 // Close may be called from the application's code that the node runs: the
-// Observer, the Dialer, the Conn or VerifyOptions.Revoked. It then waits for
-// every goroutine of the node but the one it was called on, and returns.
-// That goroutine ends by itself once the code that called Close returns.
+// Observer, the Dialer, the Conn or VerifyOptions.Revoked. It then does not
+// wait for the application's code in progress, the code that called it
+// included: it abandons it at once, as at its bound, counted in Abandoned.
+// The hub connection ends at once, without a Disconnect-Request, and the
+// facts still queued are not delivered. Close recognises such code by the
+// library's function that called it on the stack, whichever node or hub
+// called it: a Close called there of another node abandons that node's
+// code at once as well. Called from a goroutine that code started, Close
+// waits as from any other goroutine, within its bound.
 func (n *Node) Close() error {
-	// On one of the node's own goroutines: give its count back first, so
-	// that the wait below (in this call or in a Close that is already
-	// waiting) does not include it.
-	sh := n.gr.Release()
+	if guard.OnCallback() {
+		// The code that called Close is not waited for, nor any other
+		// the node runs.
+		n.gr.Abandon()
+	}
 	n.mu.Lock()
 	if !n.closed {
 		n.closed = true
 		close(n.changed)
 		n.changed = make(chan struct{})
 	}
-	var peers []*peer
-	if sh != nil && sh == n.connectorShare.Load() {
-		// Called on the connector, which cannot disconnect while it
-		// waits for this call: the hub connections end at once, without
-		// a Disconnect-Request.
-		peers = n.peers
-	}
 	n.mu.Unlock()
-	for _, p := range peers {
-		p.end(nil)
-	}
 	n.gr.Stop()
 	n.cancel()
-	n.obs.wait(n.cfg.DisconnectWait+n.cfg.CloseTimeout, n.obs.onTail(sh))
+	n.obs.wait(n.cfg.DisconnectWait + n.cfg.CloseTimeout)
 	return nil
 }
+
+// LateConnections returns how many connections the Dialer returned after
+// the node had stopped waiting for it at the connect wait timeout
+// (NodeConfig.ConnectWait): each was aborted on arrival, on the goroutine
+// that ran the Dialer.
+func (n *Node) LateConnections() uint64 { return n.late.Load() }
 
 // ObservationsDropped returns how many facts the node dropped because the
 // Observer's queue was full (see NodeConfig.Observer).
@@ -446,7 +460,6 @@ func (n *Node) nextMsgID() uint16 { return uint16(n.msgID.Add(1)) }
 // to the primary hub function when it can, to the failover hub function
 // while it cannot, retrying the primary meanwhile.
 func (n *Node) connector() {
-	n.connectorShare.Store(n.gr.Current())
 	delay := n.cfg.Reconnect
 	for n.ctx.Err() == nil {
 		if p := n.connect(n.cfg.PrimaryHubURI); p != nil {
@@ -588,37 +601,63 @@ func (n *Node) disconnect(p *peer) {
 // connect opens a hub connection to uri and runs the initiating peer's
 // state machine to CONNECTED (AB.6.2.2). It returns nil when the
 // connection was not established; the reason is a FactRefused.
+//
+// The application's code it calls (the Dialer, the Conn's methods,
+// VerifyOptions.Revoked) runs on goroutines of their own, never on the
+// connector: the opening of the connection and its verification within
+// one connect wait timeout, each read of the Connect-Accept within
+// another. One that has not returned by then refuses the connection and
+// is counted in Abandoned until it returns; while one runs, connect opens
+// nothing (ErrConnectorBusy).
 func (n *Node) connect(uri string) *peer {
 	if n.ctx.Err() != nil {
 		return nil // closed: no Dial
 	}
 	info := ConnInfo{ID: n.ids.Add(1), Role: Initiating, URI: uri}
+	if n.stuck.Load() > 0 {
+		n.refused(info, ErrConnectorBusy)
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(n.ctx, n.cfg.ConnectWait)
 	defer cancel()
-	conn, err := n.cfg.Dialer.Dial(ctx, DialRequest{URI: uri, Subprotocol: SubprotocolHub, TLS: n.tls, MaxMessage: n.cfg.MaxBVLCLength})
-	if err != nil {
+	// The bound of the application's code: the connect wait timeout and
+	// callGrace, whatever the node's context does.
+	bound, boundCancel := context.WithTimeout(context.Background(), n.cfg.ConnectWait+callGrace)
+	defer boundCancel()
+	o, err := n.open(ctx, bound.Done(), DialRequest{URI: uri, Subprotocol: SubprotocolHub, TLS: n.tls, MaxMessage: n.cfg.MaxBVLCLength})
+	switch {
+	case err != nil && n.ctx.Err() != nil:
+		return nil // closed while the Dialer ran
+	case err != nil:
 		n.refused(info, err)
 		return nil
 	}
+	conn := o.conn
 	if n.ctx.Err() != nil {
 		// Closed while the Dialer ran: the connection is not verified
 		// (VerifyOptions.Revoked) or used.
-		conn.Abort()
+		n.closeConn(conn.Abort)
 		return nil
 	}
-	info.RemoteAddr = conn.RemoteAddr()
-	cert, err := verifyConn(conn, SubprotocolHub, n.roots, n.now, n.cfg.Verify, n.gr.Call)
+	info.RemoteAddr = o.remote
+	if o.subprotocol != SubprotocolHub {
+		n.closeConn(conn.Abort)
+		n.refused(info, ErrSubprotocol)
+		return nil
+	}
+	err = verifyState(o.state, n.roots, n.now, n.cfg.Verify, func(f func()) guard.Result { return n.callBy(bound.Done(), f) })
 	if err != nil {
-		conn.Abort()
+		n.closeConn(conn.Abort)
 		n.refused(info, err)
 		return nil
 	}
 	if n.ctx.Err() != nil {
-		conn.Abort() // closed during the verification
+		n.closeConn(conn.Abort) // closed during the verification
 		return nil
 	}
-	info.PeerCertificate = cert
+	info.PeerCertificate = o.state.PeerCertificates[0]
 	p := newPeer(conn, info, n.cfg.SendQueue, n.cfg.WriteTimeout, &n.gr)
+	p.closeConn = n.closeConn
 	n.track(p)
 	vmac := n.VMAC()
 	id := n.nextMsgID()
@@ -636,8 +675,25 @@ func (n *Node) connect(uri string) *peer {
 	// ends it too.
 	wctx, wcancel := context.WithTimeout(n.ctx, n.cfg.ConnectWait)
 	defer wcancel()
+	wbound, wboundCancel := context.WithTimeout(context.Background(), n.cfg.ConnectWait+callGrace)
+	defer wboundCancel()
 	for {
-		b, err := conn.ReadMessage(wctx)
+		// read is written by the call, and read here only once it
+		// returned.
+		read := new(struct {
+			b   []byte
+			err error
+		})
+		r := n.callBy(wbound.Done(), func() { read.b, read.err = conn.ReadMessage(wctx) })
+		var b []byte
+		switch {
+		case r.Abandoned:
+			err = ErrConnectWait
+		case !r.Returned:
+			err = fmt.Errorf("sc: the Conn's ReadMessage did not return: %s", r)
+		default:
+			b, err = read.b, read.err
+		}
 		if err != nil {
 			if errors.Is(wctx.Err(), context.DeadlineExceeded) {
 				err = ErrConnectWait
@@ -683,6 +739,118 @@ func (n *Node) connect(uri string) *peer {
 	}
 }
 
+// opened is a connection the Dialer opened, with what its methods
+// returned on the goroutine that ran the Dialer.
+type opened struct {
+	conn        Conn
+	remote      string
+	subprotocol string
+	state       tls.ConnectionState
+}
+
+// open runs the Dialer, and the Conn's methods the verification needs, on
+// a goroutine of their own, and waits for them until bound is closed. A
+// connection the Dialer returns after that is aborted there, on arrival,
+// and counted (LateConnections).
+func (n *Node) open(ctx context.Context, bound <-chan struct{}, req DialRequest) (opened, error) {
+	var (
+		mu       sync.Mutex
+		gaveUp   bool
+		o        opened
+		dialErr  error
+		returned bool
+	)
+	r := n.callBy(bound, func() {
+		c, err := n.cfg.Dialer.Dial(ctx, req)
+		if err != nil {
+			mu.Lock()
+			dialErr, returned = err, true
+			mu.Unlock()
+			return
+		}
+		used := false
+		defer func() {
+			if !used {
+				c.Abort() // a Conn method did not return: the connection is not used
+			}
+		}()
+		got := opened{conn: c, remote: c.RemoteAddr(), subprotocol: c.Subprotocol(), state: c.ConnectionState()}
+		used = true
+		mu.Lock()
+		late := gaveUp
+		if !late {
+			o, returned = got, true
+		}
+		mu.Unlock()
+		if late {
+			n.late.Add(1)
+			c.Abort()
+		}
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	switch {
+	case returned && dialErr != nil:
+		return opened{}, dialErr
+	case returned:
+		// Opened, even when the wait ended just as it returned.
+		return o, nil
+	case r.Abandoned:
+		gaveUp = true
+		return opened{}, fmt.Errorf("%w: the Dialer did not return", ErrConnectWait)
+	default:
+		// A panic or runtime.Goexit, in the Dialer or a Conn method.
+		gaveUp = true
+		return opened{}, fmt.Errorf("sc: the Dialer did not return: %s", r)
+	}
+}
+
+// callWithin runs fn, the application's code, on a goroutine of its own
+// and waits for it at most the connect wait timeout (call). It also
+// reports whether fn ran or will run: false when the wait ended before fn
+// started, which it then never does.
+func (n *Node) callWithin(fn func()) (guard.Result, bool) {
+	bound, cancel := context.WithTimeout(context.Background(), n.cfg.ConnectWait)
+	defer cancel()
+	return n.call(bound.Done(), fn)
+}
+
+// callBy runs fn, the application's code, through the node's group and
+// stops waiting for it when bound is closed, or when Close abandons it.
+// One it stopped waiting for is counted in Abandoned, and in stuck until
+// it returns.
+func (n *Node) callBy(bound <-chan struct{}, fn func()) guard.Result {
+	r, _ := n.call(bound, fn)
+	return r
+}
+
+// call is callBy that also reports whether fn ran or will run.
+func (n *Node) call(bound <-chan struct{}, fn func()) (guard.Result, bool) {
+	// A fn whose wait ended before it started is not run (group.Pending);
+	// one that still runs is counted in stuck until it returns.
+	var call group.Pending
+	r := n.gr.CallWithin(bound, func() { call.Run(fn) })
+	if !r.Abandoned {
+		return r, true
+	}
+	return r, call.End(func() { n.stuck.Add(1) }, func() { n.stuck.Add(-1) })
+}
+
+// closeConn runs a Conn's Close or Abort (peer.closeConn): within the
+// connect wait timeout, on a goroutine of its own, so that the connector
+// never waits longer for it; once Close abandoned the node's code, on the
+// calling goroutine (group.Group.Final).
+func (n *Node) closeConn(fn func()) {
+	ran := false
+	if !n.gr.Abandoning() {
+		_, ran = n.callWithin(fn)
+	}
+	if !ran {
+		// Close abandoned the node's code, before or meanwhile.
+		n.gr.Final(fn)
+	}
+}
+
 // track records p among the node's hub connections, and forgets those
 // that ended.
 func (n *Node) track(p *peer) {
@@ -716,9 +884,7 @@ func (n *Node) heartbeat(p *peer) {
 	t := time.NewTimer(hb)
 	defer t.Stop()
 	var sent int64 // lastRecv when the request was sent; 0 when none is pending
-	sh, abandoned := n.gr.Current(), n.gr.Done()
-	sh.Park()
-	defer sh.Unpark()
+	abandoned := n.gr.Done()
 	for {
 		select {
 		case <-p.ctx.Done():
@@ -752,8 +918,10 @@ func (n *Node) read(p *peer) {
 			p.fail(nil)
 			return
 		}
-		b, err := p.conn.ReadMessage(p.ctx)
-		if err != nil {
+		b, err, ok := p.read(p.ctx)
+		if !ok || err != nil {
+			// Not ok: Close no longer waits, nothing was read (err is
+			// nil), and the connection ends at once.
 			p.fail(err)
 			return
 		}

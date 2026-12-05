@@ -9,7 +9,7 @@ PKGS     := ./...
 DOCSYNC_VERSION := v0.4.0
 FUZZTIME ?= 5s
 
-.PHONY: help test test-scws test-race chaos vet lint lint-ci fmt tidy vuln coverage coverage-check coverage-pkg-check e2e check fuzz fuzz-list bench cross imports interop interop-required interop-pinned interop-sc interop-sc-pinned dissector clean docs-check captures-fetch captures-extended captures-generate captures-report
+.PHONY: help test test-scws test-race frames chaos vet lint lint-ci fmt tidy vuln coverage coverage-check coverage-pkg-check e2e check fuzz fuzz-list bench cross imports interop interop-required interop-pinned interop-sc interop-sc-pinned dissector clean docs-check captures-fetch captures-extended captures-generate captures-report
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_.-]+:.*## / {printf "%-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -21,6 +21,16 @@ test: ## Run unit tests
 test-race: ## Run tests with race detector
 	@echo "Running tests with race detector..."
 	@go test -race $(PKGS)
+
+# The tests that rely on recognising the application's code by its frame on
+# the stack (internal/guard OnCallback): Close called from a callback of each
+# component, without inlining and without optimisations.
+FRAME_TESTS = ^(TestOnCallback|TestFramesNotInlined|TestCloseFromApplicationCode|TestCloseFromTwoHooks|TestCloseFromCallback|TestNodeCloseFromApplicationCode|TestHubCloseFromApplicationCode|TestLateHookAllowAfterClose)$$
+
+frames: ## Close from the application's code, recognised by its frame: built without inlining and without optimisations
+	@echo "Running frame recognition tests (-gcflags=all=-l, all=-N -l)..."
+	@go test -count=1 -gcflags=all=-l -run '$(FRAME_TESTS)' ./internal/guard ./server ./client ./sc
+	@go test -count=1 -gcflags='all=-N -l' -run '$(FRAME_TESTS)' ./internal/guard ./server ./client ./sc
 
 chaos: ## Client and server chaos tests under the race detector, at 5x load, repeated
 	@echo "Running chaos tests (BACNET_CHAOS_SEED=<n> pins a seed)..."
@@ -221,7 +231,7 @@ captures-report: ## Rewrite testdata/captures/report/*.json from the golden suit
 docs-check: ## Check that the documents agree with the code (docsync)
 	@go run github.com/otfabric/docsync@$(DOCSYNC_VERSION) check .
 
-check: fmt tidy vet lint lint-ci vuln test test-race coverage coverage-pkg-check imports test-scws docs-check ## Aggregate local release checks (includes CI linters)
+check: fmt tidy vet lint lint-ci vuln test test-race frames coverage coverage-pkg-check imports test-scws docs-check ## Aggregate local release checks (includes CI linters)
 	@echo "check: ok"
 
 clean: ## Remove coverage artifacts and test cache

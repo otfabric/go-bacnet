@@ -43,19 +43,7 @@ func CallUntil(fn func(), stop <-chan struct{}) Result { return CallWithin(fn, s
 func CallWithin(fn func(), stop, deadline <-chan struct{}) Result {
 	r := new(Result)
 	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer func() {
-			if r.Returned {
-				return
-			}
-			r.Value = recover()
-			r.Goexit = r.Value == nil
-			r.Stack = debug.Stack()
-		}()
-		fn()
-		r.Returned = true
-	}()
+	go callback(r, done, fn)
 	select {
 	case <-done:
 		return *r
@@ -63,6 +51,72 @@ func CallWithin(fn func(), stop, deadline <-chan struct{}) Result {
 		return Result{Abandoned: true}
 	case <-deadline:
 		return Result{Abandoned: true}
+	}
+}
+
+// callback is the goroutine of a call of CallWithin: it calls fn and
+// records how it ended in r. OnCallback finds it on the stack, so it is
+// never inlined.
+//
+//go:noinline
+func callback(r *Result, done chan<- struct{}, fn func()) {
+	defer close(done)
+	defer func() {
+		if r.Returned {
+			return
+		}
+		r.Value = recover()
+		r.Goexit = r.Value == nil
+		r.Stack = debug.Stack()
+	}()
+	fn()
+	r.Returned = true
+}
+
+// Inline runs fn, the application's code, on the calling goroutine.
+// OnCallback finds it on the stack, so it is never inlined.
+//
+//go:noinline
+func Inline(fn func()) { fn() }
+
+// Entries of callback and Inline.
+var (
+	callbackEntry = reflect.ValueOf(callback).Pointer()
+	inlineEntry   = reflect.ValueOf(Inline).Pointer()
+)
+
+// OnCallback reports whether the calling goroutine runs the application's
+// code that the library called: whether a call of CallWithin (Call,
+// CallUntil) or of Inline is on its stack, at any depth. A goroutine that
+// the application's code started is not one. A Close uses it so as not to
+// wait for the code that called it. It reads the caller's stack
+// (runtime.Callers, the whole stack) and compares the entry of each frame
+// with those of callback and Inline, nothing else: call it once per Close,
+// not per frame.
+//
+// It does not say whose call it is: a Close of one component called from
+// the code another runs answers true as well. A miss is safe: the Close
+// then waits as for a call from any other goroutine, within its bound, and
+// counts what it abandons. The stack walk stays in this package.
+func OnCallback() bool {
+	pcs := make([]uintptr, 64)
+	for {
+		n := runtime.Callers(1, pcs)
+		if n < len(pcs) {
+			pcs = pcs[:n]
+			break
+		}
+		pcs = make([]uintptr, 2*len(pcs))
+	}
+	frames := runtime.CallersFrames(pcs)
+	for {
+		f, more := frames.Next()
+		if f.Entry == callbackEntry || f.Entry == inlineEntry {
+			return true
+		}
+		if !more {
+			return false
+		}
 	}
 }
 
