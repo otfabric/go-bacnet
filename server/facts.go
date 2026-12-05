@@ -65,6 +65,10 @@ type Fact struct {
 	Request Request
 	// Err is the fact's outcome (see the kinds).
 	Err error
+	// LostBefore counts the facts and diagnostics dropped just before this
+	// one because the delivery goroutine's queue was full
+	// (ObservationQueue).
+	LostBefore uint64
 }
 
 // Errors of FactLimit and FactPassword.
@@ -79,15 +83,18 @@ var (
 	ErrLinkBusy = errors.New("server: link goroutine busy and its queue full")
 )
 
-// WithObserver receives the server's security-relevant facts (Fact). It
-// is called synchronously on the goroutine that detected the fact (the
-// receive loop, a request worker, housekeeping), on a goroutine of its own
-// while that one waits: it must return at once, and what it delays is what
-// that goroutine serves (every datagram for the receive loop). Nothing it
-// does changes what the server does next: its return, a panic or
-// runtime.Goexit in it (reported as a callback diagnostic) and a change to
-// its argument are ignored. Facts are not queued, so none is dropped. A nil
-// function is invalid.
+// WithObserver receives the server's security-relevant facts (Fact). The
+// goroutine that detected the fact (the receive loop, the link goroutine,
+// a request worker, housekeeping) queues it without waiting, and the
+// observer runs on the server's delivery goroutine, one fact at a time, in
+// the order they were detected, together with the diagnostic function and
+// the logger's handler: a fact may arrive after the request it is about
+// was answered. While the observer is slow the queue fills
+// (ObservationQueue), and a fact that does not fit is dropped and counted
+// (ObservationsDropped, Fact.LostBefore). Nothing it does changes what the
+// server does next: its return, a panic or runtime.Goexit in it (reported
+// as a callback diagnostic) and a change to its argument are ignored. A
+// nil function is invalid.
 func WithObserver(fn func(Fact)) Option {
 	return func(c *config) {
 		if fn == nil {
@@ -104,12 +111,18 @@ func (s *Server) observe(f Fact) {
 	}
 }
 
-// deliver calls the observer. It is apart from observe so that a Fact
-// escapes to the heap only when there is an observer.
+// deliver queues f for the observer on the delivery goroutine. It is
+// apart from observe so that a Fact escapes to the heap only when there is
+// an observer.
 func (s *Server) deliver(f Fact) {
 	fn := s.cfg.observer
 	f.Request.Payload = nil
-	s.call("observer", map[string]any{"fact": f.Kind.String()}, func() { fn(f) })
+	s.lane.Submit(func(lost uint64) {
+		f.LostBefore = lost
+		if r := s.deliveryCall(func() { fn(f) }); r.failed() {
+			s.diag.Report(callbackEvent("observer", r.how, r.stack, map[string]any{"fact": f.Kind.String()}))
+		}
+	})
 }
 
 // limitReached reports a FactLimit for the request ctx belongs to.

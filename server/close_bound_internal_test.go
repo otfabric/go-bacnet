@@ -243,10 +243,12 @@ func TestNoApplicationCodeAfterAbandonment(t *testing.T) {
 		if len(after) != 0 {
 			t.Fatalf("diagnostics delivered after Close returned: %+v", after)
 		}
-		a := h.s.Abandoned()
-		if a.Discarded == 0 {
-			t.Fatalf("nothing counted as discarded: %+v", a)
+		// What the abandoned code reports once it returns is not delivered,
+		// and counted.
+		if h.s.ObservationsDropped() == 0 {
+			t.Fatal("the diagnostic reported after Close returned was not counted")
 		}
+		a := h.s.Abandoned()
 		// guard, which every goroutine of the server runs the application's
 		// code through, starts nothing more and counts what it skips.
 		called := false

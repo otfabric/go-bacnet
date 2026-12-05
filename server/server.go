@@ -25,10 +25,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/netip"
 	"runtime/debug"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,6 +38,7 @@ import (
 	"github.com/otfabric/go-bacnet/internal/diag"
 	"github.com/otfabric/go-bacnet/internal/goid"
 	"github.com/otfabric/go-bacnet/internal/guard"
+	"github.com/otfabric/go-bacnet/internal/lane"
 	"github.com/otfabric/go-bacnet/server/object"
 )
 
@@ -70,6 +69,15 @@ type Server struct {
 	// gr counts the server's goroutines for Close, and stops new ones
 	// once Close has begun, so that none is added while Close waits.
 	gr goid.Group
+
+	// lane delivers facts and diagnostics on a goroutine of its own
+	// (startObservations); nil without an observer, a diagnostic function
+	// or a logger. laneDone is closed when that goroutine has ended, and
+	// delivering is the goroutine running the application's code an
+	// observation is delivered to.
+	lane       *lane.Lane
+	laneDone   chan struct{}
+	delivering atomic.Uint64
 
 	resp   *responder
 	req    *requester
@@ -116,7 +124,7 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 		jobs:   make(chan job, cfg.queue),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.diag = newDiagSink(cfg.logger, cfg.diagFn, s.gr.Call)
+	s.startObservations()
 	s.resp = newResponder(s)
 	s.req = newRequester(s)
 	s.cov = newCOVEngine(s)
@@ -265,7 +273,9 @@ func (s *Server) Close() error {
 		s.unobs()
 		s.cancel()
 		err = s.tr.Close()
+		deadline := time.Now().Add(s.cfg.closeTimeout)
 		s.gr.WaitFor(s.cfg.closeTimeout)
+		s.closeObservations(deadline)
 		s.resp.close()
 		s.cov.close()
 		s.dev.Bind(nil)
@@ -476,49 +486,4 @@ func (s *Server) housekeeping() {
 
 func (s *Server) report(kind diag.Kind, msg string, fields map[string]any) {
 	s.diag.Report(diag.Event{Kind: kind, Message: msg, Fields: fields})
-}
-
-func newDiagSink(l *slog.Logger, fn func(Diagnostic), call func(func()) guard.Result) diag.Sink {
-	if l == nil && fn == nil {
-		return diag.Discard{}
-	}
-	log := func(e diag.Event) {
-		level := slog.LevelDebug
-		switch e.Kind {
-		case diag.KindTransport, diag.KindQueueDrop, diag.KindRegistryEviction:
-			level = slog.LevelWarn
-		case diag.KindCallback:
-			level = slog.LevelError
-		default:
-		}
-		if !l.Enabled(context.Background(), level) {
-			return
-		}
-		keys := make([]string, 0, len(e.Fields))
-		for k := range e.Fields {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		attrs := []slog.Attr{slog.String("kind", string(e.Kind))}
-		for _, k := range keys {
-			attrs = append(attrs, slog.Any(k, e.Fields[k]))
-		}
-		l.LogAttrs(context.Background(), level, e.Message, attrs...)
-	}
-	// The diagnostic function and the logger's handler are the
-	// application's code too. Each runs on a goroutine of its own (call),
-	// so one that panics or calls runtime.Goexit is stopped there: the
-	// function's failure goes to the logger, the handler's to nobody, and
-	// the server's goroutine goes on either way.
-	return diag.Func(func(e diag.Event) {
-		if fn != nil {
-			if r := call(func() { fn(Diagnostic{Kind: string(e.Kind), Message: e.Message, Fields: e.Fields}) }); !r.Returned && !r.Abandoned && l != nil {
-				failed := callbackEvent("diagnostic function", r.String(), r.Stack, nil)
-				_ = call(func() { log(failed) })
-			}
-		}
-		if l != nil {
-			_ = call(func() { log(e) })
-		}
-	})
 }

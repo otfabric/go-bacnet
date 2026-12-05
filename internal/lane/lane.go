@@ -21,7 +21,8 @@ import (
 const DefaultLimit = 256
 
 // Lane is a bounded, ordered queue of application callbacks and the
-// delivery loop that runs them (Run).
+// delivery loop that runs them (Run). An entry runs the application's
+// code through Call.
 type Lane struct {
 	call func(func())
 
@@ -40,9 +41,9 @@ type entry struct {
 }
 
 // New returns a Lane that holds at most limit entries (DefaultLimit when
-// limit is not positive). call runs each entry; it is how the owner runs
-// the application's code (a goid.Group's Call, so that Close may stop
-// waiting for it). A nil call runs the entry directly.
+// limit is not positive). call is how the owner runs the application's
+// code (Call): a goid.Group's Call, so that the owner's Close may stop
+// waiting for it. A nil call runs the code directly.
 func New(limit int, call func(func())) *Lane {
 	if limit <= 0 {
 		limit = DefaultLimit
@@ -96,9 +97,13 @@ func (l *Lane) Run() {
 		l.q[0] = entry{}
 		l.q = l.q[1:]
 		l.mu.Unlock()
-		l.call(func() { e.fn(e.lost) })
+		e.fn(e.lost)
 	}
 }
+
+// Call runs fn, the application's code an entry delivers to, the way the
+// owner runs it.
+func (l *Lane) Call(fn func()) { l.call(fn) }
 
 // Close makes Submit drop every later entry. Run delivers what is queued
 // and returns.

@@ -17,7 +17,9 @@ func TestLaneDeliversInOrderAndCountsWhatItDrops(t *testing.T) {
 			lost uint64
 		}
 		var seen []got
-		add := func(n int) bool { return l.Submit(func(lost uint64) { seen = append(seen, got{n, lost}) }) }
+		add := func(n int) bool {
+			return l.Submit(func(lost uint64) { l.Call(func() { seen = append(seen, got{n, lost}) }) })
+		}
 		if !add(1) || !add(2) {
 			t.Fatal("Submit refused within the limit")
 		}
@@ -61,7 +63,7 @@ func TestLaneCloseDeliversWhatIsQueued(t *testing.T) {
 	}
 	n := 0
 	for range 3 {
-		l.Submit(func(uint64) { n++ })
+		l.Submit(func(uint64) { l.Call(func() { n++ }) })
 	}
 	l.Close()
 	l.Run()

@@ -267,6 +267,11 @@ func (g *Group) stopped() <-chan struct{} {
 	return g.stop
 }
 
+// Abandon abandons g at once, as WaitFor does at its bound, for code the
+// owner waited for outside g (a Call made from a goroutine that is not one
+// of g's). It reports how many goroutines of g it abandoned.
+func (g *Group) Abandon() int { return g.abandon() }
+
 // WaitFor is Wait bounded by d. When some goroutine of g has not ended by
 // then, g abandons: the goroutines waiting in Call stop waiting, and the
 // others give their count back and are counted as abandoned until they

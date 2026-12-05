@@ -76,6 +76,7 @@ func TestLinkShareBoundsOneSource(t *testing.T) {
 		if n := len(h.diagnostics("queue_drop")); n != 0 {
 			t.Fatalf("%d queue_drop diagnostics on the receive loop", n)
 		}
+		h.flush()
 		if limits := facts.factsOf(FactLimit); len(limits) != 0 {
 			t.Fatalf("limit facts %+v", limits)
 		}
@@ -178,12 +179,14 @@ func TestLinkShareEightSourcesFillTheQueue(t *testing.T) {
 		if got := len(h.s.links); got != linkQueue {
 			t.Fatalf("%d queued", got)
 		}
+		h.flush()
 		if limits := facts.factsOf(FactLimit); len(limits) != 0 {
 			t.Fatalf("limit facts before the queue is full: %+v", limits)
 		}
 		ninth := sourceEP(sources+1, 47808)
 		h.register(ninth)
 		h.expectNAK(ninth)
+		h.flush()
 		if limits := facts.factsOf(FactLimit); len(limits) != 1 || limits[0].Request.Requester.Endpoint != ninth {
 			t.Fatalf("limit facts %+v", limits)
 		}

@@ -322,3 +322,38 @@ func TestGroupWaitForCountsAnAbandonedCallOnce(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// Abandon stops a Call waited for from a goroutine that is not one of the
+// group's, as WaitFor would at its bound.
+func TestGroupAbandon(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		release := make(chan struct{})
+		entered := make(chan struct{})
+		var r guard.Result
+		done := make(chan struct{})
+		go func() {
+			r = g.Call(func() {
+				close(entered)
+				<-release
+			})
+			close(done)
+		}()
+		<-entered
+		if n := g.Abandon(); n != 0 {
+			t.Fatalf("Abandon abandoned %d goroutines of the group, want 0", n)
+		}
+		<-done
+		if !r.Abandoned {
+			t.Fatalf("Call after Abandon: %+v", r)
+		}
+		if running, total, _ := g.Abandonment(); running != 1 || total != 1 {
+			t.Fatalf("running %d total %d, want 1 1", running, total)
+		}
+		close(release)
+		synctest.Wait()
+		if running, _, _ := g.Abandonment(); running != 0 {
+			t.Fatalf("running %d after the call returned", running)
+		}
+	})
+}

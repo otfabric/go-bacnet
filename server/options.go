@@ -166,6 +166,10 @@ type Diagnostic struct {
 	Kind    string
 	Message string
 	Fields  map[string]any
+	// LostBefore counts the facts and diagnostics dropped just before this
+	// one because the delivery goroutine's queue was full
+	// (ObservationQueue).
+	LostBefore uint64
 }
 
 // WithTransport serves on t instead of opening a UDP socket. Close closes t.
@@ -214,14 +218,22 @@ func WithDecodeLimits(l bacnet.DecodeLimits) Option {
 	return func(c *config) { c.limits = l.Normalize() }
 }
 
-// WithLogger logs diagnostics. The server is silent without it.
+// WithLogger logs diagnostics. The server is silent without it. The
+// logger's handler runs on the server's delivery goroutine, like the
+// diagnostic function (WithDiagnosticFunc); a record that follows dropped
+// diagnostics has the attribute lost_before.
 func WithLogger(l *slog.Logger) Option { return func(c *config) { c.logger = l } }
 
-// WithDiagnosticFunc receives every diagnostic. It runs on whichever
-// goroutine of the server noticed the condition (the receive loop, a
-// worker, housekeeping, a notification) and must not block. It may call
-// Server.Close. A function that does not return normally is stopped by the
-// server and reported to the logger of WithLogger, if there is one.
+// WithDiagnosticFunc receives every diagnostic. The goroutine of the
+// server that noticed the condition (the receive loop, a worker,
+// housekeeping, a notification) queues it without waiting, and the
+// function runs on the server's delivery goroutine, one diagnostic at a
+// time, in order, together with the observer (WithObserver) and the
+// logger's handler (WithLogger). While it is slow the queue fills
+// (ObservationQueue), and what does not fit is dropped and counted
+// (ObservationsDropped, Diagnostic.LostBefore). It may call Server.Close.
+// A function that does not return normally is stopped by the server and
+// reported to the logger of WithLogger, if there is one.
 func WithDiagnosticFunc(fn func(Diagnostic)) Option { return func(c *config) { c.diagFn = fn } }
 
 // WithWorkers sets the number of request workers (default 4) and the

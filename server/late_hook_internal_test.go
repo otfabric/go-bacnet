@@ -186,8 +186,9 @@ func TestLateHookAllowAfterDeadline(t *testing.T) {
 	}
 }
 
-// C7: the hook calls Server.Close, then allows. Nothing is applied, and
-// nothing is sent.
+// C7: the hook calls Server.Close, then allows. Nothing is applied,
+// nothing is sent, and the diagnostic of the late result, reported once
+// Close has returned, is counted rather than delivered.
 func TestLateHookAllowAfterClose(t *testing.T) {
 	for _, tc := range lateCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -204,8 +205,10 @@ func TestLateHookAllowAfterClose(t *testing.T) {
 				if !unchanged() {
 					t.Fatal("the allow after Close was applied")
 				}
-				if !h.lateDiagnostic(tc.hook, tc.uncertain, "closed") {
-					t.Fatalf("no late-result diagnostic: %+v", h.diagnostics("transaction"))
+				// The late-result diagnostic is reported once Close has
+				// returned: it is not delivered, and it is counted.
+				if h.lateDiagnostic(tc.hook, tc.uncertain, "closed") || h.s.ObservationsDropped() == 0 {
+					t.Fatalf("late-result diagnostic after Close: delivered %v, dropped %d", h.diagnostics("transaction"), h.s.ObservationsDropped())
 				}
 			})
 		})
