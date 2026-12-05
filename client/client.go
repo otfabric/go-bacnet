@@ -201,10 +201,11 @@ func New(opts ...Option) (*Client, error) {
 // Close may be called from such a callback. It then does not wait for the
 // callbacks in progress, the one that called it included: it abandons them
 // at once, as at its bound, counted in Abandoned, and delivers nothing
-// still queued. Close recognises such a callback by the client's function
-// that called it on the stack, whichever client, server, node or hub
-// called it: a Close called there of another client abandons that
-// client's callbacks at once as well. Called from a goroutine the callback
+// still queued, and the client sends nothing more: an indication refused
+// because of it is not answered. Close recognises such a callback by the
+// client's function that called it on the stack, whichever client,
+// server, node or hub called it: a Close called there of another client
+// abandons that client's callbacks at once as well. Called from a goroutine the callback
 // started, Close waits as from any other goroutine, within its bound.
 func (c *Client) Close() error {
 	if guard.OnCallback() {
@@ -515,6 +516,11 @@ func (c *Client) sendNPDU(ctx context.Context, dest bip.Endpoint, broadcast bool
 // transport's own failure ("use of closed network connection") says nothing
 // a caller can act on: it is reported as bacnet.ErrClosed.
 func (c *Client) send(ctx context.Context, pkt OutboundPacket) error {
+	if c.gr.Abandoning() {
+		// Close abandoned the client's code, from that code before it
+		// marked the client closed: nothing more is sent.
+		return bacnet.ErrClosed
+	}
 	err := c.tr.Send(ctx, pkt)
 	if err != nil && ctx.Err() == nil && c.isClosed() {
 		return fmt.Errorf("%w: %v", bacnet.ErrClosed, err)

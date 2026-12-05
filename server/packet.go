@@ -279,10 +279,17 @@ func (s *Server) bvlcResult(to bip.Endpoint, code uint16) {
 	_ = s.sendPacket(ctx, bip.OutboundPacket{Data: frame, Destination: to})
 }
 
-// sendPacket hands one datagram to the transport. Once the server is
-// closed the transport's own failure says nothing a caller can act on: it
-// is reported as errClosed, which matches bacnet.ErrClosed.
+// sendPacket hands one datagram to the transport. Once Close abandoned the
+// server's code it sends nothing (errClosed). Once the server is closed
+// the transport's own failure says nothing a caller can act on: it is
+// reported as errClosed, which matches bacnet.ErrClosed.
 func (s *Server) sendPacket(ctx context.Context, pkt bip.OutboundPacket) error {
+	if s.gr.Abandoning() {
+		// Close abandoned the server's code, from that code before it
+		// closed the transport: what is still in progress is completed
+		// without an answer on the network.
+		return errClosed
+	}
 	err := s.tr.Send(ctx, pkt)
 	if err == nil {
 		return nil

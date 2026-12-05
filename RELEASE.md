@@ -43,6 +43,7 @@ Neither needs a code change.
   - It does not wait for the application's code in progress, the code that called it included. It abandons it at once, counted in `Abandoned`, and does not deliver the facts and diagnostics still queued.
   - It recognises such code by the library's function that called it on the stack, whichever component that is: a `Close` of another component called there abandons that component's code at once as well.
   - What a hook that called `Close` returns afterwards is not looked at.
+  - Nothing more is sent once it abandoned that code: the request or indication whose code called `Close` is not answered.
 
   Who notices: an application that calls `Close` from a callback and expects the queued facts to be delivered.
 
@@ -72,6 +73,7 @@ Guard the new code (they pass at v0.24.0, or test code that v0.24.0 does not hav
 
 - `server/fairness_internal_test.go`: `TestSingleWorkerServesSourcesInTurn`: with one worker the share is 1, and another source's write waits for three hooks of 100 ms at most, not behind the 8 queued.
 - `client/decision_bound_test.go`: `TestDecisionReturningAtItsDeadlineIsNotOverrun`: a decision that returns as its context ends is refused as late, not counted as overrun. It fails without the 100 ms grace.
+- `server/close_bound_internal_test.go`, `client/close_bound_test.go`: `TestNothingSentOnceAbandoned`: the hook or `Authorizer` abandons as a `Close` from it does, and holds that moment, before the server or client is marked closed. Its request or indication is not answered. It fails without the check in the send path.
 - `sc/close_bounded_test.go`:
   - `TestCloseDuringEstablishment`: `Close` while the node's Dialer or `Revoked`, or the hub's `Revoked`, runs. The connection is closed unused, with nothing refused or admitted.
   - `TestNothingDoneAfterAbandonment/hub`: once `Close` abandoned the hub's code, nothing more is called on its connections.

@@ -351,3 +351,28 @@ func TestNothingStartedOnceCloseBegan(t *testing.T) {
 		})
 	})
 }
+
+// Once Close has abandoned the client's code, nothing more is sent. A
+// Close from the Authorizer abandons first: the decision that waited for
+// it goes on before Close has marked the client closed, and its
+// indication is not answered. The Authorizer abandons as such a Close does
+// and holds that moment open.
+func TestNothingSentOnceAbandoned(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		defer close(gate)
+		var env *virtualPair
+		env = bubblePair(t, WithAuthorizer(func(context.Context, Indication) error {
+			env.Client.gr.Abandon()
+			<-gate
+			return nil
+		}))
+		synctest.Wait()
+		sent := len(env.ClientTr.Outbox())
+		confirmedEventNotification(t, env, 1)
+		synctest.Wait()
+		if got := sentAPDUs(t, env.ClientTr, sent); len(got) != 0 {
+			t.Fatalf("answers %+v once Close abandoned the client's code", got)
+		}
+	})
+}

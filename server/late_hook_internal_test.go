@@ -95,6 +95,7 @@ func lateCases() []lateCase {
 				if err := h.dev.Add(o); err != nil {
 					t.Fatal(err)
 				}
+				idle() // the server has evaluated the new object
 				h.confirmed(1, apdu.ServiceAddListElement, mustEncode(t)(service.EncodeListElementRequest(service.ListElementRequest{
 					Object: lateList, Property: bacnet.PropertyReference{Identifier: bacnet.PropertySubordinateList},
 					Elements: []bacnet.Element{{Value: bacnet.UnsignedValue(1)}},
@@ -110,6 +111,7 @@ func lateCases() []lateCase {
 				if err := h.dev.Add(f); err != nil {
 					t.Fatal(err)
 				}
+				idle() // the server has evaluated the new object
 				h.confirmed(1, apdu.ServiceAtomicWriteFile, mustEncode(t)(service.EncodeAtomicWriteFile(service.AtomicWriteFileRequest{
 					File: lateFile, Access: service.FileAccessStream, StartPosition: -1, Data: []byte("+X")})))
 				return func() bool { return bytes.Equal(f.Data(), []byte("original")) }
@@ -124,6 +126,7 @@ func lateCases() []lateCase {
 				if err := h.dev.Add(o); err != nil {
 					t.Fatal(err)
 				}
+				idle() // the server has evaluated the new object
 				h.confirmed(1, apdu.ServiceDeleteObject, mustEncode(t)(service.EncodeDeleteObject(service.DeleteObjectRequest{Object: app2})))
 				return func() bool { _, ok := h.dev.Object(app2); return ok }
 			}},
@@ -201,6 +204,9 @@ func TestLateHookAllowAfterClose(t *testing.T) {
 					}
 				})))
 				srv.Store(h.s)
+				// The server's first event detection has ended: what Close
+				// abandons is the hook alone.
+				idle()
 				unchanged := tc.send(t, h)
 				h.silent(time.Second)
 				if !unchanged() {

@@ -329,11 +329,19 @@ func TestDecisionBoundedByItsDeadline(t *testing.T) {
 		if n := g.calls.Load(); n != 2 {
 			t.Fatalf("%d decisions, want 2: the first source's second request not asked", n)
 		}
+		// The facts of different sources are delivered in no set order.
 		mu.Lock()
-		for i, f := range decided[:2] {
-			if f.Request.Requester.Via != first || !errors.Is(f.Err, ErrLateDecision) {
-				t.Errorf("decision %d: %v %v, want the first source's, refused late", i, f.Request.Requester.Via, f.Err)
+		var late, allowed int
+		for _, f := range decided {
+			switch {
+			case f.Request.Requester.Via == first && errors.Is(f.Err, ErrLateDecision):
+				late++
+			case f.Request.Requester.Via == other && f.Err == nil:
+				allowed++
 			}
+		}
+		if late != 2 || allowed != 1 {
+			t.Errorf("decisions %+v: %d of the first source's refused late, want 2; %d of the other's allowed, want 1", decided, late, allowed)
 		}
 		mu.Unlock()
 		if a := h.s.Abandoned(); a.Running != 1 || a.Total != 1 {
