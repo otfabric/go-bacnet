@@ -82,6 +82,12 @@ Guard the new code (they pass at v0.24.0, or test code that v0.24.0 does not hav
 - `internal/guard`: `TestOnCallback`, `TestFramesNotInlined`.
 - `internal/imports`: `TestStackReadOnlyInGuard`.
 
+Made deterministic:
+
+- `TestCloseAbandonsApplicationCode`, `TestLateHookAllowAfterClose`: they wait for the server's other goroutines (`synctest.Wait`) before they count what was sent or abandoned.
+- `TestDecisionBoundedByItsDeadline`: it counts the facts per source; the facts of different sources are delivered in no set order.
+- `TestFairQueueIdleTakesAtOnce`: it pushes past the share only once both goroutines have taken their work. Before, the push could come after they had, when the source held no work and the push was within its share; this failed about once in 10,000 runs, at v0.24.0 too.
+
 ---
 
 ## v0.24.0
