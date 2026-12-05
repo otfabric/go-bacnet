@@ -38,6 +38,17 @@ type eventEngine struct {
 	mu    sync.Mutex
 	dirty map[bacnet.ObjectIdentifier]struct{}
 	kick  chan struct{}
+	// The objects of the application's types: their EvaluateEvents runs on
+	// the evaluation goroutine's runner (apps), in the order they were
+	// marked, and the transitions it returns are reported here (results).
+	amu      sync.Mutex
+	appQ     []bacnet.ObjectIdentifier
+	appIn    map[bacnet.ObjectIdentifier]struct{}
+	appKick  chan struct{}
+	apps     boundedCalls
+	deferred atomic.Uint64
+	rmu      sync.Mutex
+	results  []object.EventTransition
 	// Device addresses learnt from I-Am, for device recipients, and the
 	// time a Who-Is was last sent for a recipient that is not bound.
 	bmu      sync.Mutex
@@ -59,11 +70,26 @@ type binding struct {
 }
 
 func newEventEngine(s *Server) *eventEngine {
-	return &eventEngine{
+	e := &eventEngine{
 		s: s, dirty: make(map[bacnet.ObjectIdentifier]struct{}), kick: make(chan struct{}, 1),
+		appIn: make(map[bacnet.ObjectIdentifier]struct{}), appKick: make(chan struct{}, 1),
 		bindings: make(map[uint32]binding), asked: make(map[uint32]time.Time),
 	}
+	e.apps.s, e.apps.name, e.apps.bound = s, "EventReporter.EvaluateEvents", EvaluationBound
+	e.apps.again = e.markApp
+	return e
 }
+
+// EvaluationBound is how long the server waits for one EvaluateEvents of
+// an object of the application's own type (an object.EventReporter that is
+// not one of package object's types), and how long one pass of them takes
+// at most. Those evaluations run on a goroutine of their own, apart from
+// the library's objects, whose detection they never delay. One that has
+// not returned within the bound goes on by itself, and its object is not
+// evaluated until it returned (EvaluationsOverrun, EvaluationsSkipped); the
+// objects a pass has no time left for are evaluated in the next, in the
+// order they were marked (EvaluationsDeferred).
+const EvaluationBound = time.Second
 
 // changed is a Device observer; it never blocks.
 func (e *eventEngine) changed(c object.Change) {
@@ -186,6 +212,10 @@ func (e *eventEngine) evictLocked() uint32 {
 }
 
 func (e *eventEngine) mark(id bacnet.ObjectIdentifier) {
+	if o, ok := e.s.dev.Object(id); ok && !libraryObject(o) {
+		e.markApp(id)
+		return
+	}
 	e.mu.Lock()
 	e.dirty[id] = struct{}{}
 	e.mu.Unlock()
@@ -213,6 +243,7 @@ func (e *eventEngine) run() {
 			return
 		case <-e.kick:
 		}
+		e.reportResults()
 		e.mu.Lock()
 		ids := make([]bacnet.ObjectIdentifier, 0, len(e.dirty))
 		for id := range e.dirty {
@@ -230,6 +261,113 @@ func (e *eventEngine) run() {
 		}
 	}
 }
+
+// markApp queues the object of an application's type for evaluation,
+// once.
+func (e *eventEngine) markApp(id bacnet.ObjectIdentifier) {
+	e.amu.Lock()
+	if _, queued := e.appIn[id]; !queued {
+		e.appIn[id] = struct{}{}
+		e.appQ = append(e.appQ, id)
+	}
+	e.amu.Unlock()
+	select {
+	case e.appKick <- struct{}{}:
+	default:
+	}
+}
+
+// nextApp takes the object queued first.
+func (e *eventEngine) nextApp() (bacnet.ObjectIdentifier, bool) {
+	e.amu.Lock()
+	defer e.amu.Unlock()
+	if len(e.appQ) == 0 {
+		return bacnet.ObjectIdentifier{}, false
+	}
+	id := e.appQ[0]
+	e.appQ = e.appQ[1:]
+	delete(e.appIn, id)
+	return id, true
+}
+
+// applications evaluates the objects of the application's types, one pass
+// per kick, each EvaluateEvents bounded by EvaluationBound (e.apps) and the
+// pass too: what is left when it is over waits, counted, for the next
+// kick, at the latest the next second's tick. It runs none of the
+// application's code itself.
+func (e *eventEngine) applications() {
+	defer e.apps.end()
+	for {
+		select {
+		case <-e.s.ctx.Done():
+			return
+		case <-e.appKick:
+		}
+		start := e.s.clock.Now()
+		for e.s.clock.Now().Sub(start) < EvaluationBound {
+			if e.s.ctx.Err() != nil {
+				return
+			}
+			id, ok := e.nextApp()
+			if !ok {
+				break
+			}
+			e.apps.call(id, func() { e.evaluateApp(id) })
+		}
+		e.amu.Lock()
+		e.deferred.Add(uint64(len(e.appQ)))
+		e.amu.Unlock()
+	}
+}
+
+// evaluateApp runs EvaluateEvents of the object id, on the runner, and
+// hands its transitions to the event goroutine to report.
+func (e *eventEngine) evaluateApp(id bacnet.ObjectIdentifier) {
+	o, ok := e.s.dev.Object(id)
+	if !ok {
+		return
+	}
+	r, ok := o.(object.EventReporter)
+	if !ok {
+		return
+	}
+	trs := r.EvaluateEvents(e.s.clock.Now(), e.ackRequired)
+	if len(trs) == 0 {
+		return
+	}
+	e.rmu.Lock()
+	e.results = append(e.results, trs...)
+	e.rmu.Unlock()
+	select {
+	case e.kick <- struct{}{}:
+	default:
+	}
+}
+
+// reportResults reports the transitions of the application's objects.
+func (e *eventEngine) reportResults() {
+	e.rmu.Lock()
+	trs := e.results
+	e.results = nil
+	e.rmu.Unlock()
+	for _, tr := range trs {
+		e.report(tr)
+	}
+}
+
+// EvaluationsOverrun reports how many EvaluateEvents of objects of the
+// application's types the server stopped waiting for at EvaluationBound.
+func (s *Server) EvaluationsOverrun() uint64 { return s.events.apps.overrun.Load() }
+
+// EvaluationsSkipped reports how many evaluations objects of the
+// application's types did not get because their previous EvaluateEvents,
+// which the server stopped waiting for, had not returned.
+func (s *Server) EvaluationsSkipped() uint64 { return s.events.apps.skipped.Load() }
+
+// EvaluationsDeferred reports how many evaluations of objects of the
+// application's types a pass had no time left for (EvaluationBound), and
+// left for the next.
+func (s *Server) EvaluationsDeferred() uint64 { return s.events.deferred.Load() }
 
 func (e *eventEngine) notificationClass(n uint32) (*object.NotificationClass, bool) {
 	o, ok := e.s.dev.Object(bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeNotificationClass, Instance: n})

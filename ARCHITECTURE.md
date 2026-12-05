@@ -249,7 +249,8 @@ server on separate ports.
 | `Poll` runner: the `Poll` calls of a pass, one at a time, each waited for up to `PollBound`; at the bound housekeeping leaves the runner to that call (it ends once the call returns), marks the object busy and starts another runner | housekeeping | `Close`, or the call it was left to returns |
 | Timekeeping (expiry), every second: COV and DCC expiry, stale reassemblies, the event tick (time delays), the link share's refusal count, then the tick for housekeeping; a tick that finds the previous `Poll` pass running is skipped and counted (`TicksSkipped`). It runs none of the application's code | `New` | `Close` |
 | Delivery, queue `ObservationQueue` (256): the observer, the diagnostic function, the logger's handler, a BBMD's `Observe`, one at a time, in the order queued; what does not fit is dropped and counted | `New`, with any of them | `Close`, after the queue is delivered or the close timeout passed |
-| Event engine | `New` | `Close` |
+| Event engine: detection of package `object`'s types, and the reporting of every transition | `New` | `Close` |
+| Event evaluation: `EvaluateEvents` of the application's types, through a runner bounded by `EvaluationBound`, as the `Poll` runner; at most `EvaluationBound` a pass | `New` | `Close` |
 | COV notification run, one per subscription with pending changes | an object change | nothing left to send, or `Close` |
 | Confirmed event notification, one per confirmed recipient | a transition | answer, timeout, or `Close` |
 

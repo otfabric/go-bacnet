@@ -174,15 +174,15 @@ func TestBlockedPollDelaysOnlyItsObject(t *testing.T) {
 	})
 }
 
-// TestPollThatEndsAtItsBound: a Poll that ends as housekeeping reaches
-// PollBound is not counted as overrun, and its runner takes the next call.
+// TestPollThatEndsAtItsBound: a call that ends as its owner reaches the
+// bound is not counted as overrun, and its runner takes the next call.
 func TestPollThatEndsAtItsBound(t *testing.T) {
 	inBubble(t, func(t *testing.T) {
 		h := newHarness(t)
-		r := &pollRunner{jobs: make(chan pollJob), done: make(chan bool, 1), state: 1}
+		r := &runner{jobs: make(chan runJob), done: make(chan bool, 1), state: 1}
 		r.done <- false
 		id := bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeAnalogValue, Instance: 1}
-		if ended, left := h.s.overrun(r, id); ended || left {
+		if ended, left := h.s.polls.reachedBound(r, id); ended || left {
 			t.Fatalf("ended %v, left %v", ended, left)
 		}
 		if n := h.s.PollsOverrun(); n != 0 {
@@ -241,23 +241,17 @@ func TestObjectRemovedDuringAPass(t *testing.T) {
 	})
 }
 
-// TestNoPollOnceTheServerStopsStarting: a pass that would start a runner
-// after Close stopped the server's goroutines from starting gives no tick.
+// TestNoPollOnceTheServerStopsStarting: once Close stopped the server's
+// goroutines from starting, a call starts no runner and runs nothing.
 func TestNoPollOnceTheServerStopsStarting(t *testing.T) {
 	inBubble(t, func(t *testing.T) {
 		h := newHarness(t)
-		var polled atomic.Int32
-		if err := h.dev.Add(&pollObject{appObject: newAppObject(t, 801, "p"), poll: func() { polled.Add(1) }}); err != nil {
-			t.Fatal(err)
-		}
 		h.s.gr.Stop()
-		tm := h.s.clock.NewTimer(PollBound)
-		stopTimer(tm)
-		if r := h.s.poll(time.Now(), nil, tm); r != nil {
-			t.Fatal("a runner after Stop")
-		}
-		if n := polled.Load(); n != 0 {
-			t.Fatalf("%d polls", n)
+		b := &boundedCalls{s: h.s, name: "Poller.Poll", bound: PollBound}
+		ran := false
+		b.call(bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeAnalogValue, Instance: 1}, func() { ran = true })
+		if ran || b.r != nil {
+			t.Fatal("a call after Stop")
 		}
 	})
 }

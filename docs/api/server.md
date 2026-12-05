@@ -23,10 +23,22 @@ const DefaultCloseTimeout = 5 * time.Second
 DefaultCloseTimeout is how long Close waits for the application's code that the server runs unless WithCloseTimeout sets another bound.
 
 ```go
+const EvaluationBound = time.Second
+```
+
+EvaluationBound is how long the server waits for one EvaluateEvents of an object of the application's own type (an object.EventReporter that is not one of package object's types), and how long one pass of them takes at most. Those evaluations run on a goroutine of their own, apart from the library's objects, whose detection they never delay. One that has not returned within the bound goes on by itself, and its object is not evaluated until it returned (EvaluationsOverrun, EvaluationsSkipped); the objects a pass has no time left for are evaluated in the next, in the order they were marked (EvaluationsDeferred).
+
+```go
 const ObservationQueue = lane.DefaultLimit
 ```
 
 ObservationQueue is how many facts and diagnostics (WithObserver, WithDiagnosticFunc, WithLogger, and the facts of a BBMD's Observe) wait at most for the delivery goroutine. One that finds it full is dropped and counted (ObservationsDropped), and the next one delivered says how many were dropped just before it (Fact.LostBefore, Diagnostic.LostBefore, the log attribute lost\_before).
+
+```go
+const PasswordFactQueue = 32
+```
+
+PasswordFactQueue is how many FactPassword the delivery goroutine's queue holds beyond ObservationQueue, in places no other fact or diagnostic takes. One source (an IPv4 address, or an IPv6 /64, of the datagram's sender) takes at most an eighth of them (4): a password check whose fact does not fit fails (see WithObserver), so a source that floods its checks makes only its own fail.
 
 ```go
 const PollBound = time.Second
@@ -722,6 +734,30 @@ func (s *Server) EnableCommunication()
 ```
 
 EnableCommunication ends a DeviceCommunicationControl period that disabled communication or initiation, as an ENABLE request would: the way the application takes back the grant it gave such a request.
+
+#### func (Server) EvaluationsDeferred
+
+```go
+func (s *Server) EvaluationsDeferred() uint64
+```
+
+EvaluationsDeferred reports how many evaluations of objects of the application's types a pass had no time left for (EvaluationBound), and left for the next.
+
+#### func (Server) EvaluationsOverrun
+
+```go
+func (s *Server) EvaluationsOverrun() uint64
+```
+
+EvaluationsOverrun reports how many EvaluateEvents of objects of the application's types the server stopped waiting for at EvaluationBound.
+
+#### func (Server) EvaluationsSkipped
+
+```go
+func (s *Server) EvaluationsSkipped() uint64
+```
+
+EvaluationsSkipped reports how many evaluations objects of the application's types did not get because their previous EvaluateEvents, which the server stopped waiting for, had not returned.
 
 #### func (Server) ForgetRoute
 

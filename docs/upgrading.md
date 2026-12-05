@@ -37,6 +37,15 @@ An `Admit` that needs longer than `ConnectWait` (10 s by default) refuses
 the connection: raise `ConnectWait`, or answer from data the application
 holds already.
 
+### `EvaluateEvents` of the application's types runs apart, bounded
+
+An `EvaluateEvents` of an object of the application's own type runs on a
+goroutine of its own, at the same time as the library's objects'
+detection, and is waited for up to `server.EvaluationBound` (1 s). Keep it
+short, and guard state it shares with other objects with a lock.
+`EvaluationsOverrun()`, `EvaluationsSkipped()` and `EvaluationsDeferred()`
+show when it takes too long.
+
 ### An object's `Poll` is waited for up to `server.PollBound`
 
 A `Poll` (or a Schedule's `BeforeWrite`) that takes longer than a second

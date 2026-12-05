@@ -82,7 +82,7 @@ type Server struct {
 	// with the previous one.
 	pollKick     chan time.Time
 	ticksSkipped atomic.Uint64
-	polls        pollState
+	polls        boundedCalls
 	delivering   atomic.Uint64
 
 	resp   *responder
@@ -132,6 +132,7 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 		pollKick: make(chan time.Time),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.polls.s, s.polls.name, s.polls.bound = s, "Poller.Poll", PollBound
 	s.startObservations()
 	s.resp = newResponder(s)
 	s.req = newRequester(s)
@@ -155,6 +156,7 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 	s.loop("expiry", s.expiry)
 	s.loop("housekeeping", s.housekeeping)
 	s.loop("event engine", s.events.run)
+	s.loop("event evaluation", s.events.applications)
 	s.events.tick() // initial detection
 	return s, nil
 }
