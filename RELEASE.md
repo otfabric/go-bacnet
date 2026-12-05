@@ -2,7 +2,7 @@
 
 ## v0.22.0
 
-**Date:** 2026-12-04
+**Date:** 2026-12-05
 **Previous release:** v0.21.1
 
 Requires **Go 1.26+**. Interop pins unchanged. A minor release from the policy 1.8 work (otfabric/engineering, CONC-R01 and CONC-R02): `Close` of `server.Server`, `client.Client`, `sc.Node` and `sc.Hub` no longer waits without a bound for the application's code that does not return, counts what it leaves running, and starts none of the application's code once it has. `client.Client.Close` may now be called from the client's callbacks. The items under Breaking change what `Close` waits for; read them and [docs/upgrading.md](docs/upgrading.md) before upgrading.
