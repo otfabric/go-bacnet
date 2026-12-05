@@ -183,14 +183,21 @@ func (g *Group) Adopt(sh *Share) (leave func()) {
 // abandons (WaitFor), Call stops waiting, and starts nothing: the Result
 // then has Abandoned set. A call it stopped waiting for is counted as
 // abandoned until fn returns, one not started as discarded.
-func (g *Group) Call(fn func()) guard.Result { return g.call(fn, false) }
+func (g *Group) Call(fn func()) guard.Result { return g.call(fn, false, nil) }
 
 // CallLive is Call that also starts nothing, counted as discarded, on a
 // goroutine of g that gave its count back (Release): one on which the
 // component's Close was called, which that Close no longer waits for.
-func (g *Group) CallLive(fn func()) guard.Result { return g.call(fn, true) }
+func (g *Group) CallLive(fn func()) guard.Result { return g.call(fn, true, nil) }
 
-func (g *Group) call(fn func(), live bool) guard.Result {
+// CallWithin is Call that also stops waiting when deadline is closed: fn
+// is then counted as abandoned (Abandonment) until it returns, as at the
+// bound of WaitFor, and the caller goes on.
+func (g *Group) CallWithin(deadline <-chan struct{}, fn func()) guard.Result {
+	return g.call(fn, false, deadline)
+}
+
+func (g *Group) call(fn func(), live bool, deadline <-chan struct{}) guard.Result {
 	if g.Skip() {
 		return guard.Result{Abandoned: true}
 	}
@@ -207,7 +214,7 @@ func (g *Group) call(fn func(), live bool) guard.Result {
 	// waiting for it: fn is then counted as abandoned until it ends (one
 	// that ended meanwhile is counted in the total only).
 	var state atomic.Int32
-	r := guard.CallUntil(func() {
+	r := guard.CallWithin(func() {
 		defer func() {
 			if state.Swap(1) == 2 {
 				g.running.Add(-1)
@@ -215,7 +222,7 @@ func (g *Group) call(fn func(), live bool) guard.Result {
 		}()
 		defer g.Adopt(sh)()
 		fn()
-	}, g.stopped())
+	}, g.stopped(), deadline)
 	if r.Abandoned {
 		g.total.Add(1)
 		g.running.Add(1 - int64(state.Swap(2)))
@@ -287,6 +294,40 @@ func (g *Group) WaitFor(d time.Duration) (abandoned int) {
 	}
 	abandoned = g.abandon()
 	<-done
+	return abandoned
+}
+
+// WaitForTail is WaitFor for a group with a tail: a goroutine that gave
+// its count back (Release) and ends only after the others, once closeTail
+// was called, such as the one that delivers what the others queued. It
+// waits for the others, then calls closeTail and waits for tail to be
+// closed, both within d. At d it abandons as WaitFor does; closeTail is
+// called and tail waited for in any case.
+func (g *Group) WaitForTail(d time.Duration, closeTail func(), tail <-chan struct{}) (abandoned int) {
+	done := make(chan struct{})
+	go func() {
+		g.wg.Wait()
+		close(done)
+	}()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		abandoned = g.abandon()
+		<-done
+		closeTail()
+		<-tail
+		return abandoned
+	}
+	closeTail()
+	select {
+	case <-tail:
+		return 0
+	case <-t.C:
+	}
+	abandoned = g.abandon()
+	<-tail
 	return abandoned
 }
 
