@@ -132,10 +132,10 @@ func TestCloseFromCallback(t *testing.T) {
 }
 
 // After a Close from a callback, nothing more of the application's code is
-// started on that callback's goroutine: the observer that would report the
-// Authorizer's decision is not called, and counted as discarded; the
-// deliveries the dispatcher had queued behind the handler that closed are
-// discarded and counted.
+// started for it: the Authorizer's decision after Close refuses, and its
+// fact, reported once the client is closed, is dropped and counted
+// (ObservationsDropped); the deliveries the dispatcher had queued behind the
+// handler that closed are discarded and counted (Abandoned).
 func TestNoCallbackAfterCloseOnItsGoroutine(t *testing.T) {
 	t.Run("observer after the Authorizer", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -150,8 +150,11 @@ func TestNoCallbackAfterCloseOnItsGoroutine(t *testing.T) {
 			if n := observed.Load(); n != 0 {
 				t.Fatalf("observer called %d times after Close", n)
 			}
-			if a := env.Client.Abandoned(); a.Discarded != 1 {
-				t.Fatalf("Abandoned %+v, want 1 discarded", a)
+			if n := env.Client.ObservationsDropped(); n != 1 {
+				t.Fatalf("ObservationsDropped %d, want 1", n)
+			}
+			if a := env.Client.Abandoned(); a != (Abandonment{}) {
+				t.Fatalf("Abandoned %+v, want none", a)
 			}
 		})
 	})

@@ -161,7 +161,7 @@ func TestFDRetryBackoffAfterTimeouts(t *testing.T) {
 	if r.c.ForeignDeviceRegistered() {
 		t.Fatal("registered without a Result")
 	}
-	failed := r.diag.with(fdFailedMsg)
+	failed := r.waitDiag(t, fdFailedMsg, 6)
 	if len(failed) != 6 {
 		t.Fatalf("%d failure diagnostics, want 6", len(failed))
 	}
@@ -184,7 +184,7 @@ func TestFDRetryAfterNAK(t *testing.T) {
 		r.expectTimer(t, fdRetryNAK, "retry after NAK")
 	}
 	waitRegisterFD(t, r.tr, 4)
-	failed := r.diag.with(fdFailedMsg)
+	failed := r.waitDiag(t, fdFailedMsg, 3)
 	if len(failed) != 3 || failed[2].Fields["failure"] != "nak" || failed[2].Fields["retry_in"] != "1m0s" {
 		t.Fatalf("NAK diagnostics %v", failed)
 	}
@@ -211,7 +211,7 @@ func TestFDRetryRecoveryResetsBackoff(t *testing.T) {
 	}
 	r.created(t, fdTestTTL, "expiry") // attempt 3, sent and accepted at 16 s
 	r.expectTimer(t, 30*time.Second, "renewal")
-	if got := r.diag.with("foreign-device registration recovered"); len(got) != 1 || got[0].Fields["attempts"] != 3 {
+	if got := r.waitDiag(t, "foreign-device registration recovered", 1); len(got) != 1 || got[0].Fields["attempts"] != 3 {
 		t.Fatalf("recovery diagnostics %v", got)
 	}
 	// The renewal is lost: the backoff starts again at 2 s.

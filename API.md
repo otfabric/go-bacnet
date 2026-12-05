@@ -379,22 +379,29 @@ identify a device known only by address. Not every stack implements it.
 
 ## Event delivery
 
-Default `WithEventNotificationHandler` is synchronous on the receive path.
+No application code runs on the client's receive loop: it queues each
+callback without waiting and reads on. Without a dispatcher the
+`WithEventNotificationHandler` and `WithWhoAmIHandler` calls share one
+queue of 256, delivered one at a time in arrival order; a call that does not
+fit, or that arrives once the client is closed, is dropped, counted
+(`Client.ObservationsDropped`) and reported (`queue_drop`), and the next
+delivery's `LostBefore` says how many were dropped just before it.
 `WithEventDispatcher` adds a bounded worker queue (`Workers`, `BufferSize`,
 `Overflow` DropNewest/DropOldest) with panic recovery; Confirmed notifications
 are still SimpleACK'd before enqueue. `OpenEventStream` remains an independent
-bounded consumer. At `Close` the dispatcher's workers deliver what is queued
-until the close timeout, and the rest is discarded and counted
-(`Client.Abandoned`).
+bounded consumer. At `Close` the handler queue and the dispatcher's workers
+deliver what is queued until the close timeout, and the rest is discarded and
+counted (`Client.Abandoned`).
 
 The contract of the client's callbacks:
 
 | Callback | Goroutine | Calls it may make | `Close` |
 |---|---|---|---|
-| `EventNotificationHandler`, `WhoAmIHandler` (no dispatcher) | the receive loop, on a goroutine of their own while the loop waits; one at a time | any method, `Close` included; a call that waits for an answer ends at its APDU timeout | waited for up to the close timeout, then abandoned and counted |
+| `EventNotificationHandler`, `WhoAmIHandler` (no dispatcher) | a goroutine of their own, from a queue of 256 they share; one at a time, in arrival order; what does not fit is dropped and counted (`ObservationsDropped`, `LostBefore`) | any method, `Close` included | queued calls are delivered within the close timeout, the rest discarded and counted; a running one is abandoned past the bound |
 | `EventDispatcherConfig.Handler` | one of `Workers` goroutines; up to `Workers` at once | any method, `Close` included | queued deliveries are delivered within the close timeout, the rest discarded and counted; a running one is abandoned past the bound |
-| `Authorizer` | the receive loop, on a goroutine of its own; one at a time; its context ends at the APDU timeout and at `Close`, and a late allow is refused | any method, `Close` included | abandoned past the bound |
-| observer, diagnostic function, logger handler | the goroutine that noticed the event, on a goroutine of their own while it waits | any method, `Close` included | abandoned past the bound; after a `Close` from a callback nothing more is started on that goroutine |
+| `Authorizer` | a goroutine of its own, from a queue of 64 indications; one at a time, in arrival order; its context ends at the APDU timeout counted from the indication's arrival, and at `Close`; a late allow is refused, an indication whose time ran out in the queue is refused without asking, one that does not fit is refused (`ErrDecisionQueueFull`) | any method, `Close` included | the waiting indications are discarded and counted; a running decision is abandoned past the bound |
+| observer (`FactDecided`), diagnostic function, logger handler | a goroutine of their own, from a queue of 256 they share; one at a time, in order; what does not fit is dropped and counted (`ObservationsDropped`, `LostBefore`) | any method, `Close` included | queued calls are delivered within the close timeout, the rest discarded and counted; a running one is abandoned past the bound; what is reported after `Close` is dropped and counted |
+| observer (`FactSendRefused`) | a goroutine of its own while the refused call waits | any method, `Close` included | abandoned past the bound |
 
 ## RPM result model
 
@@ -438,8 +445,10 @@ object registries do not share entries.
 Inbound Confirmed/Unconfirmed EventNotification is distinct from COV.
 `WithEventNotificationHandler` / `SetEventNotificationHandler` delivers decoded
 notifications; confirmed indications are SimpleACK'd before the handler runs.
-The handler is synchronous on the receive path — return promptly and do not
-call Client methods that wait for responses. Handler panics are recovered.
+The handler runs on a goroutine of its own, off the receive loop (see Event
+delivery): it may call Client methods that wait for responses, and one that
+blocks delays only the deliveries queued behind it. Handler panics are
+recovered.
 `AcknowledgeAlarm` and `GetEventInformation` are typed initiate helpers.
 `EventNotification.Parameters` types common NotificationParameters CHOICEs
 (change-of-state, change-of-bitstring, change-of-value, out-of-range);
@@ -464,8 +473,10 @@ payload through send. See `client.InvokeConfirmed` GoDoc.
 The client is silent by default. `WithLogger(*slog.Logger)` logs, and
 `WithDiagnosticFunc(func(Diagnostic))` reports, what the client notices that
 no caller is waiting for: dropped frames, route changes, failed registration,
-dropped notifications. Both run synchronously on the receive and timeout
-paths. Kinds, levels and callback rules are in
+dropped notifications. Both run on a goroutine of their own, from a bounded
+queue they share with the observer's facts: what does not fit is dropped and
+counted (`Client.ObservationsDropped`, `Diagnostic.LostBefore`, the log
+entry's `lost_before`). Kinds, levels and callback rules are in
 [OBSERVABILITY.md](OBSERVABILITY.md).
 
 ## Requests from devices
@@ -478,26 +489,34 @@ answered with Reject `unrecognized-service`, a segmented one with Abort
 retrying. Requests in transit to another BACnet network are ignored.
 
 `WithAuthorizer(client.Authorizer)` decides what the client acts on
-unasked (SEC-R02), on the receive loop, before any effect: the confirmed
+unasked (SEC-R02), off the receive loop and before any effect: the confirmed
 notifications above (`IndicationConfirmed`; a refusal is answered with the
 Reject, Abort or Error the error selects, by default Error
 services/service-request-denied), the I-Am, I-Have, unconfirmed COV, event
 and audit notifications and Who-Am-I it acts on (`IndicationUnconfirmed`;
 a refusal drops it, so an I-Am is not recorded), and the network layer
 messages that change its router table (`IndicationNetwork`). Answers to the
-client's own requests are matched to them and not asked. A decision that
+client's own requests are matched to them and not asked. The indications
+wait for a decision in a queue of 64 and are decided one at a time in arrival
+order, while the receive loop reads on; one that does not fit is refused
+without asking (`ErrDecisionQueueFull`: a confirmed request is answered with
+Abort out-of-resources, any other indication is dropped). A decision that
 panics, calls `runtime.Goexit` or allows after its deadline or `Close`
-refuses. `Indication.Address` and `Origin` are claimed by the sender or a
+refuses; the deadline is the APDU timeout from the indication's arrival, and
+an indication whose time ran out in the queue is refused without asking
+(`ErrLateDecision`). `Close` discards the indications still waiting
+(`Abandonment.Discarded`). `Indication.Payload` is the Authorizer's own copy.
+`Indication.Address` and `Origin` are claimed by the sender or a
 BBMD, `Immediate` is the datagram's source; `WithObserver` receives each
-decision as a `client.Fact`.
+decision as a `client.Fact`, queued with the diagnostics.
 
 A Who-Am-I (an unconfirmed request from a device that has no identity yet)
 reaches the handler of `WithWhoAmIHandler` / `SetWhoAmIHandler` with the
 device's vendor, model name and serial number and the path it came on;
-without a handler it is ignored. The handler runs on the receive path, as the
-event notification handler does, on a goroutine of its own while the receive
-loop waits: a panic or `runtime.Goexit` in it is reported as an
-`unexpected_apdu` diagnostic and the loop goes on. `WhoAmIDelivery.Target()` addresses the
+without a handler it is ignored. The handler runs off the receive loop, from
+the queue it shares with the event notification handler (see Event
+delivery): a panic or `runtime.Goexit` in it is reported as an
+`unexpected_apdu` diagnostic and the deliveries go on. `WhoAmIDelivery.Target()` addresses the
 device over that path as `DeviceObservation.Target()` does: through the router
 for a device on another network, and at the device's own B/IP address for one
 whose Who-Am-I a BBMD forwarded. A You-Are for it goes to that Target with
@@ -581,8 +600,8 @@ Do not retain aliased slices after the datagram buffer is reused.
 - Segment timeout / cancel / Close / transport failure during send may emit a
   client Abort; after any transmission attempt, side-effecting services wrap as
   outcome-unknown
-- EventNotification handlers run on the receive path: do not block or call
-  Client RPCs from the callback (deadlock risk); panics are recovered
+- EventNotification handlers run off the receive loop, from a bounded queue
+  (see Event delivery); panics are recovered
 - ReadRangeACK with property `Log_Buffer` requires a successful typed split
   into the record type of the object (`LogRecords`, `LogMultipleRecords` or
   `EventLogRecords`); known NotificationParameters CHOICEs reject malformed

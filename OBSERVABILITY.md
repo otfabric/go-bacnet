@@ -25,6 +25,7 @@ type Diagnostic struct {
     Kind    string         // stable, bounded set (below)
     Message string
     Fields  map[string]any // small, per-kind; may be nil
+    LostBefore uint64      // dropped just before this one (Callback rules)
 }
 ```
 
@@ -32,7 +33,7 @@ type Diagnostic struct {
 |---|---|---|
 | `transport` | Warn | The socket failed to receive; the client retries with backoff (5 ms doubling to 500 ms) |
 | `foreign_device` | Warn | Registration with the BBMD failed or was refused (with `failure`, `attempts`, `retry_in`, and `valid_for` while the registration still holds), expired, or recovered after failures; a Distribute-Broadcast-To-Network-NAK made the client register again; a BVLC-Result or Forwarded-NPDU came from a peer that is not the BBMD; a local Original-Broadcast-NPDU was dropped (a foreign device does not execute one, IC 135-2024-8) |
-| `queue_drop` | Warn | A COV notification was dropped because the subscription's event buffer was full |
+| `queue_drop` | Warn | A COV notification was dropped because the subscription's event buffer was full; an EventNotification or Who-Am-I handler call was dropped because the handler queue was full or the client closed ("… handler call dropped"; field `dropped_total`); an indication was refused without asking the `Authorizer` because 64 were waiting for a decision ("indication refused: too many waiting for a decision"; fields `id`, `kind`, `service`, `message`) |
 | `registry_eviction` | Warn | A device or object observation was evicted (TTL, per-instance path limit, global limit) |
 | `duplicate_device_instance` | Warn | The same device instance announced itself from a second address |
 | `router` | Info | I-Am-Router-To-Network, Router-Busy/Available, Reject-Message-To-Network and other network-layer messages |
@@ -82,23 +83,33 @@ tag number. They do not include the offending octets.
 
 ## Callback rules
 
-`WithDiagnosticFunc` callbacks and `slog` handlers run **synchronously on the
-goroutine that noticed the condition**, in most cases the receive loop:
+The client runs none of the application's code on its receive loop or its
+timers. `WithDiagnosticFunc` callbacks, `slog` handlers and the observer's
+`FactDecided` facts are queued without waiting, in one queue of 256
+entries, and delivered **on a goroutine of their own, one at a time, in the
+order they were reported**:
 
-- return promptly: a slow callback delays every response the client is waiting for;
-- do not call methods of the same `Client` that wait for an answer from the callback (a `Subscription.Close` waits for the cancellation's answer, which the receive loop cannot read while it runs the callback, until the APDU timeout); `Client.Close` may be called from the callback: it waits for every goroutine of the client but the callback's own, up to `WithCloseTimeout`;
-- expect concurrent calls, since timers and request goroutines also report.
+- a slow callback delays only the diagnostics, facts and log entries queued behind it, never a response the client is waiting for;
+- what does not fit, or is reported once the client is closed, is dropped and counted: `Client.ObservationsDropped()`, and the next one delivered carries the number dropped just before it (`Diagnostic.LostBefore`, `Fact.LostBefore`, a `lost_before` attribute on the log entry);
+- the callback may call any method of the `Client`, one that waits for an answer included; `Client.Close` may be called from it: it waits for every goroutine of the client but the callback's own, up to `WithCloseTimeout`, and the entries still queued are delivered within that bound, the rest discarded and counted (`Client.Abandoned`).
 
-Each runs on a goroutine of its own while the goroutine that noticed the
-condition waits, so a callback that panics or calls `runtime.Goexit` ends
-neither that goroutine nor the process: the diagnostic function's failure
-is logged as a `callback` diagnostic, the logger handler's is dropped.
+Each call runs on a goroutine of its own, so a callback that panics or
+calls `runtime.Goexit` ends neither the client's goroutine nor the process:
+the diagnostic function's failure is logged as a `callback` diagnostic, the
+logger handler's is dropped.
 
-The same rules hold for `WithEventNotificationHandler`, the Who-Am-I
-handler and the handler of `WithEventDispatcher` (whose worker goes on); a
-failure of theirs is an `unexpected_apdu` diagnostic. For event handling
+`WithEventNotificationHandler` and the Who-Am-I handler share a second
+queue of 256 with the same rules (`EventNotificationDelivery.LostBefore`,
+`WhoAmIDelivery.LostBefore`, and a `queue_drop` diagnostic for each call
+dropped); the handler of `WithEventDispatcher` runs on its workers. A
+failure of a handler is an `unexpected_apdu` diagnostic. For event handling
 that takes time use `WithEventDispatcher` (bounded worker pool) or
 `OpenEventStream` (bounded channel); see [API.md](API.md#event-delivery).
+
+The client's `Authorizer` decides off the receive loop, from a queue of 64
+indications; one that does not fit is refused without asking
+(`ErrDecisionQueueFull`), reported as a `FactDecided` and a `queue_drop`
+diagnostic ("indication refused: too many waiting for a decision").
 
 ## Signals that are results, not diagnostics
 
@@ -185,7 +196,11 @@ go1.27.4 at the same counts as v0.12.0).
   so facts of one goroutine keep their order and none is queued or
   dropped. It must return at once: on the receive loop it delays every
   datagram. An application that forwards facts elsewhere owns the queue,
-  its bound and what it drops.
+  its bound and what it drops. The exception is a client `FactDecided`:
+  it is queued with the client's diagnostics and delivered in order on a
+  goroutine of its own, never on the receive loop; one that does not fit
+  is dropped and counted (`Client.ObservationsDropped`, `Fact.LostBefore`;
+  see Callback rules).
 - **It changes nothing.** The observer's return, a panic or
   `runtime.Goexit` in it (a `callback` diagnostic) and a change to its
   argument leave what the library does next as it was. A `Fact` holds no

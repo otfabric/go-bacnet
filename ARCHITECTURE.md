@@ -141,10 +141,17 @@ one injected `Transport`), one invoke-ID space, one set of caches.
 | Segment reassembly timer, one per segmented response in flight | first segment | reassembly done, timeout, or `Close` |
 | COV renewal, one per subscription | `SubscribeCOV…` | `Subscription.Close` or `Close` |
 | Event dispatcher workers | `New` with `WithEventDispatcher` | `Close` |
+| Decisions, queue 64: the `Authorizer`, then what the client does with an indication it allowed | `New` | `Close` |
+| Handler calls, queue 256: the EventNotification handler (without a dispatcher) and the Who-Am-I handler | `New` | `Close` |
+| Observations, queue 256: the diagnostic function, the logger, the observer's `FactDecided` | `New` | `Close` |
 
 `Close` waits for all of them, and for the application's callbacks they run
-up to the close timeout (`WithCloseTimeout`); a callback still running then
-is abandoned and counted (`Abandoned`). A request runs on the goroutine of its caller;
+up to the close timeout (`WithCloseTimeout`); the queued handler calls and
+observations are delivered within that bound and the indications waiting
+for a decision discarded; a callback still running then is abandoned and
+counted, and what is still queued discarded and counted (`Abandoned`).
+What does not fit a queue is dropped and counted
+(`ObservationsDropped`, `LostBefore`; for decisions `ErrDecisionQueueFull`). A request runs on the goroutine of its caller;
 the client starts no goroutine per request.
 
 ### A confirmed request
@@ -172,12 +179,16 @@ opt-ins are data in one table, the confirmed-service policy registry
 
 ### What runs on the receive loop
 
-Decoding, transaction completion, the SimpleACK for a confirmed notification,
-SegmentACKs, registry and route-cache updates, the synchronous
-EventNotification handler and the diagnostic callback all run on the receive
-loop. That keeps ordering simple and means a slow handler or callback stalls
-reception: use `WithEventDispatcher` or `OpenEventStream` for work that takes
-time, and do not call the Client from a handler.
+Decoding, transaction completion, the SimpleACK for a confirmed notification
+(without an `Authorizer`), SegmentACKs, and registry and route-cache updates
+run on the receive loop; none of the application's code does. The handlers,
+the diagnostic function, the logger and the observer are queued without
+waiting and run on goroutines of their own, one at a time per queue, in the
+order they were queued. With an `Authorizer` the indications it decides are
+queued for it, and what the client does with an allowed one (the SimpleACK,
+the registry or route-cache update, the delivery) follows the decision on
+that goroutine, in arrival order. A slow callback delays only what is queued
+behind it, never the answers the client waits for, and may call the Client.
 
 The client answers confirmed requests only for the notification services it
 consumes (COV, COV-multiple, event, audit). Any other confirmed request gets a

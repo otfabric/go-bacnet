@@ -90,7 +90,7 @@ func (s *eventStream) publish(d EventNotificationDelivery) {
 // OpenEventStream installs a bounded EventNotification stream.
 //
 // BufferSize is the soft capacity for notification events (Closed uses an
-// extra slot when possible). The synchronous handler from
+// extra slot when possible). The handler from
 // SetEventNotificationHandler / WithEventNotificationHandler still runs when
 // set; the stream is additive.
 //

@@ -958,6 +958,9 @@ func TestHostileEventNotificationPriority(t *testing.T) {
 	h.apdu(to, apdu.AppendUnconfirmedRequest(nil, apdu.UnconfirmedRequest{ServiceChoice: apdu.ServiceUnconfirmedEventNotification, Payload: wide}))
 	h.apdu(to, apdu.AppendUnconfirmedRequest(nil, apdu.UnconfirmedRequest{ServiceChoice: apdu.ServiceUnconfirmedEventNotification, Payload: payload}))
 	roundTrip(t, ctx, c, h)
+	// The handler runs off the receive loop: the valid notification, read
+	// after the widened one, is delivered once it is handled.
+	waitFor(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(got) > 0 }, "the valid notification was not delivered")
 
 	mu.Lock()
 	defer mu.Unlock()
