@@ -442,3 +442,25 @@ func TestCloseDrainsTheHandlerQueueWithinTheBound(t *testing.T) {
 		})
 	})
 }
+
+// A confirmed indication the Authorizer allows is served once the decision
+// returns, from the client's own copy of the request: the peer gets its
+// SimpleACK for the invoke ID it sent.
+func TestAllowedConfirmedIndicationServed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var asked atomic.Int32
+		env := bubblePair(t, WithAuthorizer(func(_ context.Context, ind Indication) error {
+			if ind.Kind == IndicationConfirmed {
+				asked.Add(1)
+			}
+			return nil
+		}))
+		since := len(env.ClientTr.Outbox())
+		confirmedEventNotification(t, env, 7)
+		synctest.Wait()
+		sent := sentAPDUs(t, env.ClientTr, since)
+		if asked.Load() != 1 || len(sent) != 1 || sent[0].Type != apdu.TypeSimpleACK || sent[0].SimpleACK.InvokeID != 7 {
+			t.Fatalf("asked %d, sent %+v; want one SimpleACK for invoke ID 7", asked.Load(), sent)
+		}
+	})
+}
