@@ -149,7 +149,7 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 // called this way.
 func (s *Server) call(name string, fields map[string]any, fn func()) bool {
 	r := s.gr.Call(fn)
-	if !r.Returned {
+	if !r.Returned && !r.Abandoned {
 		s.diag.Report(callbackEvent(name, r.String(), r.Stack, fields))
 	}
 	return r.Returned
@@ -188,14 +188,21 @@ func (s *Server) spawn(fn func()) bool {
 // a deferred function. fn is called with no lock of the server held, and
 // the objects of package object release theirs before guard sees the
 // failure.
+//
+// Once Close has abandoned the server's goroutines (WithCloseTimeout),
+// guard starts no more of the application's code: it counts fn as
+// discarded (Abandoned) and returns false.
 func (s *Server) guard(name string, fields map[string]any, fn func()) (ok bool) {
+	if s.gr.Skip() {
+		return false
+	}
 	defer func() {
 		if ok {
 			return
 		}
 		how := "runtime.Goexit"
 		if v := recover(); v != nil {
-			how = fmt.Sprint(v)
+			how = guard.Describe(v)
 		}
 		s.diag.Report(callbackEvent(name, how, debug.Stack(), fields))
 	}()
@@ -226,6 +233,17 @@ func (s *Server) Local() bip.Endpoint { return s.tr.Local() }
 // returns once the server is closed. After Close, IAm returns an error that
 // matches bacnet.ErrClosed.
 //
+// Close cancels the context that hooks, the Authorizer, the route decision
+// and the BBMD get, then waits for the server's goroutines and for the
+// application's code they run (hooks, objects, the Authorizer, the route
+// decision, the BBMD, the observer, the diagnostic function and the
+// logger) up to the close timeout (WithCloseTimeout, DefaultCloseTimeout).
+// Code that has not returned by then is abandoned: Close returns without
+// it, and Abandoned counts it until it returns. No more of the
+// application's code is started after that; Abandoned counts what is not.
+// A request whose code was abandoned is not answered, and what its code
+// allows once it returns is not applied (see Hooks).
+//
 // Close may be called from the application's code that the server runs: a
 // hook, a method of an object, the diagnostic function, an observer. It
 // then waits for every goroutine of the server but the one it was called
@@ -247,12 +265,33 @@ func (s *Server) Close() error {
 		s.unobs()
 		s.cancel()
 		err = s.tr.Close()
-		s.gr.Wait()
+		s.gr.WaitFor(s.cfg.closeTimeout)
 		s.resp.close()
 		s.cov.close()
 		s.dev.Bind(nil)
 	})
 	return err
+}
+
+// Abandonment is what Close left behind (Server.Abandoned).
+type Abandonment struct {
+	// Running counts the executions of the application's code that Close
+	// stopped waiting for and that have not returned yet.
+	Running int
+	// Total counts the executions Close stopped waiting for, returned or
+	// not.
+	Total uint64
+	// Discarded counts the calls of the application's code not made once
+	// Close had abandoned the server's goroutines: hooks, objects,
+	// decisions, facts for the observer, diagnostics.
+	Discarded uint64
+}
+
+// Abandoned reports what Close left behind. It is zero until Close has
+// returned without waiting for some of the application's code.
+func (s *Server) Abandoned() Abandonment {
+	running, total, discarded := s.gr.Abandonment()
+	return Abandonment{Running: running, Total: total, Discarded: discarded}
 }
 
 // errClosed is what the server's methods return after Close. It matches
@@ -426,6 +465,9 @@ func (s *Server) housekeeping() {
 			s.dcc.expire(now)
 			s.resp.expire(now)
 			s.poll(now)
+			if s.ctx.Err() != nil {
+				return
+			}
 			s.guard("event detection", nil, s.events.tick)
 			s.reportShare()
 		}
@@ -470,7 +512,7 @@ func newDiagSink(l *slog.Logger, fn func(Diagnostic), call func(func()) guard.Re
 	// the server's goroutine goes on either way.
 	return diag.Func(func(e diag.Event) {
 		if fn != nil {
-			if r := call(func() { fn(Diagnostic{Kind: string(e.Kind), Message: e.Message, Fields: e.Fields}) }); !r.Returned && l != nil {
+			if r := call(func() { fn(Diagnostic{Kind: string(e.Kind), Message: e.Message, Fields: e.Fields}) }); !r.Returned && !r.Abandoned && l != nil {
 				failed := callbackEvent("diagnostic function", r.String(), r.Stack, nil)
 				_ = call(func() { log(failed) })
 			}

@@ -80,6 +80,9 @@ const (
 	DefaultQueue = 128
 	// DefaultWriteTimeout bounds one write to the transport.
 	DefaultWriteTimeout = 10 * time.Second
+	// DefaultCloseTimeout is how long Close waits for the application's
+	// code still running once the disconnection is done (CloseTimeout).
+	DefaultCloseTimeout = 5 * time.Second
 )
 ```
 
@@ -211,6 +214,26 @@ func VerifyStateWith(cs tls.ConnectionState, roots *x509.CertPool, now time.Time
 VerifyStateWith verifies an established TLS connection: TLS 1.3, and the peer's operational certificate as opts says (VerifyOptions) at now. The issuer certificates are opts.Issuers; roots is used only with StrictX509Validation and no Issuers, and must otherwise be nil or hold exactly Issuers. Options TLSConfigWith refuses are an ErrTLSConfig. It returns the verified peer certificate. The node and the hub call it on every connection after the handshake, with the options of the handshake; it is exported for transports and tests.
 
 ## Types
+
+### type Abandonment
+
+```go
+type Abandonment struct {
+	// Running counts the executions of the application's code (the
+	// Observer, Admit, the Dialer, VerifyOptions.Revoked, a Conn or
+	// Acceptor method) that Close stopped waiting for and that have not
+	// returned yet. Each ends when that code returns; nothing of the node
+	// or hub depends on it any more.
+	Running int
+	// Total counts every such execution, returned or not.
+	Total uint64
+	// Discarded counts the calls of the application's code (observations
+	// included) that were not made because Close had stopped waiting.
+	Discarded uint64
+}
+```
+
+Abandonment is what a Close of a Node or Hub stopped waiting for (NodeConfig.CloseTimeout, HubConfig.CloseTimeout).
 
 ### type Acceptor
 
@@ -483,6 +506,14 @@ func NewHub(cfg HubConfig) (*Hub, error)
 
 NewHub starts a hub function: it validates cfg, starts listening and accepts connections until Close.
 
+#### func (Hub) Abandoned
+
+```go
+func (h *Hub) Abandoned() Abandonment
+```
+
+Abandoned reports what Close stopped waiting for. It is safe to call at any time; before such a Close, every count is zero.
+
 #### func (Hub) Addr
 
 ```go
@@ -498,6 +529,8 @@ func (h *Hub) Close() error
 ```
 
 Close stops accepting, disconnects every node (Disconnect-Request, then the Disconnect-ACK or the disconnect wait timeout) and returns when every goroutine of the hub has ended.
+
+The wait is bounded: by DisconnectWait plus CloseTimeout. A goroutine of the hub that still runs the application's code then (Admit, the Observer, VerifyOptions.Revoked, an Acceptor or Conn that does not end when its context does) is abandoned: Close returns without it, Abandoned counts it until that code returns, and the hub calls none of the application's code after it, counting the observations it does not deliver. Only the goroutine running that code is left, and it ends once the code returns.
 
 Close may be called from the application's code that the hub runs: Admit, the Observer, the Conn or VerifyOptions.Revoked. It then waits for every goroutine of the hub but the one it was called on, and returns. That goroutine ends by itself once the code that called Close returns.
 
@@ -560,6 +593,12 @@ type HubConfig struct {
 	// WriteTimeout bounds one write to the transport. Default
 	// DefaultWriteTimeout.
 	WriteTimeout time.Duration
+	// CloseTimeout bounds how long Close waits, after the disconnect wait
+	// timeout, for the hub's goroutines that still run the application's
+	// code: Admit, the Observer, VerifyOptions.Revoked, the Acceptor and
+	// the Conn. Close then stops waiting for them (Hub.Abandoned).
+	// Default DefaultCloseTimeout.
+	CloseTimeout time.Duration
 
 	// MaxBVLCLength and MaxNPDULength are the limits sent in the
 	// Connect-Accept. A longer message received ends the connection.
@@ -709,6 +748,14 @@ func NewNode(cfg NodeConfig) (*Node, error)
 
 NewNode validates cfg and starts the node's hub connector, which connects to the primary hub function at once.
 
+#### func (Node) Abandoned
+
+```go
+func (n *Node) Abandoned() Abandonment
+```
+
+Abandoned reports what Close stopped waiting for. It is safe to call at any time; before such a Close, every count is zero.
+
 #### func (Node) Close
 
 ```go
@@ -716,6 +763,8 @@ func (n *Node) Close() error
 ```
 
 Close disconnects the hub connection (Disconnect-Request, then waits up to the disconnect wait timeout for its answer), stops the node and waits for its goroutines. It is idempotent; every call returns once the node is closed.
+
+The wait is bounded: by DisconnectWait plus CloseTimeout. A goroutine of the node that still runs the application's code then (the Observer, the Dialer, VerifyOptions.Revoked, a Conn that does not end when its context does) is abandoned: Close returns without it, Abandoned counts it until that code returns, and the node calls none of the application's code after it, counting the observations it does not deliver. Only the goroutine running that code is left, and it ends once the code returns.
 
 Close may be called from the application's code that the node runs: the Observer, the Dialer, the Conn or VerifyOptions.Revoked. It then waits for every goroutine of the node but the one it was called on, and returns. That goroutine ends by itself once the code that called Close returns.
 
@@ -812,6 +861,12 @@ type NodeConfig struct {
 	// WriteTimeout bounds one write to the transport; a write that takes
 	// longer ends the connection. Default DefaultWriteTimeout.
 	WriteTimeout time.Duration
+	// CloseTimeout bounds how long Close waits, after the disconnect wait
+	// timeout, for the node's goroutines that still run the application's
+	// code: the Observer, the Dialer, VerifyOptions.Revoked, the Conn.
+	// Close then stops waiting for them (Node.Abandoned). Default
+	// DefaultCloseTimeout.
+	CloseTimeout time.Duration
 
 	// MaxBVLCLength and MaxNPDULength are the node's limits, sent in its
 	// Connect-Request and Advertisements (AB.2.8.1, AB.2.10.1). A longer

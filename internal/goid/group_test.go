@@ -3,8 +3,13 @@
 package goid
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
+
+	"github.com/otfabric/go-bacnet/internal/guard"
 )
 
 // Release on a goroutine of the group, or on one that stands for it
@@ -101,4 +106,219 @@ func TestGroupGoFromAfterStop(t *testing.T) {
 		close(child)
 		<-waited
 	})
+}
+
+// WaitFor returns at once when every goroutine has ended, and abandons
+// nothing.
+func TestGroupWaitForInTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		g.Go(func() { time.Sleep(time.Second) })
+		g.Stop()
+		if n := g.WaitFor(5 * time.Second); n != 0 {
+			t.Fatalf("abandoned %d", n)
+		}
+		if r, tot, d := g.Abandonment(); r != 0 || tot != 0 || d != 0 {
+			t.Fatalf("abandonment %d %d %d", r, tot, d)
+		}
+		if g.Skip() {
+			t.Fatal("Skip before any abandonment")
+		}
+	})
+}
+
+// At the bound, WaitFor abandons the goroutine that runs the application's
+// code itself, counted until it ends; one that waits in Call stops waiting
+// and ends, its call counted until it returns; and Call and Skip start
+// nothing more, counted as discarded, and neither do Go and GoFrom.
+func TestGroupWaitForAbandons(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		inline := make(chan struct{})
+		inCall := make(chan struct{})
+		entered := make(chan struct{}, 2)
+		var callResult guard.Result
+		g.Go(func() {
+			entered <- struct{}{}
+			<-inline
+			if g.Call(func() { t.Error("Call ran after the group abandoned") }).Abandoned != true {
+				t.Error("Call after abandonment not reported as abandoned")
+			}
+		})
+		g.Go(func() {
+			callResult = g.Call(func() {
+				entered <- struct{}{}
+				<-inCall
+			})
+		})
+		<-entered
+		<-entered
+		g.Stop()
+		start := time.Now()
+		if n := g.WaitFor(5 * time.Second); n != 1 {
+			t.Fatalf("abandoned %d, want 1 (the inline one)", n)
+		}
+		if d := time.Since(start); d != 5*time.Second {
+			t.Fatalf("WaitFor took %v", d)
+		}
+		if !callResult.Abandoned || callResult.String() != "abandoned" {
+			t.Fatalf("waiting Call: %+v", callResult)
+		}
+		// The inline goroutine and the call whose wait was abandoned.
+		if r, tot, _ := g.Abandonment(); r != 2 || tot != 2 {
+			t.Fatalf("running %d total %d, want 2 2", r, tot)
+		}
+		if !g.Skip() || !g.Abandoning() {
+			t.Fatal("Skip or Abandoning false after abandonment")
+		}
+		if g.GoFrom(func() {}) {
+			t.Fatal("GoFrom started a goroutine after abandonment")
+		}
+		close(inline)
+		close(inCall)
+		synctest.Wait()
+		if r, tot, d := g.Abandonment(); r != 0 || tot != 2 || d != 2 {
+			t.Fatalf("after release: running %d total %d discarded %d, want 0 2 2", r, tot, d)
+		}
+	})
+}
+
+// A call that returns just as its wait is abandoned is counted once at
+// most and not left running: whichever of the two comes second accounts
+// for it.
+func TestGroupCallAbandonedAfterReturn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		gate := make(chan struct{})
+		entered := make(chan struct{})
+		res := make(chan guard.Result, 1)
+		g.Go(func() { res <- g.Call(func() { close(entered); <-gate }) })
+		<-entered
+		g.Stop()
+		g.WaitFor(time.Second)
+		if r := <-res; !r.Abandoned {
+			t.Fatalf("Call: %+v", r)
+		}
+		close(gate)
+		synctest.Wait()
+		if r, tot, _ := g.Abandonment(); r != 0 || tot != 1 {
+			t.Fatalf("running %d total %d, want 0 1", r, tot)
+		}
+	})
+}
+
+// WaitFor abandons a goroutine that never called Call.
+func TestGroupWaitForAbandonsWithoutCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		gate := make(chan struct{})
+		g.Go(func() { <-gate })
+		g.Stop()
+		if n := g.WaitFor(time.Second); n != 1 {
+			t.Fatalf("abandoned %d", n)
+		}
+		close(gate)
+		synctest.Wait()
+		if r, tot, _ := g.Abandonment(); r != 0 || tot != 1 {
+			t.Fatalf("running %d total %d, want 0 1", r, tot)
+		}
+	})
+}
+
+// A parked goroutine is not abandoned: WaitFor waits for it to see Done
+// and end.
+func TestGroupParked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		var nilShare *Share
+		nilShare.Park()
+		nilShare.Unpark()
+		gate := make(chan struct{})
+		parked := make(chan struct{})
+		g.Go(func() { <-gate })
+		g.Go(func() {
+			sh := g.Current()
+			sh.Park()
+			defer sh.Unpark()
+			close(parked)
+			<-g.Done()
+		})
+		<-parked
+		g.Stop()
+		if n := g.WaitFor(time.Second); n != 1 {
+			t.Fatalf("abandoned %d, want 1 (not the parked one)", n)
+		}
+		close(gate)
+		synctest.Wait()
+		if r, tot, _ := g.Abandonment(); r != 0 || tot != 1 {
+			t.Fatalf("running %d total %d, want 0 1", r, tot)
+		}
+	})
+}
+
+// Once a goroutine gave its count back (Release, as a Close called on it
+// does), CallLive starts nothing more on it, and counts it as discarded;
+// Call still does.
+func TestGroupCallLiveAfterRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		var live, plain atomic.Bool
+		got := make(chan guard.Result, 1)
+		g.Go(func() {
+			if r := g.CallLive(func() { g.Release() }); !r.Returned {
+				t.Errorf("CallLive before Release: %+v", r)
+			}
+			g.Call(func() { plain.Store(true) })
+			got <- g.CallLive(func() { live.Store(true) })
+		})
+		g.Stop()
+		g.Wait()
+		if r := <-got; live.Load() || !r.Abandoned || !plain.Load() {
+			t.Fatalf("after Release: CallLive ran %v (%+v), Call ran %v", live.Load(), r, plain.Load())
+		}
+		if _, _, d := g.Abandonment(); d != 1 {
+			t.Fatalf("discarded %d, want 1", d)
+		}
+	})
+}
+
+// A Call whose wait WaitFor abandons is counted once: its goroutine,
+// which goes on once the wait ends, is not also counted as a goroutine
+// left in the application's code.
+func TestGroupWaitForCountsAnAbandonedCallOnce(t *testing.T) {
+	const calls = 20
+	var g Group
+	release := make(chan struct{})
+	var entered sync.WaitGroup
+	entered.Add(calls)
+	for range calls {
+		g.Go(func() {
+			g.Call(func() {
+				entered.Done()
+				<-release
+			})
+		})
+	}
+	entered.Wait()
+	// Time for the goroutines that stop waiting to run before abandon
+	// examines the group, were they told to.
+	abandonHook = func() { time.Sleep(50 * time.Millisecond) }
+	defer func() { abandonHook = nil }()
+	g.Stop()
+	g.WaitFor(10 * time.Millisecond)
+	if _, total, _ := g.Abandonment(); total != calls {
+		t.Errorf("total %d, want %d: a Call counted twice", total, calls)
+	}
+	close(release)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		running, _, _ := g.Abandonment()
+		if running == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("running %d after every call returned", running)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }

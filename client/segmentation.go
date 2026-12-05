@@ -114,8 +114,12 @@ func (r *segmentReceiver) accept(ack *apdu.ComplexACK, src packetSource, c *Clie
 		}
 		r.active[ack.InvokeID] = st
 		st.timer = r.clock.NewTimer(r.segmentTimeout)
-		c.wg.Add(1)
-		go r.watchTimeout(st)
+		if !c.gr.Go(func() { r.watchTimeout(st) }) {
+			// Close has begun: no reassembly is started.
+			r.removeLocked(ack.InvokeID)
+			r.mu.Unlock()
+			return apdu.PDU{}, false, bacnet.ErrClosed
+		}
 	} else if st.service != ack.ServiceChoice {
 		// Every segment carries service choice; a mismatch is a protocol violation.
 		outbounds = append(outbounds, r.abortOutbound(st, abortReasonInvalidAPDU)...)
@@ -239,7 +243,6 @@ func (r *segmentReceiver) flush(actions []segOutbound) {
 }
 
 func (r *segmentReceiver) watchTimeout(st *segState) {
-	defer st.c.wg.Done()
 	select {
 	case <-st.timer.C():
 		r.mu.Lock()

@@ -70,6 +70,12 @@ type HubConfig struct {
 	// WriteTimeout bounds one write to the transport. Default
 	// DefaultWriteTimeout.
 	WriteTimeout time.Duration
+	// CloseTimeout bounds how long Close waits, after the disconnect wait
+	// timeout, for the hub's goroutines that still run the application's
+	// code: Admit, the Observer, VerifyOptions.Revoked, the Acceptor and
+	// the Conn. Close then stops waiting for them (Hub.Abandoned).
+	// Default DefaultCloseTimeout.
+	CloseTimeout time.Duration
 
 	// MaxBVLCLength and MaxNPDULength are the limits sent in the
 	// Connect-Accept. A longer message received ends the connection.
@@ -119,7 +125,7 @@ func (c *HubConfig) normalize() (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range []*time.Duration{&c.ConnectWait, &c.DisconnectWait, &c.IdleTimeout, &c.WriteTimeout} {
+	for _, d := range []*time.Duration{&c.ConnectWait, &c.DisconnectWait, &c.IdleTimeout, &c.WriteTimeout, &c.CloseTimeout} {
 		if *d < 0 {
 			return nil, errors.New("sc: HubConfig: negative timeout")
 		}
@@ -128,6 +134,7 @@ func (c *HubConfig) normalize() (*tls.Config, error) {
 	def(&c.DisconnectWait, DefaultDisconnectWait)
 	def(&c.IdleTimeout, DefaultIdleTimeout)
 	def(&c.WriteTimeout, DefaultWriteTimeout)
+	def(&c.CloseTimeout, DefaultCloseTimeout)
 	for _, n := range []*int{&c.MaxBVLCLength, &c.MaxNPDULength, &c.MaxConnections, &c.SendQueue} {
 		if *n < 0 {
 			return nil, errors.New("sc: HubConfig: negative limit")
@@ -237,6 +244,15 @@ func (h *Hub) Connections() []ConnInfo {
 // the Disconnect-ACK or the disconnect wait timeout) and returns when
 // every goroutine of the hub has ended.
 //
+// The wait is bounded: by DisconnectWait plus CloseTimeout. A goroutine of
+// the hub that still runs the application's code then (Admit, the
+// Observer, VerifyOptions.Revoked, an Acceptor or Conn that does not end
+// when its context does) is abandoned: Close returns without it,
+// Abandoned counts it until that code returns, and the hub calls none of
+// the application's code after it, counting the observations it does not
+// deliver. Only the goroutine running that code is left, and it ends once
+// the code returns.
+//
 // Close may be called from the application's code that the hub runs: Admit,
 // the Observer, the Conn or VerifyOptions.Revoked. It then waits for every
 // goroutine of the hub but the one it was called on, and returns. That
@@ -259,7 +275,7 @@ func (h *Hub) Close() error {
 	h.gr.Stop()
 	h.cancel()
 	err := h.acc.Close()
-	h.gr.Wait()
+	h.gr.WaitFor(h.cfg.DisconnectWait + h.cfg.CloseTimeout)
 	return err
 }
 
@@ -268,6 +284,9 @@ func (h *Hub) nextMsgID() uint16 { return uint16(h.msgID.Add(1)) }
 // accept accepts connections until the hub is closed.
 func (h *Hub) accept() {
 	for {
+		if h.gr.Abandoning() {
+			return
+		}
 		c, err := h.acc.Accept(h.ctx)
 		if err != nil {
 			return
@@ -295,10 +314,18 @@ func (h *Hub) accept() {
 // serve runs one accepting peer (AB.6.2.3) from the WebSocket connection
 // to its end.
 func (h *Hub) serve(c Conn, info ConnInfo) {
+	if h.ctx.Err() != nil {
+		c.Abort() // closed: not verified (VerifyOptions.Revoked)
+		return
+	}
 	cert, err := verifyConn(c, SubprotocolHub, h.roots, h.now, h.cfg.Verify)
 	if err != nil {
 		c.Abort()
 		h.obs.observe(Fact{Kind: FactRefused, Conn: info, Err: err})
+		return
+	}
+	if h.ctx.Err() != nil {
+		c.Abort() // closed during the verification
 		return
 	}
 	info.PeerCertificate = cert
@@ -461,6 +488,11 @@ func (h *Hub) replace(old *peer) {
 func (h *Hub) disconnect(p *peer) { h.disconnectFor(p, nil) }
 
 func (h *Hub) disconnectFor(p *peer, reason error) {
+	if h.gr.Abandoning() {
+		// Close no longer waits: the connection ends at once.
+		p.fail(reason)
+		return
+	}
 	p.localReason = reason
 	p.disconnecting.Store(true)
 	b, _ := bvlcsc.Append(nil, bvlcsc.Message{Function: bvlcsc.FunctionDisconnectRequest, MessageID: h.nextMsgID()})
@@ -482,9 +514,14 @@ func (h *Hub) disconnectFor(p *peer, reason error) {
 func (h *Hub) idle(p *peer) {
 	t := time.NewTimer(h.cfg.IdleTimeout)
 	defer t.Stop()
+	sh, abandoned := h.gr.Current(), h.gr.Done()
+	sh.Park()
+	defer sh.Unpark()
 	for {
 		select {
 		case <-p.ctx.Done():
+			return
+		case <-abandoned:
 			return
 		case <-t.C:
 		}
@@ -499,6 +536,11 @@ func (h *Hub) idle(p *peer) {
 
 func (h *Hub) read(p *peer) {
 	for {
+		if h.gr.Abandoning() {
+			// Close no longer waits: the connection ends at once.
+			p.fail(nil)
+			return
+		}
 		b, err := p.conn.ReadMessage(p.ctx)
 		if err != nil {
 			p.fail(err)

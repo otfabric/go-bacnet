@@ -18,14 +18,14 @@ import (
 	"github.com/otfabric/go-bacnet/service"
 )
 
-// Rows L9 and L10 of the lifecycle contract for the Client (TESTING.md).
-// The event notification handler and the diagnostic function run on the
-// client's own goroutines, the receive loop among them. API.md ("Event
-// delivery") says a synchronous handler must not call a Client method that
-// waits for an answer, and Client.Close says it must not be called from the
-// handler or the diagnostic function. These tests show what happens when
-// they are. They run in a testing/synctest bubble: the APDU timeout passes
-// on the bubble's clock, and "every goroutine waits" is synctest.Wait.
+// Row L9 of the lifecycle contract for the Client (TESTING.md). The event
+// notification handler runs on the client's own goroutines, the receive
+// loop among them. API.md ("Event delivery") says a synchronous handler
+// must not call a Client method that waits for an answer; this test shows
+// what happens when it does. L10 (Close from a callback) is in
+// close_bound_test.go. The tests run in a testing/synctest bubble: the APDU
+// timeout passes on the bubble's clock, and "every goroutine waits" is
+// synctest.Wait.
 
 const contractAPDUTimeout = time.Second
 
@@ -137,63 +137,6 @@ func TestEventHandlerCallsTheClient(t *testing.T) {
 				v, err := env.Client.ReadProperty(ctx, env.Target, contractObject, contractProperty)
 				if err != nil || v.Real != 21.5 {
 					t.Fatalf("ReadProperty after the handler returned: %+v, %v", v, err)
-				}
-			})
-		})
-	}
-}
-
-// L10: Close waits for the client's goroutines, the one that runs the
-// callback among them. The callback here starts Close on another goroutine
-// and waits: Close does not return while the callback runs, and returns
-// once it has. Called on the callback's own goroutine, Close would wait for
-// itself and never return; that is why it is not allowed there.
-func TestCallbackCallsClose(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		opt     func(cb func()) Option
-		trigger func(t *testing.T, env *virtualPair)
-	}{
-		{
-			name:    "event notification handler",
-			opt:     func(cb func()) Option { return WithEventNotificationHandler(func(EventNotificationDelivery) { cb() }) },
-			trigger: injectEventNotification,
-		},
-		{
-			name: "diagnostic function",
-			opt:  func(cb func()) Option { return WithDiagnosticFunc(func(Diagnostic) { cb() }) },
-			trigger: func(t *testing.T, env *virtualPair) {
-				env.ClientTr.Inject(virtual.InboundPacket{Data: []byte{0x81, 0x0a, 0x00}, ImmediatePeer: env.Peer, ReceivedAt: time.Now()})
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				var env *virtualPair
-				var first atomic.Bool
-				release := make(chan struct{})
-				closed := make(chan error, 1)
-				cb := func() {
-					if !first.CompareAndSwap(false, true) {
-						return
-					}
-					go func() { closed <- env.Client.Close() }()
-					<-release
-				}
-				env = bubblePair(t, tc.opt(cb))
-				tc.trigger(t, env)
-				synctest.Wait()
-				if !first.Load() {
-					t.Fatal("the callback was not called")
-				}
-				select {
-				case err := <-closed:
-					t.Fatalf("Close returned (%v) while the callback that called it runs", err)
-				default:
-				}
-				close(release)
-				if err := <-closed; err != nil {
-					t.Fatalf("Close after the callback returned: %v", err)
 				}
 			})
 		})

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/otfabric/go-bacnet/internal/diag"
+	"github.com/otfabric/go-bacnet/internal/goid"
 	"github.com/otfabric/go-bacnet/service"
 )
 
@@ -19,8 +20,8 @@ func TestEventDispatcherOverflowDropNewest(t *testing.T) {
 			time.Sleep(30 * time.Millisecond)
 			got.Add(1)
 		},
-	}, diag.Discard{})
-	defer d.close()
+	}, diag.Discard{}, new(goid.Group))
+	defer closeDispatcher(d)
 	d.publish(EventNotificationDelivery{Notification: service.EventNotification{ProcessIdentifier: 1}})
 	d.publish(EventNotificationDelivery{Notification: service.EventNotification{ProcessIdentifier: 2}})
 	d.publish(EventNotificationDelivery{Notification: service.EventNotification{ProcessIdentifier: 3}})
@@ -38,4 +39,12 @@ func TestWithEventDispatcherRequiresHandler(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
+}
+
+// closeDispatcher closes a dispatcher made without a client and waits for
+// its workers, as Client.Close does.
+func closeDispatcher(d *eventDispatcher) {
+	d.close()
+	d.gr.Stop()
+	d.gr.Wait()
 }

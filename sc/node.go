@@ -47,6 +47,9 @@ const (
 	DefaultQueue = 128
 	// DefaultWriteTimeout bounds one write to the transport.
 	DefaultWriteTimeout = 10 * time.Second
+	// DefaultCloseTimeout is how long Close waits for the application's
+	// code still running once the disconnection is done (CloseTimeout).
+	DefaultCloseTimeout = 5 * time.Second
 )
 
 // NodeConfig configures a Node.
@@ -92,6 +95,12 @@ type NodeConfig struct {
 	// WriteTimeout bounds one write to the transport; a write that takes
 	// longer ends the connection. Default DefaultWriteTimeout.
 	WriteTimeout time.Duration
+	// CloseTimeout bounds how long Close waits, after the disconnect wait
+	// timeout, for the node's goroutines that still run the application's
+	// code: the Observer, the Dialer, VerifyOptions.Revoked, the Conn.
+	// Close then stops waiting for them (Node.Abandoned). Default
+	// DefaultCloseTimeout.
+	CloseTimeout time.Duration
 
 	// MaxBVLCLength and MaxNPDULength are the node's limits, sent in its
 	// Connect-Request and Advertisements (AB.2.8.1, AB.2.10.1). A longer
@@ -158,7 +167,7 @@ func (c *NodeConfig) normalize() (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range []*time.Duration{&c.ConnectWait, &c.DisconnectWait, &c.Heartbeat, &c.Reconnect, &c.WriteTimeout} {
+	for _, d := range []*time.Duration{&c.ConnectWait, &c.DisconnectWait, &c.Heartbeat, &c.Reconnect, &c.WriteTimeout, &c.CloseTimeout} {
 		if *d < 0 {
 			return nil, errors.New("sc: NodeConfig: negative timeout")
 		}
@@ -168,6 +177,7 @@ func (c *NodeConfig) normalize() (*tls.Config, error) {
 	def(&c.Heartbeat, DefaultHeartbeat)
 	def(&c.Reconnect, DefaultReconnect)
 	def(&c.WriteTimeout, DefaultWriteTimeout)
+	def(&c.CloseTimeout, DefaultCloseTimeout)
 	if c.Reconnect > MaxReconnect {
 		c.Reconnect = MaxReconnect
 	}
@@ -356,6 +366,14 @@ func (n *Node) WaitConnected(ctx context.Context) error {
 // for its goroutines. It is idempotent; every call returns once the node is
 // closed.
 //
+// The wait is bounded: by DisconnectWait plus CloseTimeout. A goroutine of
+// the node that still runs the application's code then (the Observer, the
+// Dialer, VerifyOptions.Revoked, a Conn that does not end when its
+// context does) is abandoned: Close returns without it, Abandoned counts
+// it until that code returns, and the node calls none of the application's
+// code after it, counting the observations it does not deliver. Only the
+// goroutine running that code is left, and it ends once the code returns.
+//
 // Close may be called from the application's code that the node runs: the
 // Observer, the Dialer, the Conn or VerifyOptions.Revoked. It then waits for
 // every goroutine of the node but the one it was called on, and returns.
@@ -384,7 +402,7 @@ func (n *Node) Close() error {
 	}
 	n.gr.Stop()
 	n.cancel()
-	n.gr.Wait()
+	n.gr.WaitFor(n.cfg.DisconnectWait + n.cfg.CloseTimeout)
 	return nil
 }
 
@@ -521,6 +539,11 @@ func (n *Node) closedHub(p *peer) {
 // the connection ends on Disconnect-ACK, a NAK (both seen by read) or the
 // disconnect wait timeout.
 func (n *Node) disconnect(p *peer) {
+	if n.gr.Abandoning() {
+		// Close no longer waits: the connection ends at once.
+		p.fail(nil)
+		return
+	}
 	p.disconnecting.Store(true)
 	b, err := bvlcsc.Append(nil, bvlcsc.Message{Function: bvlcsc.FunctionDisconnectRequest, MessageID: n.nextMsgID()})
 	if err != nil || !p.send(b) {
@@ -540,6 +563,9 @@ func (n *Node) disconnect(p *peer) {
 // state machine to CONNECTED (AB.6.2.2). It returns nil when the
 // connection was not established; the reason is a FactRefused.
 func (n *Node) connect(uri string) *peer {
+	if n.ctx.Err() != nil {
+		return nil // closed: no Dial
+	}
 	info := ConnInfo{ID: n.ids.Add(1), Role: Initiating, URI: uri}
 	ctx, cancel := context.WithTimeout(n.ctx, n.cfg.ConnectWait)
 	defer cancel()
@@ -548,11 +574,21 @@ func (n *Node) connect(uri string) *peer {
 		n.refused(info, err)
 		return nil
 	}
+	if n.ctx.Err() != nil {
+		// Closed while the Dialer ran: the connection is not verified
+		// (VerifyOptions.Revoked) or used.
+		conn.Abort()
+		return nil
+	}
 	info.RemoteAddr = conn.RemoteAddr()
 	cert, err := verifyConn(conn, SubprotocolHub, n.roots, n.now, n.cfg.Verify)
 	if err != nil {
 		conn.Abort()
 		n.refused(info, err)
+		return nil
+	}
+	if n.ctx.Err() != nil {
+		conn.Abort() // closed during the verification
 		return nil
 	}
 	info.PeerCertificate = cert
@@ -654,9 +690,14 @@ func (n *Node) heartbeat(p *peer) {
 	t := time.NewTimer(hb)
 	defer t.Stop()
 	var sent int64 // lastRecv when the request was sent; 0 when none is pending
+	sh, abandoned := n.gr.Current(), n.gr.Done()
+	sh.Park()
+	defer sh.Unpark()
 	for {
 		select {
 		case <-p.ctx.Done():
+			return
+		case <-abandoned:
 			return
 		case <-t.C:
 		}
@@ -680,6 +721,11 @@ func (n *Node) heartbeat(p *peer) {
 // read receives the messages of an established hub connection.
 func (n *Node) read(p *peer) {
 	for {
+		if n.gr.Abandoning() {
+			// Close no longer waits: the connection ends at once.
+			p.fail(nil)
+			return
+		}
 		b, err := p.conn.ReadMessage(p.ctx)
 		if err != nil {
 			p.fail(err)

@@ -46,6 +46,7 @@ type config struct {
 	observer                 func(Fact)
 	allowedConfirmed         *serviceSet // nil: no per-service table
 	allowedUnconfirmed       *serviceSet
+	closeTimeout             time.Duration
 	// errs collects option values rejected while applying options; New
 	// returns them joined instead of running with a silently altered setup.
 	errs []error
@@ -89,6 +90,26 @@ func defaultConfig() config {
 		segmentReceiveWindow: defaultSegmentReceiveWindow,
 		maxTransactions:      255,
 		hopCount:             255,
+		closeTimeout:         DefaultCloseTimeout,
+	}
+}
+
+// DefaultCloseTimeout is how long Close waits for the application's
+// callbacks unless WithCloseTimeout sets another bound.
+const DefaultCloseTimeout = 5 * time.Second
+
+// WithCloseTimeout bounds how long Close waits for the application's
+// callbacks that are running (handlers, the event dispatcher's handler, the
+// Authorizer, the observer, the diagnostic function and the logger), and
+// for the event dispatcher to deliver what it has queued. A callback still
+// running then is abandoned and counted (Client.Abandoned). The default is
+// DefaultCloseTimeout; a bound that is not positive makes New fail.
+func WithCloseTimeout(d time.Duration) Option {
+	return func(c *config) {
+		if d <= 0 {
+			c.invalid("close timeout %v must be positive", d)
+		}
+		c.closeTimeout = d
 	}
 }
 

@@ -421,8 +421,10 @@ func (c *Client) startSubscription(ctx context.Context, target Target, s *subscr
 	s.state.Store(uint32(SubscriptionActive))
 	s.send(SubscriptionEvent{State: SubscriptionActive})
 
-	c.wg.Add(1)
-	go s.renewLoop(subCtx)
+	if !c.gr.Go(func() { s.renewLoop(subCtx) }) {
+		// Close has begun: the loop would have ended at once.
+		close(s.done)
+	}
 	return s, nil
 }
 
@@ -481,7 +483,6 @@ func (s *subscription) issue(ctx context.Context, cancellation bool) error {
 }
 
 func (s *subscription) renewLoop(ctx context.Context) {
-	defer s.c.wg.Done()
 	defer close(s.done)
 
 	interval := max(time.Duration(s.lifetime)*time.Second/2, time.Second)

@@ -44,6 +44,7 @@ type config struct {
 	hooks          Hooks
 	bbmd           BBMD
 	clock          clock.Clock
+	closeTimeout   time.Duration
 	authorizer     Authorizer
 	routeDecision  Authorizer
 	observer       func(Fact)
@@ -68,6 +69,26 @@ func defaultConfig() config {
 		maxCOVRefs:     4096,
 		maxLifetime:    0,
 		clock:          clock.Real{},
+		closeTimeout:   DefaultCloseTimeout,
+	}
+}
+
+// DefaultCloseTimeout is how long Close waits for the application's code
+// that the server runs unless WithCloseTimeout sets another bound.
+const DefaultCloseTimeout = 5 * time.Second
+
+// WithCloseTimeout bounds how long Close waits, once it has cancelled the
+// server's context, for the application's code that the server runs: the
+// hooks, the objects, the Authorizer, the route decision, the BBMD, the
+// observer, the diagnostic function and the logger. Code still running
+// then is abandoned and counted (Server.Abandoned). The default is
+// DefaultCloseTimeout; a bound that is not positive makes New fail.
+func WithCloseTimeout(d time.Duration) Option {
+	return func(c *config) {
+		if d <= 0 {
+			c.invalid("close timeout %v must be positive", d)
+		}
+		c.closeTimeout = d
 	}
 }
 

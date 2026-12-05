@@ -1,5 +1,46 @@
 # go-bacnet Releases
 
+## v0.22.0
+
+**Date:** 2026-12-05
+**Previous release:** v0.21.1
+
+Requires **Go 1.26+**. Interop pins unchanged. A minor release from the policy 1.8 work (otfabric/engineering, CONC-R01 and CONC-R02): `Close` of `server.Server`, `client.Client`, `sc.Node` and `sc.Hub` no longer waits without a bound for the application's code that does not return, counts what it leaves running, and starts none of the application's code once it has. `client.Client.Close` may now be called from the client's callbacks. The items under Breaking change what `Close` waits for; read them and [docs/upgrading.md](docs/upgrading.md) before upgrading.
+
+This release **closes** BAC-1, BAC-8 and the bounded part of BAC-10 of the policy 1.8 assessment of go-bacnet, and the `Device.Rename` and panic-value parts of BAC-13. The assessment's other findings stay open. `scws` is unchanged (scws/v0.6.0 requires go-bacnet v0.20.0 and works with this release).
+
+Consumers in otfabric (every go.mod of the organisation that requires go-bacnet): bacnetctl (v0.20.0) runs a server whose hooks append to a queue without waiting, a client with an observer and a logger, and BACnet/SC nodes and hubs whose observers append to the same kind of queue; none of its callbacks waits, and it defines no `Property` functions, so it needs no code change. bacnet-interop's go-bacnet adapter (`own/go-bacnet`, v0.18.0) runs a server whose hooks write one line to standard output, and needs no change either. The probes in sast-triage are not built against releases.
+
+### Breaking
+
+- **`server.Server.Close` waits for the application's code up to a bound** (BAC-1). Up to v0.21.1 `Close` cancelled the server's context and then waited without a bound for every hook, object, `Poller`, `EventReporter`, `Authorizer`, route decision, BBMD, observer, diagnostic function and logger handler that was running: one that ignored its context kept `Close` from returning. Now `Close` waits for them up to the new `WithCloseTimeout` (default `DefaultCloseTimeout`, 5 s). Code still running then is abandoned: `Close` returns, the new `Server.Abandoned` counts it until it returns, no goroutine of the server waits for it, and none of the application's code is started afterwards (counted as discarded). What the abandoned code allows once it returns is not applied, and nothing is sent. Who notices: an application whose hooks or objects take longer than 5 s to return once `Close` cancelled their context, and that relied on `Close` returning only after they had.
+- **The application's `Property` functions and objects are not called once the context of the read or write has ended.** `object.Base` no longer calls a property's `Get`, `Set`, `GetContext` or `SetContext` with a context that has ended (the request's APDU timeout, the server's `Close`): the read or write fails with the context's error. The server calls no hook or object for the next property of a ReadPropertyMultiple, the next write of a WritePropertyMultiple, the next object read of a COV notification, a Schedule's write or a Trend Log's source once that context has ended. Up to v0.21.1 they were called, and their answer was not sent. Who notices: an application that calls `ReadProperty` or `WriteProperty` of a `Base` itself with a context that has ended.
+- **`client.Client.Close` waits for the application's callbacks up to a bound, and may be called from them** (BAC-8). Up to v0.21.1 `Close` waited without a bound for every running callback and had the event dispatcher deliver its whole queue first; a `Close` called from a callback never returned. Now `Close` waits up to the new `WithCloseTimeout` (default `DefaultCloseTimeout`, 5 s); the dispatcher delivers what it has queued within that bound. A callback still running then is abandoned, what is still queued is discarded, both counted by the new `Client.Abandoned`, and no callback is started afterwards. A `Close` from a callback waits for every goroutine of the client but its own and returns; nothing more is started on that callback's goroutine. Who notices: an application whose callbacks take longer than 5 s at `Close`, or that relied on `Close` delivering the whole dispatcher queue.
+- **`sc.Node.Close` and `sc.Hub.Close` stop waiting for the application's code after `DisconnectWait` plus the new `CloseTimeout`** (BAC-10). Up to v0.21.1 `Close` waited without a bound for an `Observer`, `Admit`, `Dialer` or `VerifyOptions.Revoked` that did not return. Now `Close` returns at that bound; `Node.Abandoned` and `Hub.Abandoned` count the code it left running until that code returns, and the observations not delivered afterwards. No other goroutine of the node or hub is left. A connection the `Dialer` returns after `Close` began is closed without being verified. Who notices: an application whose callbacks take longer than that at `Close`.
+
+### Added
+
+- `server.WithCloseTimeout`, `server.DefaultCloseTimeout`, `server.Abandonment`, `Server.Abandoned`.
+- `client.WithCloseTimeout`, `client.DefaultCloseTimeout`, `client.Abandonment`, `Client.Abandoned`.
+- `sc.NodeConfig.CloseTimeout`, `sc.HubConfig.CloseTimeout`, `sc.DefaultCloseTimeout`, `sc.Abandonment`, `Node.Abandoned`, `Hub.Abandoned`.
+
+### Fixed
+
+- **A notifier of `Device.Observe` may rename the object it is told about** (BAC-13). Up to v0.21.1 `Device.Rename` called the notifiers with its rename lock held, so a notifier that called `Rename` waited for itself. The change is now dispatched after the lock is released.
+- **A panic value is described without calling its methods** (BAC-13). Up to v0.21.1 the `callback` diagnostic formatted the value the application's code panicked with by `fmt.Sprint`, which calls its `Error` or `String` method on the server's goroutine that reports it. Now a string, and the text of an error made by `errors.New`, `fmt.Errorf` or the runtime, are reported as they are, and any other value by its type ("panic value of type …").
+
+### Tests
+
+- `server/close_bound_internal_test.go`: `TestCloseAbandonsApplicationCode` (C11): a hook, a property `Get` (in a ReadPropertyMultiple) and `Set` (in a WritePropertyMultiple), the `Authorizer`, the observer and the diagnostic function on a worker, a `Poller` on housekeeping, `EvaluateEvents` on the event goroutine and an object read for a COV notification, none of which returns: `Close` returns after the close timeout, `Abandoned` counts the code until it returns, nothing is sent or applied afterwards, the next property or write is not called, and no goroutine is left; `TestNoApplicationCodeAfterAbandonment`; `TestWithCloseTimeoutMustBePositive`; `TestPanicValueDescribedWithoutApplicationCode` (C10).
+- `server/object`: `TestPropertyFunctionsNotCalledOnceTheContextEnded`, `TestScheduleWriteNotMadeOnceTheContextEnded`, `TestTrendLogSourceNotReadOnceTheContextEnded`; `TestRenameFromANotifier` (C2).
+- `client/close_bound_test.go`: `TestCloseFromCallback` (L10, C4: each callback kind), `TestNoCallbackAfterCloseOnItsGoroutine`, `TestCloseAbandonsCallbackThatDoesNotReturn` (C11, each callback kind), `TestCloseDrainsTheDispatcherWithinTheBound`, `TestWithCloseTimeoutMustBePositive`, `TestNothingStartedOnceCloseBegan`. `TestCallbackCallsClose`, which pinned the old hang, is removed.
+- `sc/close_bounded_test.go`: `TestNodeCloseAbandonsTheObserver`, `TestNodeCloseAbandonsTheDialer`, `TestNodeCloseAbandonsRevoked`, `TestHubCloseAbandonsAdmit`, `TestHubCloseAbandonsTheObserver`, `TestHubCloseAbandonsRevoked` (C11), `TestNothingDoneAfterAbandonment`, `TestCloseTimeoutConfig`.
+- `internal/goid`, `internal/guard`: the bounded wait, the accounting of abandoned and discarded calls (`TestGroupWaitForCountsAnAbandonedCallOnce`: a Call whose wait ends at the bound is counted once, not again as a goroutine left in the application's code), and `Describe`.
+- `TestChaosServer`: the requesters retransmit when their APDU timeout passes, as `TestQueuedRequestDeadlineFromArrival` expects of a requester. A request that waited out its APDU timeout in the queue is dropped unanswered, and on a loaded machine the test failed waiting for an answer that only a retransmission brings.
+- Each C11 test fails at v0.21.1, where `Close` does not return while the code it waits for does not; TESTING.md has the rows.
+
+---
+
 ## v0.21.1
 
 **Date:** 2026-12-04

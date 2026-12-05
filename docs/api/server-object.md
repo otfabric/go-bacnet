@@ -304,7 +304,7 @@ Properties implements Object.
 func (b *Base) ReadProperty(ctx context.Context, ref bacnet.PropertyReference) (bacnet.ApplicationValue, error)
 ```
 
-ReadProperty implements Object. The application's Get function runs after the object's lock is released.
+ReadProperty implements Object. The application's Get function runs after the object's lock is released, and only while ctx has not ended.
 
 #### func (Base) SetDeletable
 
@@ -1299,7 +1299,10 @@ type Property struct {
 	// Get, when set, computes the value on every read instead of Value. It
 	// runs without the object's lock, concurrently with other reads and
 	// writes of the object, so it may read other objects; it must guard
-	// what it reads itself.
+	// what it reads itself. It is not called once the context of the read
+	// has ended (the request's APDU timeout, the server's Close): the read
+	// then fails with the context's error. The same holds for Set,
+	// GetContext and SetContext.
 	Get func() bacnet.ApplicationValue
 	// Set, when set, handles writes instead of the default (which stores a
 	// value of one of Kinds). It runs without the object's lock, one Set

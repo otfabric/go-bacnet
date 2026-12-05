@@ -350,6 +350,9 @@ func (e *covEngine) evaluate(sub *covSub, initial bool) {
 			inc, analog = r.COVIncrement()
 		}
 		for _, ref := range t.refs {
+			if ctx.Err() != nil {
+				return // the object may be the application's: not called after Close began
+			}
 			v, err := o.ReadProperty(ctx, ref.prop)
 			if err != nil {
 				continue

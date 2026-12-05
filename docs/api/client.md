@@ -23,6 +23,12 @@ const (
 Default registry retention policy (hostile-network safe defaults).
 
 ```go
+const DefaultCloseTimeout = 5 * time.Second
+```
+
+DefaultCloseTimeout is how long Close waits for the application's callbacks unless WithCloseTimeout sets another bound.
+
+```go
 const DeviceManagementConfirm = "I_UNDERSTAND_DEVICE_MANAGEMENT"
 ```
 
@@ -100,6 +106,26 @@ func TypedConfirmedServices() []uint8
 TypedConfirmedServices lists every confirmed service choice used by typed client helpers.
 
 ## Types
+
+### type Abandonment
+
+```go
+type Abandonment struct {
+	// Running counts the executions of the application's callbacks that
+	// Close stopped waiting for and that have not returned yet.
+	Running int
+	// Total counts the executions Close stopped waiting for, returned or
+	// not.
+	Total uint64
+	// Discarded counts the callback calls not made once Close had
+	// abandoned the client's callbacks, or after Close was called from a
+	// callback on that callback's goroutine: deliveries the event
+	// dispatcher still had queued, diagnostics, facts and handler calls.
+	Discarded uint64
+}
+```
+
+Abandonment is what Close left behind (Client.Abandoned).
 
 ### type AuditStream
 
@@ -293,6 +319,10 @@ type Client struct {
 
 	// indications numbers what the Authorizer is asked (Indication.ID).
 
+	// gr counts the client's goroutines for Close and runs the
+	// application's callbacks (CallLive), so that Close may be called from
+	// them and bounds its wait for them.
+
 }
 ```
 
@@ -307,6 +337,14 @@ func New(opts ...Option) (*Client, error)
 New validates the options, opens the BACnet/IP UDP socket (unless WithTransport supplies a transport) and starts the receive loop. With WithForeignDevice it also starts registering with the BBMD in the background; New does not wait for the result (see ForeignDeviceRegistered).
 
 An invalid option value fails with an error wrapping bacnet.ErrInvalidConfig; a socket that cannot be opened fails with the operating-system error. Close the returned Client to release the socket.
+
+#### func (Client) Abandoned
+
+```go
+func (c *Client) Abandoned() Abandonment
+```
+
+Abandoned reports what Close left behind. It is zero until Close has returned without waiting for a callback, or skipped one.
 
 #### func (Client) AcknowledgeAlarm
 
@@ -380,7 +418,11 @@ func (c *Client) Close() error
 
 Close stops the client and releases its socket. It is idempotent and safe to call concurrently with any other method.
 
-Requests still waiting for a response return bacnet.ErrClosed, wrapped in \*bacnet.OutcomeUnknownError when the request was a write that had already been sent. COV subscriptions end with a Closed event and are not cancelled on the devices (they lapse with their lifetime); close each Subscription first to cancel it. A foreign-device registration is left to expire with its TTL. Close waits for the client's goroutines, so it must not be called from an EventNotification handler, a diagnostic callback, the Authorizer or the observer.
+Requests still waiting for a response return bacnet.ErrClosed, wrapped in \*bacnet.OutcomeUnknownError when the request was a write that had already been sent. COV subscriptions end with a Closed event and are not cancelled on the devices (they lapse with their lifetime); close each Subscription first to cancel it. A foreign-device registration is left to expire with its TTL.
+
+Close waits for the client's goroutines, and for the application's callbacks they run (handlers, the event dispatcher's handler, the Authorizer, the observer, the diagnostic function and the logger), up to the close timeout (WithCloseTimeout, DefaultCloseTimeout). The event dispatcher delivers what it has queued meanwhile. A callback that has not returned by then is abandoned: Close returns without it, and Abandoned counts it until it returns. What the dispatcher still has queued then is discarded, and no callback is started any more; Abandoned counts these too.
+
+Close may be called from such a callback. It then waits for every goroutine of the client but the one that runs the callback, which ends by itself once the callback returns, and starts no callback after it.
 
 #### func (Client) ConfirmedPrivateTransfer
 
@@ -1122,7 +1164,7 @@ type EventDispatcherConfig struct {
 
 EventDispatcherConfig configures an optional asynchronous event dispatcher.
 
-When unset, EventNotificationHandler remains synchronous on the receive path. With Workers=1, delivery order matches enqueue order. Panic recovery is always applied. Close drains or abandons the queue and stops workers.
+When unset, EventNotificationHandler remains synchronous on the receive path. With Workers=1, delivery order matches enqueue order. Panic recovery is always applied. Client.Close stops queueing, lets the workers deliver what is queued up to the close timeout (WithCloseTimeout), and then discards the rest, counted (Client.Abandoned).
 
 ### type EventNotificationDelivery
 
@@ -1469,6 +1511,14 @@ func WithAuthorizer(a Authorizer) Option
 ```
 
 WithAuthorizer installs the application's decision point (Authorizer). Without it the client acts on every indication its checks admit. A nil Authorizer is invalid.
+
+#### func WithCloseTimeout
+
+```go
+func WithCloseTimeout(d time.Duration) Option
+```
+
+WithCloseTimeout bounds how long Close waits for the application's callbacks that are running (handlers, the event dispatcher's handler, the Authorizer, the observer, the diagnostic function and the logger), and for the event dispatcher to deliver what it has queued. A callback still running then is abandoned and counted (Client.Abandoned). The default is DefaultCloseTimeout; a bound that is not positive makes New fail.
 
 #### func WithDecodeLimits
 

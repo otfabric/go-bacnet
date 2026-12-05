@@ -7,7 +7,6 @@ import (
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/bip"
-	"github.com/otfabric/go-bacnet/internal/guard"
 )
 
 // ErrServiceNotAllowed is returned, wrapped with the service, for a request
@@ -94,7 +93,7 @@ func (c *Client) allowSend(r OutboundRequest) error {
 	}
 	if fn := c.cfg.observer; fn != nil {
 		f := Fact{Kind: FactSendRefused, Outbound: r, Err: err}
-		if res := guard.Call(func() { fn(f) }); !res.Returned {
+		if res := c.gr.CallLive(func() { fn(f) }); !res.Returned {
 			c.callbackFailed("observer", res)
 		}
 	}

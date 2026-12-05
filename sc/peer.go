@@ -28,6 +28,8 @@ type peer struct {
 	out          chan outbound
 	writeTimeout time.Duration
 	writerDone   chan struct{}
+	// gr counts the writer; nil for tests.
+	gr *goid.Group
 
 	// lastRecv is the time (UnixNano) the last message was received.
 	lastRecv atomic.Int64
@@ -74,6 +76,7 @@ func newPeer(conn Conn, info ConnInfo, queue int, writeTimeout time.Duration, gr
 		writeTimeout: writeTimeout,
 		writerDone:   make(chan struct{}),
 		ended:        make(chan struct{}),
+		gr:           gr,
 	}
 	p.touch()
 	switch {
@@ -93,13 +96,27 @@ func (p *peer) idle() time.Duration {
 
 // writer writes the queued messages, one at a time, until the connection
 // ends. A write that fails or outlasts writeTimeout ends the connection.
+// When the Close of its node or hub stops waiting (goid.Group.WaitFor), the
+// writer ends the connection at once and ends.
 func (p *peer) writer() {
 	defer close(p.writerDone)
+	var sh *goid.Share
+	var abandoned <-chan struct{}
+	if p.gr != nil {
+		sh, abandoned = p.gr.Current(), p.gr.Done()
+	}
 	for {
+		sh.Park()
 		select {
 		case <-p.ctx.Done():
+			sh.Unpark()
+			return
+		case <-abandoned:
+			sh.Unpark()
+			p.fail(nil)
 			return
 		case m := <-p.out:
+			sh.Unpark()
 			ctx, cancel := context.WithTimeout(p.ctx, p.writeTimeout)
 			err := p.conn.WriteMessage(ctx, m.data)
 			cancel()
