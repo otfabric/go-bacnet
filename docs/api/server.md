@@ -28,6 +28,12 @@ const ObservationQueue = lane.DefaultLimit
 
 ObservationQueue is how many facts and diagnostics (WithObserver, WithDiagnosticFunc, WithLogger, and the facts of a BBMD's Observe) wait at most for the delivery goroutine. One that finds it full is dropped and counted (ObservationsDropped), and the next one delivered says how many were dropped just before it (Fact.LostBefore, Diagnostic.LostBefore, the log attribute lost\_before).
 
+```go
+const PollBound = time.Second
+```
+
+PollBound is how long housekeeping waits for one object's Poll. A Poll that has not returned by then goes on by itself; housekeeping goes on with the next object, and gives this one no tick until its Poll returned (PollsOverrun, PollsSkipped).
+
 ## Variables
 
 ```go
@@ -654,6 +660,10 @@ type Server struct {
 	// delivering is the goroutine running the application's code an
 	// observation is delivered to.
 
+	// pollKick hands the housekeeping goroutine its next pass of the
+	// objects' ticks; ticksSkipped counts the seconds it was still busy
+	// with the previous one.
+
 	// ids numbers the requests (Request.ID).
 
 }
@@ -744,3 +754,27 @@ func (s *Server) ObservationsDropped() uint64
 ```
 
 ObservationsDropped reports how many facts and diagnostics were not delivered because the delivery goroutine's queue (ObservationQueue) was full, or because they were reported after Close had ended the delivery or at its bound.
+
+#### func (Server) PollsOverrun
+
+```go
+func (s *Server) PollsOverrun() uint64
+```
+
+PollsOverrun reports how many Poll calls housekeeping stopped waiting for at PollBound.
+
+#### func (Server) PollsSkipped
+
+```go
+func (s *Server) PollsSkipped() uint64
+```
+
+PollsSkipped reports how many ticks objects did not get because their previous Poll, which housekeeping stopped waiting for, had not returned.
+
+#### func (Server) TicksSkipped
+
+```go
+func (s *Server) TicksSkipped() uint64
+```
+
+TicksSkipped reports how many of the once-a-second ticks of the objects (Poller) were not given because the previous pass of Poll calls had not ended.

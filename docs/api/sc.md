@@ -787,6 +787,14 @@ The wait is bounded: by DisconnectWait plus CloseTimeout. Within it, Close also 
 
 Close may be called from the application's code that the node runs: the Observer, the Dialer, the Conn or VerifyOptions.Revoked. It then waits for every goroutine of the node but the one it was called on, and returns. That goroutine ends by itself once the code that called Close returns.
 
+#### func (Node) Connection
+
+```go
+func (n *Node) Connection() (ConnInfo, bool)
+```
+
+Connection returns the hub connection the node has, with its own copy of the peer's certificate, and whether it has one. It is the connection of the FactAdmitted that the Observer receives on its own goroutine, possibly after WaitConnected returned: an application that needs the connection once WaitConnected returns reads it here.
+
 #### func (Node) Local
 
 ```go
@@ -841,7 +849,7 @@ VMAC returns the node's current VMAC. It changes after a VMAC collision (FactVMA
 func (n *Node) WaitConnected(ctx context.Context) error
 ```
 
-WaitConnected waits until the node has a hub connection, ctx ends or the node is closed.
+WaitConnected waits until the node has a hub connection, ctx ends or the node is closed. The Observer may receive the FactAdmitted of that connection after WaitConnected returned; Connection returns it at once.
 
 ### type NodeConfig
 
