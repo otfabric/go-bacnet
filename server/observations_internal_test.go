@@ -434,3 +434,24 @@ func TestBBMDAloneHasADeliveryGoroutine(t *testing.T) {
 		}
 	})
 }
+
+// TestNoDeliveryGoroutineWithoutObservers: without an observer, a
+// diagnostic function, a logger or a BBMD the server starts no delivery
+// goroutine and drops nothing.
+func TestNoDeliveryGoroutineWithoutObservers(t *testing.T) {
+	dev, err := object.NewDevice(object.DeviceConfig{Instance: 100, Name: "dev", VendorID: 999})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(dev, WithTransport(virtual.New(serverEP, nil, 8)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.observe(Fact{Kind: FactLimit})
+	if s.lane != nil || s.ObservationsDropped() != 0 {
+		t.Fatalf("lane %v, dropped %d", s.lane, s.ObservationsDropped())
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
