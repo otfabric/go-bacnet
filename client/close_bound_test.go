@@ -90,10 +90,9 @@ var callbackKinds = []struct {
 	},
 }
 
-// L10, C4: Close called on the goroutine of a callback returns at once,
-// closes the client, and leaves nothing abandoned. Every other goroutine
-// of the client has ended when it returns; the one it was called on ends
-// once the callback returns.
+// L10, C4: Close called from a callback returns at once and closes the
+// client. It abandons the callback that called it, counted until it
+// returns; every goroutine of the client ends.
 func TestCloseFromCallback(t *testing.T) {
 	for _, tc := range callbackKinds {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,8 +122,8 @@ func TestCloseFromCallback(t *testing.T) {
 					t.Fatalf("ReadProperty after Close: %v", err)
 				}
 				synctest.Wait()
-				if a := env.Client.Abandoned(); a.Running != 0 || a.Total != 0 {
-					t.Fatalf("Abandoned after Close from a callback: %+v", a)
+				if a := env.Client.Abandoned(); a.Running != 0 || a.Total != 1 {
+					t.Fatalf("Abandoned after Close from a callback: %+v, want 0 running of 1", a)
 				}
 			})
 		})
@@ -132,10 +131,12 @@ func TestCloseFromCallback(t *testing.T) {
 }
 
 // After a Close from a callback, nothing more of the application's code is
-// started for it: the Authorizer's decision after Close refuses, and its
-// fact, reported once the client is closed, is dropped and counted
-// (ObservationsDropped); the deliveries the dispatcher had queued behind the
-// handler that closed are discarded and counted (Abandoned).
+// started: the Authorizer that called Close is abandoned (Abandoned), its
+// indication refused, and its fact is not delivered: it is dropped
+// (ObservationsDropped) when the observer's queue is closed by then, or
+// queued and not delivered (Abandoned.Discarded), counted once; the deliveries the
+// dispatcher had queued behind the handler that closed are discarded and
+// counted (Abandoned).
 func TestNoCallbackAfterCloseOnItsGoroutine(t *testing.T) {
 	t.Run("observer after the Authorizer", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -150,11 +151,12 @@ func TestNoCallbackAfterCloseOnItsGoroutine(t *testing.T) {
 			if n := observed.Load(); n != 0 {
 				t.Fatalf("observer called %d times after Close", n)
 			}
-			if n := env.Client.ObservationsDropped(); n != 1 {
-				t.Fatalf("ObservationsDropped %d, want 1", n)
+			a := env.Client.Abandoned()
+			if a.Running != 0 || a.Total != 1 {
+				t.Fatalf("Abandoned %+v, want the Authorizer", a)
 			}
-			if a := env.Client.Abandoned(); a != (Abandonment{}) {
-				t.Fatalf("Abandoned %+v, want none", a)
+			if n := env.Client.ObservationsDropped() + a.Discarded; n != 1 {
+				t.Fatalf("fact dropped %d, discarded %d; want it counted once", env.Client.ObservationsDropped(), a.Discarded)
 			}
 		})
 	})
@@ -178,8 +180,8 @@ func TestNoCallbackAfterCloseOnItsGoroutine(t *testing.T) {
 			if n := delivered.Load(); n != 1 {
 				t.Fatalf("%d deliveries, want only the one that closed", n)
 			}
-			if a := env.Client.Abandoned(); a.Discarded != 2 || a.Total != 0 {
-				t.Fatalf("Abandoned %+v, want 2 discarded", a)
+			if a := env.Client.Abandoned(); a.Discarded != 2 || a.Total != 1 || a.Running != 0 {
+				t.Fatalf("Abandoned %+v, want the handler and 2 discarded", a)
 			}
 		})
 	})
@@ -198,7 +200,9 @@ func TestCloseAbandonsCallbackThatDoesNotReturn(t *testing.T) {
 				gate := make(chan struct{})
 				entered := make(chan struct{})
 				var first atomic.Bool
-				env := bubblePair(t, WithCloseTimeout(bound), tc.opt(func() {
+				// An APDU timeout past the bound: the Authorizer's deadline
+				// does not end its wait first.
+				env := bubblePair(t, WithCloseTimeout(bound), WithTransactionOptions(10*bound, 0, contractAPDUTimeout), tc.opt(func() {
 					if first.CompareAndSwap(false, true) {
 						close(entered)
 						<-gate

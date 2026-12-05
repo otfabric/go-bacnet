@@ -56,6 +56,15 @@ var (
 	// while the most indications the client holds were waiting for the
 	// Authorizer; the Authorizer was not asked.
 	ErrDecisionQueueFull = errors.New("client: too many indications waiting for a decision")
+	// ErrDecisionTimeout is the refusal of a decision that had not
+	// returned by its context's deadline; the client stopped waiting for
+	// it (Authorizer).
+	// It wraps ErrLateDecision.
+	ErrDecisionTimeout = fmt.Errorf("%w: it did not return by its deadline", ErrLateDecision)
+	// ErrDecisionBusy is the refusal of an indication that reached the
+	// Authorizer while a decision that did not return in time still ran;
+	// the Authorizer was not asked.
+	ErrDecisionBusy = errors.New("client: a decision that did not return in time still runs")
 )
 ```
 
@@ -173,6 +182,8 @@ A decision grants one indication; nothing is remembered between two. What the cl
 It runs on a goroutine of its own, never on the receive loop: the client queues each indication its checks admit and asks the Authorizer about them one at a time, in the order they arrived, and acts on each it allows once it returns. The receive loop goes on meanwhile, so a blocking decision delays only the indications queued behind it, never the answers the client waits for. At most 64 indications wait for a decision; one that does not fit is refused without asking (ErrDecisionQueueFull): a confirmed request is answered with an Abort out-of-resources, any other indication is dropped, and the refusal is reported as a FactDecided and a queue-drop diagnostic. Close discards the indications still waiting (Abandonment.Discarded).
 
 The context carries as its deadline the APDU timeout (WithTransactionOptions) from the indication's arrival. An indication whose time ran out while it waited, or that is reached after Close, is refused without asking (ErrLateDecision); so is a decision that returns nil after its deadline or after Close. One that panics or calls runtime.Goexit refuses (ErrDecisionFailed), and the decisions go on. The Indication's Payload is a copy the Authorizer may keep or change.
+
+The deadline also bounds the client's wait: a decision that has not returned 100 ms after it refuses its indication (ErrDecisionTimeout), whatever the Authorizer does with its context. The client stops waiting for it, counts it (Client.DecisionsOverrun, Abandoned) and reports a callback diagnostic; its answer changes nothing. Until it returns, the client asks the Authorizer nothing more and refuses each indication it reaches (ErrDecisionBusy, Client.DecisionsSkipped), so that one decision that does not return holds no more than one goroutine and leaves no indication waiting past its deadline. A refusal for either is answered as one for a full queue: an Abort out-of-resources for a confirmed request.
 
 ### type BVLCOperationError
 
@@ -340,8 +351,12 @@ type Client struct {
 	// undecided counts the indications Close discarded before the
 	// Authorizer was asked about them.
 
+	// overrun is set while a decision the client stopped waiting for at
+	// its deadline still runs; decisionsOverrun and decisionsSkipped
+	// count those decisions and the indications refused meanwhile.
+
 	// gr counts the client's goroutines for Close and runs the
-	// application's callbacks (CallLive), so that Close may be called from
+	// application's callbacks (Call), so that Close may be called from
 	// them and bounds its wait for them.
 
 }
@@ -443,7 +458,7 @@ Requests still waiting for a response return bacnet.ErrClosed, wrapped in \*bacn
 
 Close waits for the client's goroutines, and for the application's callbacks they run (handlers, the event dispatcher's handler, the Authorizer, the observer, the diagnostic function and the logger), up to the close timeout (WithCloseTimeout, DefaultCloseTimeout). The event dispatcher, and the queues of facts, diagnostics and handler calls, deliver what they hold meanwhile; the indications still waiting for the Authorizer are discarded. A callback that has not returned by then is abandoned: Close returns without it, and Abandoned counts it until it returns. What is still queued then is discarded, and no callback is started any more; Abandoned counts these too.
 
-Close may be called from such a callback. It then waits for every goroutine of the client but the one that runs the callback, which ends by itself once the callback returns, and starts no callback after it.
+Close may be called from such a callback. It then does not wait for the callbacks in progress, the one that called it included: it abandons them at once, as at its bound, counted in Abandoned, and delivers nothing still queued. Close recognises such a callback by the client's function that called it on the stack, whichever client, server, node or hub called it: a Close called there of another client abandons that client's callbacks at once as well. Called from a goroutine the callback started, Close waits as from any other goroutine, within its bound.
 
 #### func (Client) ConfirmedPrivateTransfer
 
@@ -476,6 +491,22 @@ func (c *Client) CreateObjectAndReadback(ctx context.Context, target Target, req
 ```
 
 CreateObjectAndReadback creates an object then reads a property for verification.
+
+#### func (Client) DecisionsOverrun
+
+```go
+func (c *Client) DecisionsOverrun() uint64
+```
+
+DecisionsOverrun returns how many decisions of the Authorizer did not return by their deadline: the client refused their indications (ErrDecisionTimeout) without waiting for them.
+
+#### func (Client) DecisionsSkipped
+
+```go
+func (c *Client) DecisionsSkipped() uint64
+```
+
+DecisionsSkipped returns how many indications the client refused without asking the Authorizer, because a decision that did not return by its deadline still ran (ErrDecisionBusy).
 
 #### func (Client) DeleteForeignDeviceTableEntry
 

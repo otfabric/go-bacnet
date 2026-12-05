@@ -549,8 +549,7 @@ func TestSlowHookHoldsOnlyItsWorker(t *testing.T) {
 	inBubble(t, func(t *testing.T) {
 		release := make(chan struct{})
 		var inHook atomic.Int32
-		// One source on both workers (WithSourceWorkers).
-		h := newHarness(t, WithWorkers(2, 1), WithSourceWorkers(2), WithHooks(Hooks{BeforeWrite: func(ctx context.Context, _ bacnet.ObjectIdentifier, _ object.Write) error {
+		h := newHarness(t, WithWorkers(2, 1), WithHooks(Hooks{BeforeWrite: func(ctx context.Context, _ bacnet.ObjectIdentifier, _ object.Write) error {
 			inHook.Add(1)
 			select {
 			case <-release:
@@ -559,10 +558,11 @@ func TestSlowHookHoldsOnlyItsWorker(t *testing.T) {
 			return nil
 		}}))
 		// One request at a time, so that each is with a worker before the
-		// next arrives: the queue holds one.
+		// next arrives: the queue holds one. The second is another
+		// source's: one source runs on one of the two workers at most.
 		h.confirmed(1, apdu.ServiceWriteProperty, writeOf(t, av1, 1))
 		idle()
-		h.confirmed(2, apdu.ServiceWriteProperty, writeOf(t, av1, 2))
+		h.confirmedFrom(sourceEP(2, 47808), 2, apdu.ServiceWriteProperty, writeOf(t, av1, 2))
 		idle()
 		if inHook.Load() != 2 {
 			t.Fatalf("%d hooks running, want both workers in one", inHook.Load())

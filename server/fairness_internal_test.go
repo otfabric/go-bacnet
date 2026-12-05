@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -554,26 +555,40 @@ func TestOtherSourcesRunBesideABurst(t *testing.T) {
 	})
 }
 
-// WithSourceWorkers sets how many workers one source runs at a time; as
-// many as there are workers lets one source take them all, as before.
+// WithSourceWorkers sets how many workers one source runs at a time, at
+// most all workers but one: however large it is, a source's burst leaves
+// a worker to the other sources, whose requests are served within their
+// deadline while the burst's hooks have not returned.
 func TestSourceWorkers(t *testing.T) {
-	inBubble(t, func(t *testing.T) {
-		g := newGatedCode()
-		defer g.release()
-		h := newHarness(t, WithWorkers(4, 64), WithSourceWorkers(4),
-			WithTransactionOptions(3*time.Second, 3, 2*time.Second),
-			WithHooks(Hooks{BeforeWrite: func(context.Context, bacnet.ObjectIdentifier, object.Write) error {
-				g.run(true)
-				return nil
-			}}))
-		for i := range 5 {
-			h.confirmedFrom(sourceEP(1, 47808), uint8(i), apdu.ServiceWriteProperty, writeOf(t, av1, 5))
-		}
-		idle()
-		if c := g.calls.Load(); c != 4 {
-			t.Fatalf("%d hooks running, want one source on all 4 workers", c)
-		}
-	})
+	for _, tc := range []struct {
+		n, running int
+	}{{2, 2}, {3, 3}, {4, 3}, {64, 3}} {
+		t.Run(fmt.Sprint(tc.n), func(t *testing.T) {
+			inBubble(t, func(t *testing.T) {
+				g := newGatedCode()
+				defer g.release()
+				burst, other := sourceEP(1, 47808), sourceEP(2, 47808)
+				h := newHarness(t, WithWorkers(4, 64), WithSourceWorkers(tc.n),
+					WithTransactionOptions(3*time.Second, 3, 2*time.Second),
+					WithHooks(Hooks{BeforeWrite: func(ctx context.Context, _ bacnet.ObjectIdentifier, _ object.Write) error {
+						g.run(requestSource(ctx) == sourceOf(burst.Addr))
+						return nil
+					}}))
+				for i := range 8 {
+					h.confirmedFrom(burst, uint8(i), apdu.ServiceWriteProperty, writeOf(t, av1, 5))
+				}
+				idle()
+				if c := g.calls.Load(); int(c) != tc.running {
+					t.Fatalf("%d of the burst's hooks running, want %d", c, tc.running)
+				}
+				h.confirmedFrom(other, 1, apdu.ServiceWriteProperty, writeOf(t, av1, 6))
+				idle()
+				if got := h.answersTo(other); len(got) != 1 || got[0].Type != apdu.TypeSimpleACK {
+					t.Fatalf("the other source got %+v while the burst runs, want a SimpleACK", got)
+				}
+			})
+		})
+	}
 	dev, err := object.NewDevice(object.DeviceConfig{Instance: 100, Name: "dev", VendorID: 999})
 	if err != nil {
 		t.Fatal(err)
@@ -581,4 +596,37 @@ func TestSourceWorkers(t *testing.T) {
 	if _, err := New(dev, WithTransport(virtual.New(serverEP, nil, 512)), WithSourceWorkers(0)); err == nil || !strings.Contains(err.Error(), "source workers") {
 		t.Fatalf("WithSourceWorkers(0): %v", err)
 	}
+}
+
+// A single worker serves the sources in turn: another source's write waits
+// for the request that runs and at most one more of the source whose turn
+// came before, not behind that source's whole queue.
+func TestSingleWorkerServesSourcesInTurn(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		const d = 100 * time.Millisecond
+		burst, other := sourceEP(1, 47808), sourceEP(2, 47808)
+		h := newHarness(t, WithWorkers(1, 64), WithSourceWorkers(8),
+			WithTransactionOptions(3*time.Second, 3, 2*time.Second),
+			WithHooks(Hooks{BeforeWrite: func(ctx context.Context, _ bacnet.ObjectIdentifier, _ object.Write) error {
+				uniformCode(ctx, d)
+				return nil
+			}}))
+		for i := range 8 {
+			h.confirmedFrom(burst, uint8(i), apdu.ServiceWriteProperty, writeOf(t, av1, 5))
+		}
+		idle()
+		start := time.Now()
+		h.confirmedFrom(other, 1, apdu.ServiceWriteProperty, writeOf(t, av1, 6))
+		for !h.answeredTo(other) {
+			time.Sleep(time.Millisecond)
+		}
+		if waited := time.Since(start); waited > 3*d+10*time.Millisecond { // 10 ms: the polling step
+			t.Fatalf("the other source's write answered after %v, want within three hooks (%v), not behind 8", waited, 3*d)
+		}
+		time.Sleep(time.Second)
+		idle()
+		if got := h.answersTo(burst); len(got) != 8 {
+			t.Fatalf("%d of the burst's writes answered, want 8", len(got))
+		}
+	})
 }

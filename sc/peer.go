@@ -4,15 +4,13 @@ package sc
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-bacnet/internal/bvlcsc"
-	"github.com/otfabric/go-bacnet/internal/goid"
-	"github.com/otfabric/go-bacnet/internal/guard"
+	"github.com/otfabric/go-bacnet/internal/group"
 )
 
 // peer is the local end of one BACnet/SC connection (AB.6): the transport
@@ -29,8 +27,13 @@ type peer struct {
 	out          chan outbound
 	writeTimeout time.Duration
 	writerDone   chan struct{}
-	// gr counts the writer; nil for tests.
-	gr *goid.Group
+	// gr counts the writer; nil for tests. The Conn's reads and writes run
+	// on the goroutines of gr through its Inline.
+	gr *group.Group
+	// closeConn runs the Conn's Close or Abort when the connection ends:
+	// the node's closeConn; on the calling goroutine, one of gr's
+	// (group.Group.Final), when nil.
+	closeConn func(func())
 
 	// lastRecv is the time (UnixNano) the last message was received.
 	lastRecv atomic.Int64
@@ -63,10 +66,10 @@ type outbound struct {
 // newPeer starts the writer of conn, counted in gr (nil: uncounted, for
 // tests). The connection has a lifetime of its own: the node ends it with
 // end or fail (for a local disconnection, after the Disconnect-Request is
-// written). Once gr is stopped a writer is started only for a goroutine of
-// gr that still holds its count (goid.Group.GoFrom); otherwise what is
-// queued is not written, and writerDone is closed at once.
-func newPeer(conn Conn, info ConnInfo, queue int, writeTimeout time.Duration, gr *goid.Group) *peer {
+// written). Once gr is stopped a writer is started only until gr abandons
+// (group.Group.GoFrom); otherwise what is queued is not written, and
+// writerDone is closed at once.
+func newPeer(conn Conn, info ConnInfo, queue int, writeTimeout time.Duration, gr *group.Group) *peer {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &peer{
 		conn:         conn,
@@ -97,31 +100,29 @@ func (p *peer) idle() time.Duration {
 
 // writer writes the queued messages, one at a time, until the connection
 // ends. A write that fails or outlasts writeTimeout ends the connection.
-// When the Close of its node or hub stops waiting (goid.Group.WaitFor), the
-// writer ends the connection at once and ends.
+// When the Close of its node or hub stops waiting (group.Group.WaitFor),
+// the writer ends the connection at once and ends.
 func (p *peer) writer() {
 	defer close(p.writerDone)
-	var sh *goid.Share
 	var abandoned <-chan struct{}
 	if p.gr != nil {
-		sh, abandoned = p.gr.Current(), p.gr.Done()
+		abandoned = p.gr.Done()
 	}
 	for {
-		sh.Park()
 		select {
 		case <-p.ctx.Done():
-			sh.Unpark()
 			return
 		case <-abandoned:
-			sh.Unpark()
 			p.fail(nil)
 			return
 		case m := <-p.out:
-			sh.Unpark()
 			ctx, cancel := context.WithTimeout(p.ctx, p.writeTimeout)
-			err := p.conn.WriteMessage(ctx, m.data)
+			var err error
+			ok := p.inline(func() { err = p.conn.WriteMessage(ctx, m.data) })
 			cancel()
-			if err != nil {
+			if !ok || err != nil {
+				// Not ok: the Close of the node or hub stopped waiting,
+				// nothing was written (err is nil).
 				p.fail(err)
 				return
 			}
@@ -131,6 +132,24 @@ func (p *peer) writer() {
 			}
 		}
 	}
+}
+
+// inline runs fn, a method of the Conn, on the calling goroutine, one of
+// gr's (group.Group.Inline). It reports false, and runs nothing, once gr
+// abandoned.
+func (p *peer) inline(fn func()) bool {
+	if p.gr == nil {
+		fn()
+		return true
+	}
+	return p.gr.Inline(fn)
+}
+
+// read reads the next message on the calling goroutine, one of gr's; ok is
+// false, and nothing was read, once gr abandoned.
+func (p *peer) read(ctx context.Context) (b []byte, err error, ok bool) {
+	ok = p.inline(func() { b, err = p.conn.ReadMessage(ctx) })
+	return b, err, ok
 }
 
 // send queues data without waiting. It reports false when the queue is
@@ -170,10 +189,20 @@ func (p *peer) finish(err error, graceful bool) {
 		p.err = err
 		// Close before the context ends: a read or write that sees its
 		// context end closes the connection without the handshake.
-		if graceful {
-			_ = p.conn.Close()
-		} else {
-			p.conn.Abort()
+		c := func() {
+			if graceful {
+				_ = p.conn.Close()
+			} else {
+				p.conn.Abort()
+			}
+		}
+		switch {
+		case p.closeConn != nil:
+			p.closeConn(c)
+		case p.gr != nil:
+			p.gr.Final(c)
+		default:
+			c()
 		}
 		p.cancel()
 		close(p.ended)
@@ -184,21 +213,6 @@ func (p *peer) finish(err error, graceful bool) {
 func (p *peer) reason() error {
 	<-p.ended
 	return p.err
-}
-
-// verifyConn checks a new transport connection before any BVLC message:
-// the WebSocket subprotocol (AB.7.1) and the TLS state (AB.7.4).
-// call runs VerifyOptions.Revoked, the application's code (the Group's
-// Call of the node or hub).
-func verifyConn(c Conn, subprotocol string, roots *x509.CertPool, now func() time.Time, opts VerifyOptions, call func(func()) guard.Result) (*x509.Certificate, error) {
-	if c.Subprotocol() != subprotocol {
-		return nil, ErrSubprotocol
-	}
-	cs := c.ConnectionState()
-	if err := verifyState(cs, roots, now, opts, call); err != nil {
-		return nil, err
-	}
-	return cs.PeerCertificates[0], nil
 }
 
 // nakFor returns the BVLC-Result NAK answering m (AB.2.4, AB.3.1.2): to

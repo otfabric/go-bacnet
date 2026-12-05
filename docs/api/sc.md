@@ -86,8 +86,6 @@ const (
 )
 ```
 
-Defaults of NodeConfig.
-
 ```go
 const (
 	// SubprotocolHub is the subprotocol of a hub connection.
@@ -98,6 +96,12 @@ const (
 ```
 
 WebSocket subprotocols of BACnet/SC (AB.7.1).
+
+```go
+const RefusedQueue = 64
+```
+
+RefusedQueue bounds the connections over HubConfig.MaxConnections that wait for the hub's closer, which aborts them one at a time.
 
 ## Variables
 
@@ -135,6 +139,11 @@ var (
 	// ErrUnsupportedFunction is an Annex J frame a node cannot send as a
 	// BACnet/SC message.
 	ErrUnsupportedFunction = errors.New("sc: BVLC function not supported over BACnet/SC")
+	// ErrConnectorBusy is a connection the node did not open because
+	// application code of an earlier one (the Dialer, a Conn method,
+	// VerifyOptions.Revoked) had not returned within the connect wait
+	// timeout and still runs (Node.Abandoned).
+	ErrConnectorBusy = errors.New("sc: the application's code of an earlier connection has not returned")
 )
 ```
 
@@ -487,14 +496,14 @@ String returns the kind's name.
 ```go
 type Hub struct {
 
-	// gr counts the hub's goroutines: the accept loop, each connection's
-	// serve goroutine, reader, idle timer and writer, and those that end
-	// a replaced connection. Close waits for them, but for the one it is
-	// called on.
+	// gr counts the hub's goroutines: the accept loop, the closer of
+	// refused connections, each connection's serve goroutine, reader, idle
+	// timer and writer, and those that end a replaced connection. Close
+	// waits for them.
 
-	// owner is the connection each serve goroutine runs, by its share of
-	// gr: Close called on that goroutine ends the connection, which the
-	// goroutine would end.
+	// refused holds the connections over MaxConnections, which the closer
+	// (closeRefused) aborts, so that the accept loop calls none of a
+	// Conn's methods; unclosed counts those it could not take.
 
 }
 ```
@@ -535,7 +544,7 @@ Close stops accepting, disconnects every node (Disconnect-Request, then the Disc
 
 The wait is bounded: by DisconnectWait plus CloseTimeout, from the end of the Acceptor's Close, which Close calls first (scws.Listener's waits up to its own CloseTimeout). Within it, Close also delivers the facts queued for the Observer. A goroutine of the hub that still runs the application's code then (Admit, the Observer, VerifyOptions.Revoked, an Acceptor or Conn that does not end when its context does) is abandoned: Close returns without it, Abandoned counts it until that code returns, and the hub calls none of the application's code after it, counting the observations it does not deliver. Only the goroutine running that code is left, and it ends once the code returns. An Admit the hub stopped waiting for at the connect wait timeout is such a goroutine too.
 
-Close may be called from the application's code that the hub runs: Admit, the Observer, the Conn or VerifyOptions.Revoked. It then waits for every goroutine of the hub but the one it was called on, and returns. That goroutine ends by itself once the code that called Close returns.
+Close may be called from the application's code that the hub runs: Admit, the Observer, the Acceptor, the Conn or VerifyOptions.Revoked. It then does not wait for the application's code in progress, the code that called it included: it abandons it at once, as at its bound, counted in Abandoned. The hub connections end at once, without a Disconnect-Request, and the facts still queued are not delivered. Close recognises such code by the library's function that called it on the stack, whichever node or hub called it: a Close called there of another hub abandons that hub's code at once as well. Called from a goroutine that code started, Close waits as from any other goroutine, within its bound.
 
 #### func (Hub) Connections
 
@@ -552,6 +561,14 @@ func (h *Hub) ObservationsDropped() uint64
 ```
 
 ObservationsDropped returns how many facts the hub dropped because the Observer's queue was full (see HubConfig.Observer).
+
+#### func (Hub) RefusedUnclosed
+
+```go
+func (h *Hub) RefusedUnclosed() uint64
+```
+
+RefusedUnclosed returns how many connections over MaxConnections the hub left open: its closer had RefusedQueue of them waiting, because a Conn's RemoteAddr or Abort did not return, or Close had begun. Each was reported as a FactLimit without its remote address.
 
 #### func (Hub) VMAC
 
@@ -741,11 +758,15 @@ type Node struct {
 
 	// gr counts the node's goroutines: the hub connector, each hub
 	// connection's reader, heartbeat and writer, and those that end a
-	// replaced failover connection. Close waits for them, but for the one
-	// it is called on.
+	// replaced failover connection. Close waits for them.
 
-	// connector is the hub connector's share of gr: Close called on it
-	// ends the hub connections, which the connector would end.
+	// stuck counts the calls of the application's code (the Dialer, a
+	// Conn, VerifyOptions.Revoked) that the node stopped waiting for at
+	// their bound (within) and that have not returned: while there is
+	// one, the connector opens no connection (ErrConnectorBusy).
+
+	// late counts the connections the Dialer returned after the connector
+	// stopped waiting for it (LateConnections).
 
 	// peers are the hub connections the connector opened that may not
 	// have ended yet.
@@ -785,7 +806,7 @@ Close disconnects the hub connection (Disconnect-Request, then waits up to the d
 
 The wait is bounded: by DisconnectWait plus CloseTimeout. Within it, Close also delivers the facts queued for the Observer. A goroutine of the node that still runs the application's code then (the Observer, the Dialer, VerifyOptions.Revoked, a Conn that does not end when its context does) is abandoned: Close returns without it, Abandoned counts it until that code returns, and the node calls none of the application's code after it, counting the observations it does not deliver. Only the goroutine running that code is left, and it ends once the code returns.
 
-Close may be called from the application's code that the node runs: the Observer, the Dialer, the Conn or VerifyOptions.Revoked. It then waits for every goroutine of the node but the one it was called on, and returns. That goroutine ends by itself once the code that called Close returns.
+Close may be called from the application's code that the node runs: the Observer, the Dialer, the Conn or VerifyOptions.Revoked. It then does not wait for the application's code in progress, the code that called it included: it abandons it at once, as at its bound, counted in Abandoned. The hub connection ends at once, without a Disconnect-Request, and the facts still queued are not delivered. Close recognises such code by the library's function that called it on the stack, whichever node or hub called it: a Close called there of another node abandons that node's code at once as well. Called from a goroutine that code started, Close waits as from any other goroutine, within its bound.
 
 #### func (Node) Connection
 
@@ -794,6 +815,14 @@ func (n *Node) Connection() (ConnInfo, bool)
 ```
 
 Connection returns the hub connection the node has, with its own copy of the peer's certificate, and whether it has one. It is the connection of the FactAdmitted that the Observer receives on its own goroutine, possibly after WaitConnected returned: an application that needs the connection once WaitConnected returns reads it here.
+
+#### func (Node) LateConnections
+
+```go
+func (n *Node) LateConnections() uint64
+```
+
+LateConnections returns how many connections the Dialer returned after the node had stopped waiting for it at the connect wait timeout (NodeConfig.ConnectWait): each was aborted on arrival, on the goroutine that ran the Dialer.
 
 #### func (Node) Local
 
@@ -1088,7 +1117,13 @@ type VerifyOptions struct {
 	// the node or hub goes on as after any refusal. Nil: no revocation
 	// information. It is called during the handshake and after it, on a
 	// goroutine of its own, with copies of the certificates, and must
-	// return at once.
+	// return at once. One that does not is waited for until a bound, then
+	// refuses the connection and is counted in the node's or hub's
+	// Abandoned until it returns: after the handshake, the connect wait
+	// timeout (ConnectWait); in the node's handshake, the same, since the
+	// whole opening of the connection is bounded by it; in the hub's
+	// handshake, the listener's handshake timeout (scws HandshakeTimeout),
+	// which counts it in the listener's statistics.
 	Revoked func(peer, issuer *x509.Certificate) bool
 }
 ```

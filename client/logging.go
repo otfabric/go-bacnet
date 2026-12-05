@@ -21,7 +21,7 @@ import (
 // delivers them in order. What does not fit is dropped and counted; the
 // next diagnostic delivered carries the number dropped just before it
 // (Diagnostic.LostBefore, the log entry's lost_before attribute). Each call
-// runs on a goroutine of its own (call, the client's goid.Group.CallLive),
+// runs on a goroutine of its own (call, the client's group.Group.Call),
 // so one that panics or calls runtime.Goexit ends neither the client's
 // goroutine nor the process, and Close may be called from it. The
 // function's failure goes to the logger, the handler's to nobody.

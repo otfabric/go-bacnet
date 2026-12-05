@@ -273,9 +273,10 @@ func WithWorkers(workers, queue int) Option {
 
 // WithSourceWorkers sets how many workers run the requests of one source
 // (WithWorkers) at a time at most, 1 or more; the default is an eighth of
-// the workers, at least one. A value of the number of workers or more lets
-// one source's requests run on every worker, as up to v0.23: then one
-// source whose requests are slow delays every other source's.
+// the workers, at least one. It is capped at all workers but one, so that
+// one source whose requests are slow always leaves a worker to the other
+// sources. With a single worker it is 1, and that worker serves the
+// sources in turn.
 func WithSourceWorkers(n int) Option {
 	return func(c *config) {
 		if n < 1 {

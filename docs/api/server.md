@@ -457,7 +457,7 @@ WithSegmentation sets segmentation support: maxSegments (2..255; 0 disables segm
 func WithSourceWorkers(n int) Option
 ```
 
-WithSourceWorkers sets how many workers run the requests of one source (WithWorkers) at a time at most, 1 or more; the default is an eighth of the workers, at least one. A value of the number of workers or more lets one source's requests run on every worker, as up to v0.23: then one source whose requests are slow delays every other source's.
+WithSourceWorkers sets how many workers run the requests of one source (WithWorkers) at a time at most, 1 or more; the default is an eighth of the workers, at least one. It is capped at all workers but one, so that one source whose requests are slow always leaves a worker to the other sources. With a single worker it is 1, and that worker serves the sources in turn.
 
 #### func WithTransactionOptions
 
@@ -686,9 +686,7 @@ type Server struct {
 
 	// lane delivers facts and diagnostics on a goroutine of its own
 	// (startObservations); nil without an observer, a diagnostic function,
-	// a logger or a BBMD. laneDone is closed when that goroutine has ended, and
-	// delivering is the goroutine running the application's code an
-	// observation is delivered to.
+	// a logger or a BBMD. laneDone is closed when that goroutine has ended.
 
 	// pollKick hands the housekeeping goroutine its next pass of the
 	// objects' ticks; ticksSkipped counts the seconds it was still busy
@@ -735,7 +733,7 @@ Close stops the server: it stops receiving, ends in-flight transactions and subs
 
 Close cancels the context that hooks, the Authorizer, the route decision and the BBMD get, then waits for the server's goroutines and for the application's code they run (hooks, objects, the Authorizer, the route decision, the BBMD, the observer, the diagnostic function and the logger) up to the close timeout (WithCloseTimeout, DefaultCloseTimeout). Code that has not returned by then is abandoned: Close returns without it, and Abandoned counts it until it returns. No more of the application's code is started after that; Abandoned counts what is not. A request whose code was abandoned is not answered, and what its code allows once it returns is not applied (see Hooks).
 
-Close may be called from the application's code that the server runs: a hook, a method of an object, the diagnostic function, an observer. It then waits for every goroutine of the server but the one it was called on, and returns. That goroutine ends by itself when the code that called Close returns: the request it was serving is completed without an answer on the network (the transport is closed), and no further request, poll or event evaluation is started on it. Do not call Close from the function given to an object.Base's Update or View: it runs with the object's lock held, which the goroutines Close waits for may need.
+Close may be called from the application's code that the server runs: a hook, a method of an object, the Authorizer, the route decision, the BBMD, the diagnostic function, an observer. It then does not wait for the application's code in progress, the code that called it included: it abandons it at once, as at its bound, counted in Abandoned. The requests in progress are completed without an answer on the network (the transport is closed), no further request, poll or event evaluation is started, and the facts and diagnostics still queued are not delivered. Close recognises such code by the server's function that called it on the stack, whichever server, client, node or hub called it: a Close called there of another server abandons that server's code at once as well. Called from a goroutine that code started, Close waits as from any other goroutine, within its bound. Do not call Close from the function given to an object.Base's Update or View: it runs with the object's lock held, which the goroutines Close waits for may need.
 
 #### func (Server) Device
 

@@ -201,6 +201,9 @@ func TestCloseAbandonsApplicationCode(t *testing.T) {
 				if d := time.Since(start); d != testCloseTimeout {
 					t.Fatalf("Close returned after %v, want the close timeout %v", d, testCloseTimeout)
 				}
+				// The goroutine that waited for the code ends at once: what
+				// stays is the code itself.
+				idle()
 				if a := h.s.Abandoned(); a.Running != 1 || a.Total != 1 {
 					t.Fatalf("Abandoned after Close: %+v, want 1 running of 1", a)
 				}

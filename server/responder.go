@@ -311,7 +311,7 @@ func (r *responder) execute(t *rtx, payload []byte) {
 				r.finish(ctx, t, &req, fail(&abortError{bacnet.AbortReasonOther}))
 			}
 		}()
-		if !s.guard("confirmed request handler", map[string]any{"service": req.ServiceChoice, "from": t.peer.origin.String()}, func() {
+		if !s.contain("confirmed request handler", map[string]any{"service": req.ServiceChoice, "from": t.peer.origin.String()}, func() {
 			res = s.handleConfirmed(ctx, &req, t.peer, arrived)
 		}) {
 			res = fail(&abortError{bacnet.AbortReasonOther})

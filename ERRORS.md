@@ -358,6 +358,11 @@ it waited for a decision) are its sentinels. `client.ErrDecisionQueueFull`
 is the refusal of an indication that arrived while 64 were waiting for a
 decision, without asking the `Authorizer`: a confirmed notification is
 answered with Abort out-of-resources, any other indication dropped.
+`client.ErrDecisionTimeout` (it wraps `client.ErrLateDecision`) is the
+refusal of an indication whose decision had not returned 100 ms after its
+deadline, and `client.ErrDecisionBusy` that of an indication refused without
+asking while such a decision still runs; both are answered as for a full
+queue.
 
 ### Rejects and Aborts
 
@@ -392,6 +397,7 @@ Package `sc` returns these from `NewNode`, `NewHub`, `Send`, `Recv` and
 | `sc.ErrUnsupportedFunction` | `Send` of an Annex J frame other than Original-Unicast-NPDU or Original-Broadcast-NPDU |
 | `sc.ErrSubprotocol` | a connection whose WebSocket subprotocol is not the hub one (`FactRefused`) |
 | `sc.ErrConnectWait` | no Connect-Accept within the connect wait timeout (`FactRefused`) |
+| `sc.ErrConnectorBusy` | a connection the node did not open: the application's code of an earlier one (the Dialer, a Conn method, `VerifyOptions.Revoked`) had not returned within the connect wait timeout and still runs (`FactRefused`) |
 | `sc.ErrHeartbeat` | nothing received for two heartbeat timeouts, or by a hub for `HubConfig.IdleTimeout` (`FactClosed`) |
 | `sc.ErrDisconnected` | the peer ended the connection with a Disconnect-Request (`FactClosed`) |
 | `sc.ErrRefused` | the hub's admission decision refused the connection: its error is wrapped, or it panicked or answered late (`FactDecided`, `FactRefused`) |

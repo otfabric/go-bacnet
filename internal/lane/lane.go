@@ -53,7 +53,7 @@ type entry struct {
 
 // New returns a Lane that holds at most limit entries (DefaultLimit when
 // limit is not positive). call is how the owner runs the application's
-// code (Call): a goid.Group's Call, so that the owner's Close may stop
+// code (Call): a group.Group's Call, so that the owner's Close may stop
 // waiting for it. A nil call runs the code directly.
 func New(limit int, call func(func())) *Lane {
 	if limit <= 0 {

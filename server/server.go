@@ -36,7 +36,7 @@ import (
 	"github.com/otfabric/go-bacnet/bip"
 	"github.com/otfabric/go-bacnet/internal/clock"
 	"github.com/otfabric/go-bacnet/internal/diag"
-	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/group"
 	"github.com/otfabric/go-bacnet/internal/guard"
 	"github.com/otfabric/go-bacnet/internal/lane"
 	"github.com/otfabric/go-bacnet/server/object"
@@ -73,13 +73,11 @@ type Server struct {
 
 	// gr counts the server's goroutines for Close, and stops new ones
 	// once Close has begun, so that none is added while Close waits.
-	gr goid.Group
+	gr group.Group
 
 	// lane delivers facts and diagnostics on a goroutine of its own
 	// (startObservations); nil without an observer, a diagnostic function,
-	// a logger or a BBMD. laneDone is closed when that goroutine has ended, and
-	// delivering is the goroutine running the application's code an
-	// observation is delivered to.
+	// a logger or a BBMD. laneDone is closed when that goroutine has ended.
 	lane     *lane.Lane
 	laneDone chan struct{}
 	// pollKick hands the housekeeping goroutine its next pass of the
@@ -88,7 +86,6 @@ type Server struct {
 	pollKick     chan time.Time
 	ticksSkipped atomic.Uint64
 	polls        boundedCalls
-	delivering   atomic.Uint64
 
 	resp   *responder
 	req    *requester
@@ -164,10 +161,10 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 // call runs the application's code named name on a goroutine of its own
 // and reports whether it returned. When it panics or calls runtime.Goexit,
 // call reports a callback diagnostic and the server's goroutine goes on.
-// The decision points, the event observer and the diagnostic sink are
-// called this way.
+// The decision points are called this way, within guard.
 func (s *Server) call(name string, fields map[string]any, fn func()) bool {
-	r := s.gr.Call(fn)
+	// Called within guard: the goroutine is inside the group's Inline.
+	r := s.gr.CallInline(fn)
 	if !r.Returned && !r.Abandoned {
 		s.diag.Report(callbackEvent(name, r.String(), r.Stack, fields))
 	}
@@ -212,10 +209,28 @@ func (s *Server) spawn(fn func()) bool {
 // Once Close has abandoned the server's goroutines (WithCloseTimeout),
 // guard starts no more of the application's code: it counts fn as
 // discarded (Abandoned) and returns false.
+//
+// guard is the outermost one on its goroutine, one of the server's: Inline
+// counts what it runs as the application's code, which Close does not wait
+// for past its bound. Within it, contain does the same without counting
+// it again.
 func (s *Server) guard(name string, fields map[string]any, fn func()) (ok bool) {
+	s.gr.Inline(func() { ok = s.recovered(name, fields, fn) })
+	return ok
+}
+
+// contain is guard within a guard on the same goroutine.
+func (s *Server) contain(name string, fields map[string]any, fn func()) (ok bool) {
 	if s.gr.Skip() {
 		return false
 	}
+	guard.Inline(func() { ok = s.recovered(name, fields, fn) })
+	return ok
+}
+
+// recovered runs fn, and reports whether it returned normally; when not,
+// it reports the callback diagnostic.
+func (s *Server) recovered(name string, fields map[string]any, fn func()) (ok bool) {
 	defer func() {
 		if ok {
 			return
@@ -268,19 +283,26 @@ func (s *Server) Local() bip.Endpoint { return s.tr.Local() }
 // allows once it returns is not applied (see Hooks).
 //
 // Close may be called from the application's code that the server runs: a
-// hook, a method of an object, the diagnostic function, an observer. It
-// then waits for every goroutine of the server but the one it was called
-// on, and returns. That goroutine ends by itself when the code that called
-// Close returns: the request it was serving is completed without an answer
-// on the network (the transport is closed), and no further request, poll
-// or event evaluation is started on it. Do not call Close from the function
+// hook, a method of an object, the Authorizer, the route decision, the
+// BBMD, the diagnostic function, an observer. It then does not wait for the
+// application's code in progress, the code that called it included: it
+// abandons it at once, as at its bound, counted in Abandoned. The requests
+// in progress are completed without an answer on the network (the
+// transport is closed), no further request, poll or event evaluation is
+// started, and the facts and diagnostics still queued are not delivered.
+// Close recognises such code by the server's function that called it on
+// the stack, whichever server, client, node or hub called it: a Close
+// called there of another server abandons that server's code at once as
+// well. Called from a goroutine that code started, Close waits as from any
+// other goroutine, within its bound. Do not call Close from the function
 // given to an object.Base's Update or View: it runs with the object's lock
 // held, which the goroutines Close waits for may need.
 func (s *Server) Close() error {
-	// On one of the server's own goroutines: give its count back first, so
-	// that the wait below (in this call or in a Close that is already
-	// waiting) does not include it.
-	s.gr.Release()
+	if guard.OnCallback() {
+		// The code that called Close is not waited for, nor any other
+		// the server runs.
+		s.gr.Abandon()
+	}
 	var err error
 	s.once.Do(func() {
 		s.closed.Store(true)
@@ -447,10 +469,12 @@ func workerShare(queue int) int { return max(1, queue/8) }
 
 // runningShare is how many workers run the requests of one source at a
 // time at most (WithSourceWorkers): by default an eighth of the workers,
-// at least one.
+// at least one, and never more than all workers but one, so that one
+// source leaves a worker to the others. A single worker serves the sources
+// in turn.
 func (c *config) runningShare() int {
 	if c.sourceWorkers > 0 {
-		return min(c.sourceWorkers, c.workers)
+		return max(1, min(c.sourceWorkers, c.workers-1))
 	}
 	return max(1, c.workers/8)
 }

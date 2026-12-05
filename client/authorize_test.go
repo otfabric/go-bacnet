@@ -18,7 +18,7 @@ import (
 	"github.com/otfabric/go-bacnet/apdu"
 	"github.com/otfabric/go-bacnet/bvlc"
 	"github.com/otfabric/go-bacnet/internal/diag"
-	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/group"
 	"github.com/otfabric/go-bacnet/internal/lane"
 	"github.com/otfabric/go-bacnet/internal/virtual"
 	"github.com/otfabric/go-bacnet/npdu"
@@ -376,7 +376,7 @@ func TestDiagnosticFunctionFailureIsLogged(t *testing.T) {
 	for _, fail := range []func(){func() { panic("diagnostic function panics") }, runtime.Goexit} {
 		var buf bytes.Buffer
 		obs := lane.New(0, nil)
-		sink := newDiagSink(slog.New(slog.NewTextHandler(&buf, nil)), func(Diagnostic) { fail() }, new(goid.Group).CallLive, obs)
+		sink := newDiagSink(slog.New(slog.NewTextHandler(&buf, nil)), func(Diagnostic) { fail() }, new(group.Group).Call, obs)
 		sink.Report(diag.Event{Kind: diag.KindTransport, Message: "the diagnostic"})
 		obs.Close()
 		obs.Run()

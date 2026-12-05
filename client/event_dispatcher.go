@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/otfabric/go-bacnet/internal/diag"
-	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/group"
 )
 
 // EventOverflowPolicy controls dispatcher queue overflow.
@@ -36,7 +36,7 @@ type eventDispatcher struct {
 	cfg       EventDispatcherConfig
 	ch        chan EventNotificationDelivery
 	diag      diag.Sink
-	gr        *goid.Group
+	gr        *group.Group
 	mu        sync.Mutex
 	closed    bool
 	dropped   atomic.Uint64
@@ -45,7 +45,7 @@ type eventDispatcher struct {
 
 // newEventDispatcher starts the workers as goroutines of gr, the client's,
 // so that Client.Close waits for them and bounds that wait.
-func newEventDispatcher(cfg EventDispatcherConfig, sink diag.Sink, gr *goid.Group) *eventDispatcher {
+func newEventDispatcher(cfg EventDispatcherConfig, sink diag.Sink, gr *group.Group) *eventDispatcher {
 	if cfg.Workers <= 0 {
 		cfg.Workers = 1
 	}

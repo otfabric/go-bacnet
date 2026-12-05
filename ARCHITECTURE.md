@@ -25,8 +25,8 @@ go-bacnet/
 │                        github.com/coder/websocket (docs/adr/0001)
 ├── e2e/                 client ↔ server and client ↔ device end-to-end tests
 ├── internal/            clock, diag, virtual and fault-injecting transports,
-│                        fixture corpus loader, import-boundary test, goid
-│                        (goroutine identity, for Server.Close)
+│                        fixture corpus loader, import-boundary test, group
+│                        (the goroutines and application calls Close waits for)
 │   ├── segment/         segmentation arithmetic shared by client and server
 │   ├── link/            B/IP ↔ NPDU steps shared by client and server
 │   ├── bvlcsc/          BVLC-SC (BACnet/SC, Annex AB.2) message codec, used by sc

@@ -93,7 +93,7 @@ func (c *Client) allowSend(r OutboundRequest) error {
 	}
 	if fn := c.cfg.observer; fn != nil {
 		f := Fact{Kind: FactSendRefused, Outbound: r, Err: err}
-		if res := c.gr.CallLive(func() { fn(f) }); !res.Returned {
+		if res := c.gr.Call(func() { fn(f) }); !res.Returned {
 			c.callbackFailed("observer", res)
 		}
 	}

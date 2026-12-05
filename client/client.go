@@ -21,7 +21,8 @@ import (
 	"github.com/otfabric/go-bacnet/bvlc"
 	"github.com/otfabric/go-bacnet/internal/clock"
 	"github.com/otfabric/go-bacnet/internal/diag"
-	"github.com/otfabric/go-bacnet/internal/goid"
+	"github.com/otfabric/go-bacnet/internal/group"
+	"github.com/otfabric/go-bacnet/internal/guard"
 	"github.com/otfabric/go-bacnet/internal/lane"
 	"github.com/otfabric/go-bacnet/internal/link"
 	"github.com/otfabric/go-bacnet/npdu"
@@ -53,14 +54,20 @@ type Client struct {
 	// undecided counts the indications Close discarded before the
 	// Authorizer was asked about them.
 	undecided atomic.Uint64
+	// overrun is set while a decision the client stopped waiting for at
+	// its deadline still runs; decisionsOverrun and decisionsSkipped
+	// count those decisions and the indications refused meanwhile.
+	overrun          atomic.Bool
+	decisionsOverrun atomic.Uint64
+	decisionsSkipped atomic.Uint64
 
 	mu      sync.Mutex
 	closed  bool
 	closeCh chan struct{}
 	// gr counts the client's goroutines for Close and runs the
-	// application's callbacks (CallLive), so that Close may be called from
+	// application's callbacks (Call), so that Close may be called from
 	// them and bounds its wait for them.
-	gr      *goid.Group
+	gr      *group.Group
 	routers *routerCache
 	fd      *fdState
 	subs    *subscriptionManager
@@ -105,9 +112,9 @@ func New(opts ...Option) (*Client, error) {
 	if cfg.clock == nil {
 		cfg.clock = clock.Real{}
 	}
-	gr := new(goid.Group)
+	gr := new(group.Group)
 	obs := lane.New(lane.DefaultLimit, nil)
-	cfg.diag = newDiagSink(cfg.logger, cfg.diagFn, gr.CallLive, obs)
+	cfg.diag = newDiagSink(cfg.logger, cfg.diagFn, gr.Call, obs)
 	if err := validateAdvertisedMaxAPDU(cfg.advertisedMaxAPDU, cfg.limits.MaxAPDUSize); err != nil {
 		return fail(fmt.Errorf("%w: %w", bacnet.ErrInvalidConfig, err))
 	}
@@ -191,13 +198,20 @@ func New(opts ...Option) (*Client, error) {
 // returns. What is still queued then is discarded, and no callback is
 // started any more; Abandoned counts these too.
 //
-// Close may be called from such a callback. It then waits for every
-// goroutine of the client but the one that runs the callback, which ends
-// by itself once the callback returns, and starts no callback after it.
+// Close may be called from such a callback. It then does not wait for the
+// callbacks in progress, the one that called it included: it abandons them
+// at once, as at its bound, counted in Abandoned, and delivers nothing
+// still queued. Close recognises such a callback by the client's function
+// that called it on the stack, whichever client, server, node or hub
+// called it: a Close called there of another client abandons that
+// client's callbacks at once as well. Called from a goroutine the callback
+// started, Close waits as from any other goroutine, within its bound.
 func (c *Client) Close() error {
-	// On one of the client's goroutines: give its count back first, so
-	// that the wait below does not include it.
-	c.gr.Release()
+	if guard.OnCallback() {
+		// The callback that called Close is not waited for, nor any
+		// other the client runs.
+		c.gr.Abandon()
+	}
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()

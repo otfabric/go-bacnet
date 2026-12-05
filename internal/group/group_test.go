@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-package goid
+package group
 
 import (
 	"context"
+	"runtime"
+	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,57 +14,9 @@ import (
 	"github.com/otfabric/go-bacnet/internal/guard"
 )
 
-// Release on a goroutine of the group, or on one that stands for it
-// (Call), gives back its count, so that Wait does not wait for it; on any
-// other goroutine it gives back nothing.
-func TestGroupRelease(t *testing.T) {
-	var g Group
-	if g.Release() != nil {
-		t.Fatal("Release on a goroutine of no group returned a share")
-	}
-	entered := make(chan *Share)
-	gate := make(chan struct{})
-	if !g.Go(func() {
-		entered <- g.Current()
-		<-gate
-	}) {
-		t.Fatal("Go refused before Stop")
-	}
-	sh := <-entered
-	if sh == nil {
-		t.Fatal("no share on the group's goroutine")
-	}
-	released := make(chan *Share)
-	if !g.Go(func() { g.Call(func() { released <- g.Release() }) }) {
-		t.Fatal("Go refused before Stop")
-	}
-	if got := <-released; got == nil || got == sh {
-		t.Fatalf("Release from Call returned %p, want the calling goroutine's share", got)
-	}
-	if !g.Stop() || g.Stop() {
-		t.Fatal("Stop: want true once, then false")
-	}
-	if g.Go(func() {}) {
-		t.Fatal("Go started a goroutine after Stop")
-	}
-	close(gate)
-	g.Wait()
-}
-
-// Call on a goroutine of no group runs the function on a goroutine that
-// stands for none: Release there returns nil.
-func TestGroupCallOutsideTheGroup(t *testing.T) {
-	var g Group
-	var got *Share
-	r := g.Call(func() { got = g.Release() })
-	if !r.Returned || got != nil {
-		t.Fatalf("Call: %+v, Release %p", r, got)
-	}
-}
-
-// After Stop, GoFrom starts a goroutine for a goroutine of the group that
-// holds its count, and Wait waits for both; it refuses on a goroutine of no
-// group and on one that gave its count back.
+// After Stop, GoFrom starts a goroutine for a goroutine of the group, and
+// Wait waits for both; Go refuses, and so does GoFrom once no goroutine of
+// the group is left.
 func TestGroupGoFromAfterStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var g Group
@@ -73,25 +26,19 @@ func TestGroupGoFromAfterStop(t *testing.T) {
 		stopped := make(chan struct{})
 		child := make(chan struct{})
 		childStarted := make(chan bool)
-		afterRelease := make(chan bool)
 		if !g.Go(func() {
 			<-stopped
 			childStarted <- g.GoFrom(func() { <-child })
-			g.Release()
-			afterRelease <- g.GoFrom(func() {})
 		}) {
 			t.Fatal("Go refused before Stop")
 		}
 		g.Stop()
-		if g.GoFrom(func() {}) {
-			t.Fatal("GoFrom started a goroutine for a goroutine of no group after Stop")
+		if g.Go(func() {}) {
+			t.Fatal("Go started a goroutine after Stop")
 		}
 		close(stopped)
 		if !<-childStarted {
-			t.Fatal("GoFrom refused a goroutine of the group that holds its count")
-		}
-		if <-afterRelease {
-			t.Fatal("GoFrom started a goroutine after the caller gave its count back")
+			t.Fatal("GoFrom refused a goroutine of the group")
 		}
 		waited := make(chan struct{})
 		go func() {
@@ -106,6 +53,9 @@ func TestGroupGoFromAfterStop(t *testing.T) {
 		}
 		close(child)
 		<-waited
+		if g.GoFrom(func() {}) {
+			t.Fatal("GoFrom started a goroutine once the group had none left")
+		}
 	})
 }
 
@@ -128,10 +78,11 @@ func TestGroupWaitForInTime(t *testing.T) {
 	})
 }
 
-// At the bound, WaitFor abandons the goroutine that runs the application's
-// code itself, counted until it ends; one that waits in Call stops waiting
-// and ends, its call counted until it returns; and Call and Skip start
-// nothing more, counted as discarded, and neither do Go and GoFrom.
+// At the bound, WaitFor abandons the application's code a goroutine runs
+// itself (Inline), counted until it returns; a goroutine that waits in
+// Call stops waiting and ends, its call counted until it returns; and
+// Call, Inline and Skip start nothing more, counted as discarded, and
+// neither do Go and GoFrom.
 func TestGroupWaitForAbandons(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var g Group
@@ -140,10 +91,15 @@ func TestGroupWaitForAbandons(t *testing.T) {
 		entered := make(chan struct{}, 2)
 		var callResult guard.Result
 		g.Go(func() {
-			entered <- struct{}{}
-			<-inline
+			g.Inline(func() {
+				entered <- struct{}{}
+				<-inline
+			})
 			if g.Call(func() { t.Error("Call ran after the group abandoned") }).Abandoned != true {
 				t.Error("Call after abandonment not reported as abandoned")
+			}
+			if g.Inline(func() { t.Error("Inline ran after the group abandoned") }) {
+				t.Error("Inline after abandonment reported as run")
 			}
 		})
 		g.Go(func() {
@@ -178,8 +134,8 @@ func TestGroupWaitForAbandons(t *testing.T) {
 		close(inline)
 		close(inCall)
 		synctest.Wait()
-		if r, tot, d := g.Abandonment(); r != 0 || tot != 2 || d != 2 {
-			t.Fatalf("after release: running %d total %d discarded %d, want 0 2 2", r, tot, d)
+		if r, tot, d := g.Abandonment(); r != 0 || tot != 2 || d != 3 {
+			t.Fatalf("after release: running %d total %d discarded %d, want 0 2 3", r, tot, d)
 		}
 	})
 }
@@ -208,77 +164,32 @@ func TestGroupCallAbandonedAfterReturn(t *testing.T) {
 	})
 }
 
-// WaitFor abandons a goroutine that never called Call.
-func TestGroupWaitForAbandonsWithoutCall(t *testing.T) {
+// A goroutine that waits for Done in the library's own code is not
+// abandoned: WaitFor waits for it to end. One that does not end once the
+// group abandoned runs code the library did not mark: WaitFor waits for it
+// once more within its bound, and counts it as abandoned until it ends.
+func TestGroupWaitForLibraryCode(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var g Group
 		gate := make(chan struct{})
+		g.Go(func() { <-g.Done() })
 		g.Go(func() { <-gate })
+		g.Go(func() { g.Inline(func() { <-gate }) })
 		g.Stop()
+		start := time.Now()
 		if n := g.WaitFor(time.Second); n != 1 {
-			t.Fatalf("abandoned %d", n)
+			t.Fatalf("abandoned %d, want 1 (the one inside Inline)", n)
+		}
+		if d := time.Since(start); d != 2*time.Second {
+			t.Fatalf("WaitFor took %v, want both bounds", d)
+		}
+		if r, tot, _ := g.Abandonment(); r != 2 || tot != 2 {
+			t.Fatalf("running %d total %d, want 2 2", r, tot)
 		}
 		close(gate)
 		synctest.Wait()
-		if r, tot, _ := g.Abandonment(); r != 0 || tot != 1 {
-			t.Fatalf("running %d total %d, want 0 1", r, tot)
-		}
-	})
-}
-
-// A parked goroutine is not abandoned: WaitFor waits for it to see Done
-// and end.
-func TestGroupParked(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var g Group
-		var nilShare *Share
-		nilShare.Park()
-		nilShare.Unpark()
-		gate := make(chan struct{})
-		parked := make(chan struct{})
-		g.Go(func() { <-gate })
-		g.Go(func() {
-			sh := g.Current()
-			sh.Park()
-			defer sh.Unpark()
-			close(parked)
-			<-g.Done()
-		})
-		<-parked
-		g.Stop()
-		if n := g.WaitFor(time.Second); n != 1 {
-			t.Fatalf("abandoned %d, want 1 (not the parked one)", n)
-		}
-		close(gate)
-		synctest.Wait()
-		if r, tot, _ := g.Abandonment(); r != 0 || tot != 1 {
-			t.Fatalf("running %d total %d, want 0 1", r, tot)
-		}
-	})
-}
-
-// Once a goroutine gave its count back (Release, as a Close called on it
-// does), CallLive starts nothing more on it, and counts it as discarded;
-// Call still does.
-func TestGroupCallLiveAfterRelease(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var g Group
-		var live, plain atomic.Bool
-		got := make(chan guard.Result, 1)
-		g.Go(func() {
-			if r := g.CallLive(func() { g.Release() }); !r.Returned {
-				t.Errorf("CallLive before Release: %+v", r)
-			}
-			g.Call(func() { plain.Store(true) })
-			got <- g.CallLive(func() { live.Store(true) })
-		})
-		g.Stop()
-		g.Wait()
-		if r := <-got; live.Load() || !r.Abandoned || !plain.Load() {
-			t.Fatalf("after Release: CallLive ran %v (%+v), Call ran %v", live.Load(), r, plain.Load())
-		}
-		if _, _, d := g.Abandonment(); d != 1 {
-			t.Fatalf("discarded %d, want 1", d)
+		if r, tot, _ := g.Abandonment(); r != 0 || tot != 2 {
+			t.Fatalf("running %d total %d, want 0 2", r, tot)
 		}
 	})
 }
@@ -301,10 +212,6 @@ func TestGroupWaitForCountsAnAbandonedCallOnce(t *testing.T) {
 		})
 	}
 	entered.Wait()
-	// Time for the goroutines that stop waiting to run before abandon
-	// examines the group, were they told to.
-	abandonHook = func() { time.Sleep(50 * time.Millisecond) }
-	defer func() { abandonHook = nil }()
 	g.Stop()
 	g.WaitFor(10 * time.Millisecond)
 	if _, total, _ := g.Abandonment(); total != calls {
@@ -396,7 +303,7 @@ func TestGroupCallWithin(t *testing.T) {
 // called, within one bound; at the bound it abandons and still waits for
 // the tail, which ends once it no longer waits for the application's code.
 func TestGroupWaitForTail(t *testing.T) {
-	// tail returns a goroutine that gave its count back and ends once
+	// tail returns a goroutine that is not one of g's and ends once
 	// closed; it delivers through g's Call while gate is open.
 	type tailer struct {
 		closed chan struct{}
@@ -404,12 +311,11 @@ func TestGroupWaitForTail(t *testing.T) {
 	}
 	tail := func(g *Group, work func()) tailer {
 		tl := tailer{closed: make(chan struct{}), done: make(chan struct{})}
-		g.Go(func() {
+		go func() {
 			defer close(tl.done)
-			g.Release()
 			<-tl.closed
 			g.Call(work)
-		})
+		}()
 		return tl
 	}
 	t.Run("in time", func(t *testing.T) {
@@ -450,7 +356,7 @@ func TestGroupWaitForTail(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var g Group
 			gate := make(chan struct{})
-			g.Go(func() { <-gate })
+			g.Go(func() { g.Inline(func() { <-gate }) })
 			tl := tail(&g, func() { t.Error("the tail delivered after abandonment") })
 			g.Stop()
 			start := time.Now()
@@ -466,4 +372,149 @@ func TestGroupWaitForTail(t *testing.T) {
 			close(gate)
 		})
 	})
+}
+
+// A goroutine inside Inline that waits in CallInline is counted once when
+// the group abandons: as the call, not also as inside Inline. Back inside
+// Inline once the wait ended, it is not waited for, and the end of Inline
+// takes it off running. Outside Inline, CallInline is Call; once the group
+// abandoned, it runs nothing.
+func TestGroupCallInline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		if r := g.CallInline(func() {}); !r.Returned {
+			t.Fatalf("CallInline outside Inline: %+v", r)
+		}
+		gate := make(chan struct{})
+		after := make(chan struct{})
+		entered := make(chan struct{})
+		res := make(chan guard.Result, 1)
+		g.Go(func() {
+			g.Inline(func() {
+				res <- g.CallInline(func() {
+					close(entered)
+					<-gate
+				})
+				<-after // the application's code after the call
+			})
+		})
+		<-entered
+		g.Stop()
+		start := time.Now()
+		if n := g.WaitFor(time.Second); n != 0 {
+			t.Fatalf("abandoned %d inside Inline, want 0: it waited in CallInline", n)
+		}
+		if d := time.Since(start); d != time.Second {
+			t.Fatalf("WaitFor took %v, want the bound", d)
+		}
+		if r := <-res; !r.Abandoned {
+			t.Fatalf("CallInline: %+v", r)
+		}
+		if r, tot, _ := g.Abandonment(); r != 2 || tot != 1 {
+			t.Fatalf("running %d total %d, want 2 1: the call, and the Inline it returned to", r, tot)
+		}
+		close(gate)
+		close(after)
+		synctest.Wait()
+		if r, tot, _ := g.Abandonment(); r != 0 || tot != 1 {
+			t.Fatalf("after release: running %d total %d, want 0 1", r, tot)
+		}
+		if r := g.CallInline(func() { t.Error("CallInline ran after abandonment") }); !r.Abandoned {
+			t.Fatalf("CallInline after abandonment: %+v", r)
+		}
+		if _, _, d := g.Abandonment(); d != 1 {
+			t.Fatalf("discarded %d, want 1", d)
+		}
+	})
+}
+
+// Final runs the application's code that releases what a goroutine holds
+// also once the group abandoned, and is then waited for as the library's
+// own code; before, it is counted as Inline is.
+func TestGroupFinal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		ran := 0
+		g.Final(func() { ran++ })
+		gate := make(chan struct{})
+		g.Go(func() { g.Inline(func() { <-gate }) })
+		g.Stop()
+		g.WaitFor(time.Second)
+		g.Final(func() { ran++ })
+		if ran != 2 {
+			t.Fatalf("Final ran %d times, want 2", ran)
+		}
+		if _, tot, d := g.Abandonment(); tot != 1 || d != 0 {
+			t.Fatalf("total %d discarded %d, want 1 0: Final after abandonment is not counted", tot, d)
+		}
+		close(gate)
+	})
+}
+
+// Pending: code whose wait ended before it started never runs; code whose
+// wait ended while it ran is held (hold) until it ends (release), in that
+// order however it ends; code that ended before the wait did is neither.
+func TestPending(t *testing.T) {
+	t.Run("wait ended before the start", func(t *testing.T) {
+		var p Pending
+		var calls []string
+		if p.End(func() { calls = append(calls, "hold") }, func() { calls = append(calls, "release") }) {
+			t.Fatal("End reported code that had not started as run")
+		}
+		p.Run(func() { calls = append(calls, "fn") })
+		if len(calls) != 0 {
+			t.Fatalf("calls %v, want none", calls)
+		}
+	})
+	t.Run("ended before the wait", func(t *testing.T) {
+		var p Pending
+		var calls []string
+		p.Run(func() { calls = append(calls, "fn") })
+		if !p.End(func() { calls = append(calls, "hold") }, func() { calls = append(calls, "release") }) {
+			t.Fatal("End reported code that ran as not run")
+		}
+		if len(calls) != 1 || calls[0] != "fn" {
+			t.Fatalf("calls %v, want [fn]", calls)
+		}
+	})
+	for _, ending := range []struct {
+		name string
+		end  func()
+	}{
+		{"returns", func() {}},
+		{"panics", func() { panic("code") }},
+		{"Goexit", runtime.Goexit},
+	} {
+		t.Run("wait ended while it ran, "+ending.name, func(t *testing.T) {
+			var p Pending
+			var mu sync.Mutex
+			var calls []string
+			record := func(s string) func() {
+				return func() { mu.Lock(); calls = append(calls, s); mu.Unlock() }
+			}
+			entered, gate := make(chan struct{}), make(chan struct{})
+			done := make(chan guard.Result)
+			go func() {
+				done <- guard.Call(func() {
+					p.Run(func() {
+						close(entered)
+						<-gate
+						record("fn")()
+						ending.end()
+					})
+				})
+			}()
+			<-entered
+			if !p.End(record("hold"), record("release")) {
+				t.Fatal("End reported running code as not run")
+			}
+			close(gate)
+			<-done
+			mu.Lock()
+			defer mu.Unlock()
+			if want := []string{"hold", "fn", "release"}; !slices.Equal(calls, want) {
+				t.Fatalf("calls %v, want %v", calls, want)
+			}
+		})
+	}
 }
