@@ -25,6 +25,11 @@ import (
 
 const testCloseTimeout = 2 * time.Second
 
+// withLongDeadline gives requests a deadline past the close timeout: the
+// server then waits for their hooks and decisions until Close abandons
+// them.
+var withLongDeadline = WithTransactionOptions(time.Minute, 1, 200*time.Millisecond)
+
 func TestCloseAbandonsApplicationCode(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -36,7 +41,7 @@ func TestCloseAbandonsApplicationCode(t *testing.T) {
 		after func(t *testing.T, h *harness)
 	}{
 		{"hook BeforeWrite on a worker", func(t *testing.T, block func()) (*harness, func()) {
-			h := newHarness(t, WithCloseTimeout(testCloseTimeout), WithHooks(Hooks{BeforeWrite: func(context.Context, bacnet.ObjectIdentifier, object.Write) error {
+			h := newHarness(t, WithCloseTimeout(testCloseTimeout), withLongDeadline, WithHooks(Hooks{BeforeWrite: func(context.Context, bacnet.ObjectIdentifier, object.Write) error {
 				block()
 				return nil // allows, after Close returned
 			}}))
@@ -88,7 +93,7 @@ func TestCloseAbandonsApplicationCode(t *testing.T) {
 			}
 		}},
 		{"Authorizer on a worker", func(t *testing.T, block func()) (*harness, func()) {
-			h := newHarness(t, WithCloseTimeout(testCloseTimeout), WithAuthorizer(func(context.Context, Request) error {
+			h := newHarness(t, WithCloseTimeout(testCloseTimeout), withLongDeadline, WithAuthorizer(func(context.Context, Request) error {
 				block()
 				return nil
 			}))
@@ -216,13 +221,13 @@ func TestCloseAbandonsApplicationCode(t *testing.T) {
 }
 
 // Once Close has abandoned the server's goroutines, none of the
-// application's code is started: the hook's late result is not reported
-// to the diagnostic function, which is counted as discarded instead.
+// application's code is started: the worker went on without the hook at
+// Close's bound, and the hook's return reports nothing.
 func TestNoApplicationCodeAfterAbandonment(t *testing.T) {
 	inBubble(t, func(t *testing.T) {
 		gate := make(chan struct{})
 		entered := make(chan struct{})
-		h := newHarness(t, WithCloseTimeout(testCloseTimeout), WithHooks(Hooks{BeforeWrite: func(context.Context, bacnet.ObjectIdentifier, object.Write) error {
+		h := newHarness(t, WithCloseTimeout(testCloseTimeout), withLongDeadline, WithHooks(Hooks{BeforeWrite: func(context.Context, bacnet.ObjectIdentifier, object.Write) error {
 			close(entered)
 			<-gate
 			return nil
@@ -242,11 +247,6 @@ func TestNoApplicationCodeAfterAbandonment(t *testing.T) {
 		h.mu.Unlock()
 		if len(after) != 0 {
 			t.Fatalf("diagnostics delivered after Close returned: %+v", after)
-		}
-		// What the abandoned code reports once it returns is not delivered,
-		// and counted.
-		if h.s.ObservationsDropped() == 0 {
-			t.Fatal("the diagnostic reported after Close returned was not counted")
 		}
 		a := h.s.Abandoned()
 		// guard, which every goroutine of the server runs the application's

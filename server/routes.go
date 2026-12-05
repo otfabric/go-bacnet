@@ -256,10 +256,11 @@ func (s *Server) whoIsRouter(network uint16) {
 // the link goroutine held and its queue full, the route is not learnt
 // (a FactLimit with ErrLinkBusy and a queue_drop diagnostic), and the next
 // NPDU that reveals it asks again (see Authorizer). The context carries
-// the APDU timeout (WithTransactionOptions) and ends at Close. A decision
-// that panics or calls runtime.Goexit refuses (ErrDecisionFailed), one
-// that allows after its context ended or after Close refuses
-// (ErrLateDecision). Each decision is reported as a FactDecided. A nil
+// the APDU timeout (WithTransactionOptions) and ends at Close; the server
+// waits for the decision that long at most, as for the Authorizer. A
+// decision that panics or calls runtime.Goexit refuses (ErrDecisionFailed),
+// one that allows after its context ended or after Close, or that has not
+// returned by its deadline, refuses (ErrLateDecision). Each decision is reported as a FactDecided. A nil
 // decision is invalid.
 func WithRouteDecision(d Authorizer) Option {
 	return func(c *config) {

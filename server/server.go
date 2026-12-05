@@ -56,15 +56,20 @@ type Server struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	jobs   chan job
+	// jobs queues the requests for the workers, by source (workerShare).
+	jobs *fairQueue[func(ctx context.Context)]
 	// links queues the link-layer work that asks the application's code
 	// (the BBMD, the Authorizer for BVLC and network layer messages, the
-	// route decision) for the link goroutine; nil without any of them.
-	// share counts that work by source (linkShare).
-	links  chan linkWork
-	share  linkShares
-	closed atomic.Bool
-	once   sync.Once
+	// route decision) for the link goroutine, by source (linkShare); nil
+	// without any of them. share counts the work refused at a source's
+	// share.
+	links *fairQueue[func()]
+	share linkShares
+	// overrun counts the hooks and decisions the server stopped waiting
+	// for at their bound, by source (callBounded).
+	overrun overruns
+	closed  atomic.Bool
+	once    sync.Once
 
 	// gr counts the server's goroutines for Close, and stops new ones
 	// once Close has begun, so that none is added while Close waits.
@@ -96,10 +101,6 @@ type Server struct {
 	ids atomic.Uint64
 }
 
-type job struct {
-	run func(ctx context.Context)
-}
-
 // New starts a server for dev. It opens a UDP socket unless WithTransport
 // is given, and starts the receive loop and the workers.
 func New(dev *object.Device, opts ...Option) (*Server, error) {
@@ -127,7 +128,7 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 		tr:     tr,
 		limits: cfg.limits,
 		clock:  cfg.clock,
-		jobs:   make(chan job, cfg.queue),
+		jobs:   newFairQueue[func(context.Context)](cfg.workers, cfg.queue, workerShare(cfg.queue), cfg.queue/2, cfg.runningShare(), false),
 
 		pollKick: make(chan time.Time),
 	}
@@ -145,8 +146,7 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 	s.unobs = func() { unCOV(); unEvents() }
 
 	if cfg.bbmd != nil || cfg.authorizer != nil || cfg.routeDecision != nil {
-		s.links = make(chan linkWork, linkQueue)
-		s.share.held = make(map[netip.Prefix]int)
+		s.links = newFairQueue[func()](1, linkQueue, linkShare, 0, 0, true)
 		s.loop("link goroutine", s.linkLoop)
 	}
 	s.loop("receive loop", s.receiveLoop)
@@ -222,6 +222,9 @@ func (s *Server) guard(name string, fields map[string]any, fn func()) (ok bool) 
 		}
 		how := "runtime.Goexit"
 		if v := recover(); v != nil {
+			if _, reported := v.(reportedFailure); reported {
+				return
+			}
 			how = guard.Describe(v)
 		}
 		s.diag.Report(callbackEvent(name, how, debug.Stack(), fields))
@@ -295,13 +298,15 @@ func (s *Server) Close() error {
 	return err
 }
 
-// Abandonment is what Close left behind (Server.Abandoned).
+// Abandonment is what Close left behind (Server.Abandoned), and the hooks
+// and decisions the server stopped waiting for at their deadline.
 type Abandonment struct {
-	// Running counts the executions of the application's code that Close
-	// stopped waiting for and that have not returned yet.
+	// Running counts the executions of the application's code that Close,
+	// or a request's deadline (Hooks, Authorizer), stopped the server
+	// waiting for and that have not returned yet.
 	Running int
-	// Total counts the executions Close stopped waiting for, returned or
-	// not.
+	// Total counts the executions the server stopped waiting for, returned
+	// or not.
 	Total uint64
 	// Discarded counts the calls of the application's code not made once
 	// Close had abandoned the server's goroutines: hooks, objects,
@@ -309,8 +314,9 @@ type Abandonment struct {
 	Discarded uint64
 }
 
-// Abandoned reports what Close left behind. It is zero until Close has
-// returned without waiting for some of the application's code.
+// Abandoned reports what Close left behind, and the hooks and decisions
+// the server stopped waiting for at their deadline (see Hooks). It is zero
+// until the server went on without some of the application's code.
 func (s *Server) Abandoned() Abandonment {
 	running, total, discarded := s.gr.Abandonment()
 	return Abandonment{Running: running, Total: total, Discarded: discarded}
@@ -360,18 +366,19 @@ func (s *Server) receiveLoop() {
 
 func (s *Server) worker() {
 	for {
-		select {
-		case <-s.ctx.Done():
+		src, run, ok := s.jobs.next(s.ctx.Done())
+		if !ok {
 			return
-		case j := <-s.jobs:
-			// Both cases can be ready: nothing is started once the server
-			// is closing.
-			if s.ctx.Err() != nil {
-				return
-			}
-			s.guard("request handling", nil, func() { j.run(s.ctx) })
 		}
+		s.runJob(src, run)
 	}
+}
+
+// runJob runs a request of src and gives its place back, also when the
+// application's code it runs calls runtime.Goexit.
+func (s *Server) runJob(src netip.Prefix, run func(context.Context)) {
+	defer s.jobs.finish(src)
+	s.guard("request handling", nil, func() { run(s.ctx) })
 }
 
 // linkQueue is how many datagrams' link-layer work wait for the link
@@ -379,27 +386,24 @@ func (s *Server) worker() {
 const linkQueue = 64
 
 // linkLoop runs the link-layer work that asks the application's code, one
-// after the other in the order the datagrams arrived, so that the receive
-// loop does not wait for that code.
+// after the other, so that the receive loop does not wait for that code.
+// The sources take turns (fairQueue): one work of each source that has
+// work queued, in the order their turns came.
 func (s *Server) linkLoop() {
 	for {
-		select {
-		case <-s.ctx.Done():
+		src, fn, ok := s.links.next(s.ctx.Done())
+		if !ok {
 			return
-		case w := <-s.links:
-			if s.ctx.Err() != nil {
-				return
-			}
-			s.runLink(w)
 		}
+		s.runLink(src, fn)
 	}
 }
 
-// runLink runs w and gives its place in its source's share back, also when
-// w's code panics or calls runtime.Goexit.
-func (s *Server) runLink(w linkWork) {
-	defer s.share.release(w.src)
-	s.guard("link-layer handling", nil, w.fn)
+// runLink runs fn, work of src, and gives its place in src's share back,
+// also when fn's code panics or calls runtime.Goexit.
+func (s *Server) runLink(src netip.Prefix, fn func()) {
+	defer s.links.finish(src)
+	s.guard("link-layer handling", nil, fn)
 }
 
 // toLink queues fn, the link-layer work of a datagram from the B/IP node
@@ -411,23 +415,15 @@ func (s *Server) toLink(from bip.Endpoint, fn func()) (queued, overShare bool) {
 	if s.closed.Load() {
 		return false, false
 	}
-	w := linkWork{fn: fn, src: sourceOf(from.Addr)}
-	s.share.mu.Lock()
-	defer s.share.mu.Unlock()
-	if w.src.IsValid() && s.share.held[w.src] >= linkShare {
+	src := sourceOf(from.Addr)
+	queued, overShare = s.links.push(src, fn)
+	if overShare {
+		s.share.mu.Lock()
 		s.share.refused++
-		s.share.last = w.src
-		return false, true
+		s.share.last = src
+		s.share.mu.Unlock()
 	}
-	select {
-	case s.links <- w:
-		if w.src.IsValid() {
-			s.share.held[w.src]++
-		}
-		return true, false
-	default:
-		return false, false
-	}
+	return queued, overShare
 }
 
 // linkBusy reports link-layer work, what of r, refused at a full queue. A
@@ -441,18 +437,33 @@ func (s *Server) linkBusy(what string, r Request, overShare bool) {
 	s.limitReached(context.Background(), r, ErrLinkBusy)
 }
 
-// submit queues work for a worker; it reports false when the queue is full
-// or the server is closing.
-func (s *Server) submit(fn func(ctx context.Context)) bool {
+// workerShare is how many places of the workers' queue the requests of
+// one source (sourceOf) hold at most once half of it is taken: an eighth
+// of the queue, so that one source takes at most half of it, and the rest
+// holds the share of four more sources at least. The workers take the
+// requests of the sources with the fewest running first, the sources in
+// turn (fairQueue).
+func workerShare(queue int) int { return max(1, queue/8) }
+
+// runningShare is how many workers run the requests of one source at a
+// time at most (WithSourceWorkers): by default an eighth of the workers,
+// at least one.
+func (c *config) runningShare() int {
+	if c.sourceWorkers > 0 {
+		return min(c.sourceWorkers, c.workers)
+	}
+	return max(1, c.workers/8)
+}
+
+// submit queues fn, a request from the B/IP node from, for a worker; it
+// reports false when the queue is full, when from's source holds its share
+// of it, or when the server is closing.
+func (s *Server) submit(from bip.Endpoint, fn func(ctx context.Context)) bool {
 	if s.closed.Load() {
 		return false
 	}
-	select {
-	case s.jobs <- job{run: fn}:
-		return true
-	default:
-		return false
-	}
+	queued, _ := s.jobs.push(sourceOf(from.Addr), fn)
+	return queued
 }
 
 // expiry ends what has run out of time once a second: COV subscriptions,
@@ -476,6 +487,7 @@ func (s *Server) expiry() {
 			s.resp.expire(now)
 			s.events.tick()
 			s.reportShare()
+			s.reportSkipped()
 			select {
 			case s.pollKick <- now:
 				behind = false

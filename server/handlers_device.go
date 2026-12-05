@@ -129,8 +129,8 @@ func (s *Server) reinitializeDevice(ctx context.Context, req *apdu.ConfirmedRequ
 		return fail(err)
 	}
 	if h := s.cfg.hooks.Reinitialize; h != nil {
-		err := h(ctx, r.State)
-		if s.late(ctx, "Reinitialize", err == nil) {
+		err := s.hook(ctx, "Reinitialize", func(ctx context.Context) error { return h(ctx, r.State) })
+		if s.late(ctx, "Reinitialize", err == nil || isHookOverrun(err)) {
 			// The answer is not sent: what the hook did is not known
 			// to the requester, whose request timed out.
 			return result{silent: true}
@@ -151,20 +151,20 @@ func (s *Server) reinitializeDevice(ctx context.Context, req *apdu.ConfirmedRequ
 	return ack()
 }
 
-func (s *Server) timeSynchronization(_ context.Context, req *apdu.UnconfirmedRequest, _ peer) {
-	s.timeSync(req, false)
+func (s *Server) timeSynchronization(ctx context.Context, req *apdu.UnconfirmedRequest, _ peer) {
+	s.timeSync(ctx, req, false)
 }
 
-func (s *Server) utcTimeSynchronization(_ context.Context, req *apdu.UnconfirmedRequest, _ peer) {
-	s.timeSync(req, true)
+func (s *Server) utcTimeSynchronization(ctx context.Context, req *apdu.UnconfirmedRequest, _ peer) {
+	s.timeSync(ctx, req, true)
 }
 
-func (s *Server) timeSync(req *apdu.UnconfirmedRequest, utc bool) {
+func (s *Server) timeSync(ctx context.Context, req *apdu.UnconfirmedRequest, utc bool) {
 	t, err := service.DecodeTimeSynchronization(req.Payload, s.limits)
 	if err != nil {
 		return
 	}
-	s.cfg.hooks.TimeSync(t, utc)
+	_ = s.hook(ctx, "TimeSync", func(context.Context) error { s.cfg.hooks.TimeSync(t, utc); return nil })
 }
 
 func (s *Server) confirmedPrivateTransfer(ctx context.Context, req *apdu.ConfirmedRequest, _ peer) result {
@@ -172,8 +172,12 @@ func (s *Server) confirmedPrivateTransfer(ctx context.Context, req *apdu.Confirm
 	if err != nil {
 		return rejectFor(err)
 	}
-	block, err := s.cfg.hooks.PrivateTransfer(ctx, p, true)
-	if s.late(ctx, "PrivateTransfer", err == nil) {
+	var block []bacnet.Element
+	err = s.hook(ctx, "PrivateTransfer", func(ctx context.Context) (err error) {
+		block, err = s.cfg.hooks.PrivateTransfer(ctx, p, true)
+		return err
+	})
+	if s.late(ctx, "PrivateTransfer", err == nil || isHookOverrun(err)) {
 		return result{silent: true}
 	}
 	if err != nil {
@@ -200,7 +204,10 @@ func (s *Server) unconfirmedPrivateTransfer(ctx context.Context, req *apdu.Uncon
 	if err != nil {
 		return
 	}
-	_, _ = s.cfg.hooks.PrivateTransfer(ctx, p, false)
+	_ = s.hook(ctx, "PrivateTransfer", func(ctx context.Context) error {
+		_, err := s.cfg.hooks.PrivateTransfer(ctx, p, false)
+		return err
+	})
 }
 
 func (s *Server) confirmedTextMessage(ctx context.Context, req *apdu.ConfirmedRequest, _ peer) result {
@@ -208,8 +215,8 @@ func (s *Server) confirmedTextMessage(ctx context.Context, req *apdu.ConfirmedRe
 	if err != nil {
 		return rejectFor(err)
 	}
-	err = s.cfg.hooks.TextMessage(ctx, m, true)
-	if s.late(ctx, "TextMessage", err == nil) {
+	err = s.hook(ctx, "TextMessage", func(ctx context.Context) error { return s.cfg.hooks.TextMessage(ctx, m, true) })
+	if s.late(ctx, "TextMessage", err == nil || isHookOverrun(err)) {
 		return result{silent: true}
 	}
 	if err != nil {
@@ -223,7 +230,7 @@ func (s *Server) unconfirmedTextMessage(ctx context.Context, req *apdu.Unconfirm
 	if err != nil {
 		return
 	}
-	_ = s.cfg.hooks.TextMessage(ctx, m, false)
+	_ = s.hook(ctx, "TextMessage", func(ctx context.Context) error { return s.cfg.hooks.TextMessage(ctx, m, false) })
 }
 
 func (s *Server) writeGroup(ctx context.Context, req *apdu.UnconfirmedRequest, _ peer) {
@@ -231,5 +238,5 @@ func (s *Server) writeGroup(ctx context.Context, req *apdu.UnconfirmedRequest, _
 	if err != nil {
 		return
 	}
-	s.cfg.hooks.WriteGroup(ctx, w)
+	_ = s.hook(ctx, "WriteGroup", func(ctx context.Context) error { s.cfg.hooks.WriteGroup(ctx, w); return nil })
 }

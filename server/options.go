@@ -27,6 +27,7 @@ type config struct {
 	logger         *slog.Logger
 	diagFn         func(Diagnostic)
 	workers        int
+	sourceWorkers  int
 	queue          int
 	maxAPDU        uint16
 	segmentation   bool
@@ -97,21 +98,32 @@ func (c *config) invalid(format string, a ...any) {
 }
 
 // Hooks are the application's part in services that act on the device
-// rather than on an object. Each runs on a worker with the request's
-// deadline; a nil hook keeps the default given per field.
+// rather than on an object. Each runs for a worker with the request's
+// deadline (an unconfirmed request's is the APDU timeout from the hook's
+// call); a nil hook keeps the default given per field.
 //
 // The contract of a hook, and of every other piece of the application's
 // code that the server calls (API.md, "Hooks"):
 //
-//   - Goroutine: a request worker, so several hooks run at the same time.
-//     BeforeWrite also runs on the housekeeping goroutine, for the writes a
-//     Schedule makes.
-//   - Blocking: a hook that waits holds its worker; with every worker held,
-//     requests wait in the queue and then get Abort out-of-resources. On the
-//     housekeeping goroutine it delays polling and event time delays; the
-//     expiry of COV subscriptions, DCC durations and reassemblies runs on
-//     a goroutine of its own and is not delayed. The context ends at the APDU timeout, counted from when the
-//     request arrived, and at Close.
+//   - Goroutine: a goroutine of its own that a request worker waits for, so
+//     several hooks run at the same time. BeforeWrite also runs on the
+//     housekeeping goroutine, for the writes a Schedule makes.
+//   - Blocking: a hook that waits holds its worker up to the request's
+//     deadline and 100 ms for it to return once its context ended, not
+//     longer: the worker then goes on without it (see Bound).
+//     With every worker held, requests wait in the queue and then get Abort
+//     out-of-resources; the workers serve the sources in turn (WithWorkers).
+//     On the housekeeping goroutine it delays polling and event time
+//     delays; the expiry of COV subscriptions, DCC durations and
+//     reassemblies runs on a goroutine of its own and is not delayed. The
+//     context ends at the APDU timeout, counted from when the request
+//     arrived, and at Close.
+//   - Bound: a hook that has not returned by then refuses
+//     what it was asked about (services/service-request-denied), is counted
+//     in Server.Abandoned until it returns and reported as a callback
+//     diagnostic; what it allows once it returns is not applied. Until it
+//     returns, no hook is called and no decision asked for the requests of
+//     the same source, which are refused the same way (see Authorizer).
 //   - Late result: a hook that returns after its context ended has its
 //     result discarded. What it allowed is not applied (the request is
 //     answered with services/service-request-denied); what it did itself
@@ -238,15 +250,38 @@ func WithLogger(l *slog.Logger) Option { return func(c *config) { c.logger = l }
 func WithDiagnosticFunc(fn func(Diagnostic)) Option { return func(c *config) { c.diagFn = fn } }
 
 // WithWorkers sets the number of request workers (default 4) and the
-// number of requests that may wait for one (default 64). A confirmed
-// request that finds the queue full is answered with Abort
-// (out-of-resources); an unconfirmed one is dropped.
+// number of requests that may wait for one (default 64). The requests of
+// one source (the datagram sender's IPv4 address, whatever the port, or
+// its IPv6 /64) run on an eighth of the workers at most (at least one;
+// WithSourceWorkers), so that one source's slow requests leave the other
+// workers to other sources; its other requests wait. Once half of the
+// queue is taken, they take at most an eighth of its places (at least
+// one), so that one source fills half of it at most and the rest holds
+// four more sources' shares. The workers take the requests of the source
+// with the fewest running first, and the sources in turn. A confirmed
+// request that finds the queue full, or its source's share of it taken,
+// is answered with Abort (out-of-resources); an unconfirmed one is
+// dropped.
 func WithWorkers(workers, queue int) Option {
 	return func(c *config) {
 		if workers < 1 || queue < 0 {
 			c.invalid("workers %d / queue %d", workers, queue)
 		}
 		c.workers, c.queue = workers, queue
+	}
+}
+
+// WithSourceWorkers sets how many workers run the requests of one source
+// (WithWorkers) at a time at most, 1 or more; the default is an eighth of
+// the workers, at least one. A value of the number of workers or more lets
+// one source's requests run on every worker, as up to v0.23: then one
+// source whose requests are slow delays every other source's.
+func WithSourceWorkers(n int) Option {
+	return func(c *config) {
+		if n < 1 {
+			c.invalid("source workers %d", n)
+		}
+		c.sourceWorkers = n
 	}
 }
 

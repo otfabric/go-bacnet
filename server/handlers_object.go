@@ -35,7 +35,8 @@ func (s *Server) changeList(ctx context.Context, req *apdu.ConfirmedRequest, add
 		return fail(listFailure(object.ErrPropertyIsNotAList, 0))
 	}
 	if h := s.cfg.hooks.BeforeWrite; h != nil {
-		if err := h(ctx, o.Identifier(), object.Write{Property: r.Property, Value: bacnet.ApplicationValue{Kind: bacnet.ValueConstructed, Elements: r.Elements}}); err != nil {
+		w := object.Write{Property: r.Property, Value: bacnet.ApplicationValue{Kind: bacnet.ValueConstructed, Elements: r.Elements}}
+		if err := s.hook(ctx, "BeforeWrite", func(ctx context.Context) error { return h(ctx, o.Identifier(), w) }); err != nil {
 			return fail(listFailure(err, 0))
 		}
 		if s.late(ctx, "BeforeWrite", false) {
@@ -169,7 +170,7 @@ func (s *Server) deleteObject(ctx context.Context, req *apdu.ConfirmedRequest, _
 		return fail(object.ErrNotDeletable)
 	}
 	if h := s.cfg.hooks.BeforeDelete; h != nil {
-		if err := h(ctx, o.Identifier()); err != nil {
+		if err := s.hook(ctx, "BeforeDelete", func(ctx context.Context) error { return h(ctx, o.Identifier()) }); err != nil {
 			return fail(err)
 		}
 		if s.late(ctx, "BeforeDelete", false) {

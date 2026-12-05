@@ -187,7 +187,7 @@ func (s *Server) write(ctx context.Context, id bacnet.ObjectIdentifier, w object
 		return err
 	}
 	if h := s.cfg.hooks.BeforeWrite; h != nil {
-		if err := h(ctx, o.Identifier(), w); err != nil {
+		if err := s.hook(ctx, "BeforeWrite", func(ctx context.Context) error { return h(ctx, o.Identifier(), w) }); err != nil {
 			return err
 		}
 		if s.late(ctx, "BeforeWrite", false) {

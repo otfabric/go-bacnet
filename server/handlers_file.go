@@ -79,7 +79,7 @@ func (s *Server) atomicWriteFile(ctx context.Context, req *apdu.ConfirmedRequest
 		return fail(err)
 	}
 	if h := s.cfg.hooks.BeforeWrite; h != nil {
-		if err := h(ctx, r.File, fileWrite(r)); err != nil {
+		if err := s.hook(ctx, "BeforeWrite", func(ctx context.Context) error { return h(ctx, r.File, fileWrite(r)) }); err != nil {
 			return fail(err)
 		}
 		if s.late(ctx, "BeforeWrite", false) {

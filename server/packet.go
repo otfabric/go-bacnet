@@ -32,7 +32,7 @@ type BBMD interface {
 }
 
 // WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the
-// server's link goroutine, in the order the datagrams arrived, and not on
+// server's link goroutine, the sources in turn (see Authorizer), and not on
 // the receive loop; a broadcast it delivers is served from there. With the
 // link goroutine held and its queue full, or the sender's address holding
 // its share of it, a BVLC function that has a NAK is answered with it and

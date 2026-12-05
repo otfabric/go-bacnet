@@ -88,8 +88,14 @@ otherwise. Its access control:
   to a BDT peer through the FDT.
 
 Server resource bounds: request workers and their queue (`WithWorkers`,
-default 4 and 64; a confirmed request that finds the queue full gets Abort
-out-of-resources, an unconfirmed one is dropped), COV subscriptions and
+default 4 and 64; one source runs on an eighth of the workers at most,
+`WithSourceWorkers`, and holds at most an eighth of the queue once half
+is taken, the sources served in turn; a confirmed request that finds the queue full, or
+its source's share taken, gets Abort out-of-resources, an unconfirmed one
+is dropped), the wait for a hook or a decision (the request's deadline
+and 100 ms;
+the calls left running past it, one per source and 64 in all,
+[API.md](API.md#hooks)), COV subscriptions and
 their lifetime (`WithCOVLimits`, default 256), the monitored references
 across all COV subscriptions (`WithCOVReferenceLimit`, default 4096; one
 SubscribeCOVPropertyMultiple holds at most as many references as fit one
@@ -100,7 +106,7 @@ reassembled and segmented replies being sent, in total and per origin
 `Authorizer` of BVLC functions and network layer messages and the route
 decision (64 datagrams, of which one source, an IPv4 address whatever the
 port, holds at most 8, queued or running, so that it takes 8 sources to
-fill it; [API.md](API.md#hooks)), and the decode limits below
+fill it, the sources' work taken in turn; [API.md](API.md#hooks)), and the decode limits below
 (`WithDecodeLimits`). The source of the link goroutine's share is the
 datagram's UDP source address, which a sender on the path or one that
 forges source addresses chooses: the share binds the senders that do not

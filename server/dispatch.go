@@ -224,7 +224,7 @@ func (s *Server) dispatch(pdu apdu.PDU, p peer) {
 		}
 		r := *req
 		r.Payload = append([]byte(nil), req.Payload...)
-		if !s.submit(func(ctx context.Context) { s.handleUnconfirmed(ctx, h.h, &r, p) }) {
+		if !s.submit(p.immediate, func(ctx context.Context) { s.handleUnconfirmed(ctx, h.h, &r, p) }) {
 			s.report(diag.KindQueueDrop, "unconfirmed request dropped: workers busy", map[string]any{"service": req.ServiceChoice})
 			s.limitReached(context.Background(), Request{Kind: RequestUnconfirmed, Service: req.ServiceChoice, Requester: p.requester(), Broadcast: p.broadcast}, ErrWorkersBusy)
 		}

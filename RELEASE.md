@@ -1,5 +1,58 @@
 # go-bacnet Releases
 
+## v0.24.0
+
+**Date:** 2026-12-05
+**Previous release:** v0.23.0
+
+Requires **Go 1.26+**. Interop pins unchanged. A minor release for the server's request workers and link goroutine. One source whose hooks or decisions were slow could hold every worker or the link goroutine, so that another source's requests waited for them or were refused. Now:
+
+- one source's requests run on an eighth of the workers at most;
+- the workers and the link goroutine serve the sources in turn;
+- one source holds at most an eighth of the workers' queue once half of it is taken;
+- the server waits for a hook or a decision until the request's deadline at most.
+
+`scws` is unchanged.
+
+Consumers in otfabric (every go.mod of the organisation that requires go-bacnet):
+
+- **bacnetctl** `server run` uses the default 4 workers, and hooks that only queue a record and return. One client address's requests now run one at a time, each for as long as its handler takes; the client sees no other change. Its other commands use no server.
+- **bacnet-interop `own/go-bacnet`** uses the default workers and hooks that only write an operation line. The matrix clients send one request at a time from one address, so nothing changes for them.
+- Neither reads `Server.Abandoned`. Neither needs a code change.
+
+### Breaking
+
+- **One source's requests run on an eighth of the workers at most** (one of the default 4; `WithSourceWorkers`). Up to v0.23.0 a source whose requests found the workers idle took them all. Then another source's requests waited for those hooks or decisions, up to their deadline, and were refused once it passed. Now a worker takes a source's request only while fewer than `max(1, workers/8)` of that source's requests run; the source's other requests wait in the queue while the other workers serve other sources. Who notices: a client that sends several requests at once from one address (the datagram sender's IPv4 address, whatever the port, or its IPv6 /64), for example a router or the nodes behind one NAT address. Its requests now run one after the other at the default 4 workers. To restore the v0.23.0 behaviour, set `WithSourceWorkers` to the number of workers ([docs/upgrading.md](docs/upgrading.md)).
+- **One source holds at most an eighth of the workers' queue once half of it is taken, and the workers serve the sources in turn.** Up to v0.23.0 the workers took the requests in the order they arrived. A source that sent requests faster than its hooks or decisions returned filled the queue, and another source's requests waited behind all of it or got Abort out-of-resources. Now the workers take the requests of the source with the fewest running first, the sources in turn. Once half of `WithWorkers`' queue is taken, one source's requests take at most an eighth of it (8 of the default 64, at least one), so that one source fills half of the queue at most. Its next request is refused as at a full queue: Abort out-of-resources for a confirmed request, an unconfirmed one dropped, each a `queue_drop` diagnostic and a `FactLimit` with `ErrWorkersBusy`. Who notices: a deployment that queues more than 32 requests from one address (half of the default queue) while the workers are busy, or more than 8 while other sources fill the rest. A larger `WithWorkers` queue raises the share.
+- **A hook or a decision that has not returned by the request's deadline refuses its request.** Up to v0.23.0 a worker, or the link goroutine, waited for a hook, the `Authorizer` or the route decision until it returned, whatever its context said. Now:
+  - A hook runs on a goroutine of its own. The worker waits for it until the request's deadline, plus 100 ms for it to return once its context ended. An unconfirmed request's hook gets the APDU timeout from its call, which is now also its context's deadline.
+  - A decision is waited for until its own deadline and 100 ms.
+  - A hook that has not returned by then refuses its request with services/service-request-denied. Reinitialize, TextMessage and PrivateTransfer are not answered, as for a late result.
+  - A decision that has not returned by then refuses with an error that matches `ErrLateDecision`.
+  - What either allows once it returns is not applied. The call is reported as a `callback` diagnostic.
+
+  Who notices: a hook or decision that returns after the request's deadline. Its requests were refused late before; now they are refused at the deadline.
+- **While such a call has not returned, the requests of its source are refused without calling the application's code.** The server calls no hook and asks no decision for that source: its requests are refused the same way (services/service-request-denied, or `ErrLateDecision`) and reported once a second as one `callback` diagnostic. Other sources' requests are served. At most 64 such calls are left running; past that, no hook or decision is called until one returns. Who notices: a source whose hook or decision once overran. Its requests are refused until that call returns.
+- **`Server.Abandoned` counts the hooks and decisions left running at their deadline.** Up to v0.23.0 it counted only the application's code that `Close` left behind. Now it also counts, until they return, the calls the server stopped waiting for at the request's deadline. Who notices: an application that reads `Abandoned` before `Close`.
+- **The link goroutine takes the sources' work in turn.** Up to v0.23.0 it ran the link-layer work in the order the datagrams arrived: BBMD functions, the `Authorizer` of BVLC functions and network layer messages, and route decisions. A source whose decisions were slow delayed every other source's by its whole share. Now it takes one datagram of each source that has work queued, in turn. The work of one source keeps its order; that of different sources no longer does.
+
+### Added
+
+- `server.WithSourceWorkers(n)`: how many workers run one source's requests at a time (default `max(1, workers/8)`).
+
+### Tests
+
+- `server/fairness_internal_test.go`:
+  - `TestWorkersServeEachSource` (a hook and an `Authorizer` of 1 s for one source at about 13 requests a second: another source's ReadProperty is answered within 1.5 s).
+  - `TestOneSourceRunsItsShareOfTheWorkers` (a hook and an `Authorizer` of 1.6 s for every request, with one source's bursts of 4 every 1.65 s: another source's write is acknowledged within 2 s).
+  - `TestOtherSourcesRunBesideABurst` (three other sources, each acknowledged within its deadline).
+  - `TestSourceWorkers`.
+  - `TestLinkGoroutineServesEachSource` (8 registrations whose decision takes 1 s, APDU timeout 3 s: another source's registration is answered within 2 s).
+  - `TestHookBoundedByTheRequestDeadline`, `TestUnconfirmedHookBounded`, `TestDecisionBoundedByItsDeadline`, `TestOverrunsBounded`, `TestHookRefusals`.
+- `server/fair_internal_test.go`: the queue's turns, its shares and its idle takers.
+
+---
+
 ## v0.23.0
 
 **Date:** 2026-12-05
