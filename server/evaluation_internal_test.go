@@ -134,3 +134,47 @@ func TestBlockedEvaluationDelaysOnlyItsObject(t *testing.T) {
 		}
 	})
 }
+
+// reporting is an object of the application's own type whose
+// EvaluateEvents returns a transition of a Notification Class the device
+// does not have.
+type reporting struct {
+	evaluated
+	id bacnet.ObjectIdentifier
+}
+
+func (o *reporting) EvaluateEvents(time.Time, func(uint32, int) bool) []object.EventTransition {
+	return []object.EventTransition{{Object: o.id, NotificationClass: 99}}
+}
+
+// TestApplicationTransitionsReported: the transitions an EvaluateEvents of
+// the application's type returns are reported by the event goroutine; an
+// object removed before its evaluation is not evaluated.
+func TestApplicationTransitionsReported(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t)
+		id := bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeMultiStateValue, Instance: 5}
+		b := object.NewBase(id, "reporting")
+		o := &reporting{evaluated: evaluated{Base: b}, id: id}
+		if err := h.dev.Add(o); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(1500 * time.Millisecond)
+		idle()
+		found := false
+		for _, d := range h.diagnostics("event") {
+			if d.Fields["object"] == id.String() {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("the transition was not reported")
+		}
+		gone := bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeMultiStateValue, Instance: 6}
+		h.s.events.markApp(gone)
+		idle()
+		if n := h.s.EvaluationsOverrun(); n != 0 {
+			t.Fatalf("overrun %d", n)
+		}
+	})
+}
