@@ -678,6 +678,7 @@ _ = av.SetPresentValue(bacnet.RealValue(22)) // COV subscribers are notified
 |---|---|---|
 | `WithTransport`, `WithLocalAddr`, `WithPort`, `WithInterface` | UDP 47808 | Endpoint; the server owns an injected transport |
 | `WithWorkers(workers, queue)` | 4, 64 | Bounded handler pool; a full queue gives Abort out-of-resources |
+| `WithSourceWorkers(n)` | workers/8, at least 1 | How many workers run one source's requests at a time; its other requests wait |
 | `WithMaxAPDU` | 1476 | Max_APDU_Length_Accepted |
 | `WithSegmentation(maxSegments, window)` | 64, 4 | 0 segments disables segmentation |
 | `WithTransactionOptions(apduTimeout, retries, segmentTimeout)` | 3 s, 3, 2 s | The server's own confirmed notifications and segmented replies; also the Device's APDU properties |

@@ -332,12 +332,10 @@ func TestCloseFromTwoHooks(t *testing.T) {
 			return nil
 		}}))
 		srv.Store(h.s)
-		// Both workers wait for work: the second request, from the same
-		// source, is taken at once rather than queued over its share (1 of
-		// a queue of 4).
+		// Two sources: one source runs on one of the two workers at most.
 		idle()
-		h.confirmed(1, apdu.ServiceWriteProperty, writeOf(t, av1, 5))
-		h.confirmed(2, apdu.ServiceWriteProperty, writeOf(t, av1, 6))
+		h.confirmedFrom(sourceEP(1, 47808), 1, apdu.ServiceWriteProperty, writeOf(t, av1, 5))
+		h.confirmedFrom(sourceEP(2, 47808), 2, apdu.ServiceWriteProperty, writeOf(t, av1, 6))
 		inHook.Wait()
 		close(release)
 		for range 2 {
@@ -551,7 +549,8 @@ func TestSlowHookHoldsOnlyItsWorker(t *testing.T) {
 	inBubble(t, func(t *testing.T) {
 		release := make(chan struct{})
 		var inHook atomic.Int32
-		h := newHarness(t, WithWorkers(2, 1), WithHooks(Hooks{BeforeWrite: func(ctx context.Context, _ bacnet.ObjectIdentifier, _ object.Write) error {
+		// One source on both workers (WithSourceWorkers).
+		h := newHarness(t, WithWorkers(2, 1), WithSourceWorkers(2), WithHooks(Hooks{BeforeWrite: func(ctx context.Context, _ bacnet.ObjectIdentifier, _ object.Write) error {
 			inHook.Add(1)
 			select {
 			case <-release:

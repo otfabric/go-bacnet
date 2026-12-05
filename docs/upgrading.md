@@ -4,6 +4,48 @@ What an application changes when it moves to a release with `### Breaking`
 notes in [RELEASE.md](../RELEASE.md). Releases without such notes need no
 change.
 
+## v0.23.0 to v0.24.0
+
+### One source's requests run on an eighth of the workers at most
+
+A worker takes a source's request only while fewer than
+`max(1, workers/8)` of that source's requests run: one of the default 4
+workers. A source is the datagram sender's IPv4 address, whatever the port,
+or its IPv6 /64. The source's other requests wait in the queue.
+
+A client that sends several requests at once from one address now has them
+run one after the other. This includes a router, or the nodes behind one
+NAT address. To let one source use more workers, raise the share. Setting it
+to the number of workers restores the v0.23.0 behaviour, in which one source
+whose hooks or decisions are slow delays every other source's requests:
+
+```go
+srv, err := server.New(dev,
+	server.WithWorkers(16, 64),
+	server.WithSourceWorkers(16), // as v0.23.0: one source may take every worker
+)
+```
+
+`WithSourceWorkers(2)` with `WithWorkers(16, 64)` keeps the share but lets
+each source run two requests at a time.
+
+### Hooks and decisions are bounded by the request's deadline
+
+A hook, the `Authorizer` or a route decision that has not returned by the
+request's deadline, plus 100 ms, refuses its request:
+
+- a hook with services/service-request-denied;
+- a decision with an error that matches `ErrLateDecision`.
+
+Until that call returns, the requests of its source are refused without
+calling the application's code. `Server.Abandoned` counts such calls until
+they return.
+
+Code that watches its context and returns once it ends needs no change.
+Code that takes longer than the request's deadline either needs a longer
+APDU timeout (`WithTransactionOptions`, which also sets the Device's
+APDU_Timeout) or must return earlier.
+
 ## v0.22.0 to v0.23.0
 
 ### `bbmd.Config.Now` is removed

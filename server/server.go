@@ -128,7 +128,7 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 		tr:     tr,
 		limits: cfg.limits,
 		clock:  cfg.clock,
-		jobs:   newFairQueue[func(context.Context)](cfg.workers, cfg.queue, workerShare(cfg.queue), cfg.queue/2, false),
+		jobs:   newFairQueue[func(context.Context)](cfg.workers, cfg.queue, workerShare(cfg.queue), cfg.queue/2, cfg.runningShare(), false),
 
 		pollKick: make(chan time.Time),
 	}
@@ -146,7 +146,7 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 	s.unobs = func() { unCOV(); unEvents() }
 
 	if cfg.bbmd != nil || cfg.authorizer != nil || cfg.routeDecision != nil {
-		s.links = newFairQueue[func()](1, linkQueue, linkShare, 0, true)
+		s.links = newFairQueue[func()](1, linkQueue, linkShare, 0, 0, true)
 		s.loop("link goroutine", s.linkLoop)
 	}
 	s.loop("receive loop", s.receiveLoop)
@@ -444,6 +444,16 @@ func (s *Server) linkBusy(what string, r Request, overShare bool) {
 // requests of the sources with the fewest running first, the sources in
 // turn (fairQueue).
 func workerShare(queue int) int { return max(1, queue/8) }
+
+// runningShare is how many workers run the requests of one source at a
+// time at most (WithSourceWorkers): by default an eighth of the workers,
+// at least one.
+func (c *config) runningShare() int {
+	if c.sourceWorkers > 0 {
+		return min(c.sourceWorkers, c.workers)
+	}
+	return max(1, c.workers/8)
+}
 
 // submit queues fn, a request from the B/IP node from, for a worker; it
 // reports false when the queue is full, when from's source holds its share

@@ -15,6 +15,7 @@ import (
 	"github.com/otfabric/go-bacnet/apdu"
 	"github.com/otfabric/go-bacnet/bip"
 	"github.com/otfabric/go-bacnet/bvlc"
+	"github.com/otfabric/go-bacnet/internal/virtual"
 	"github.com/otfabric/go-bacnet/npdu"
 	"github.com/otfabric/go-bacnet/server/object"
 	"github.com/otfabric/go-bacnet/service"
@@ -449,5 +450,135 @@ func TestHookRefusals(t *testing.T) {
 		if isHookOverrun(err) != (err == errHookOverrun) {
 			t.Fatalf("isHookOverrun(%v) = %v", err, err != errHookOverrun)
 		}
+	}
+}
+
+// uniformCode is application code that takes d for every request, or ends
+// with its context.
+func uniformCode(ctx context.Context, d time.Duration) {
+	select {
+	case <-time.After(d):
+	case <-ctx.Done():
+	}
+}
+
+// burstsAndOthers runs a server whose hook or Authorizer (opt) takes 1.6 s
+// for every request, with a deadline of 3 s. One source sends bursts of 4
+// writes every 1.65 s; 10 ms after the third burst each of others sends
+// one write. It returns how long each of others waited for its answer, and
+// the answer.
+func burstsAndOthers(t *testing.T, opt Option, others []bip.Endpoint) ([]time.Duration, []apdu.PDU) {
+	h := newHarness(t, opt, WithTransactionOptions(3*time.Second, 3, 2*time.Second))
+	burst := sourceEP(1, 47808)
+	var id uint8
+	var sentAt time.Time
+	waited := make([]time.Duration, len(others))
+	for n := range 5 {
+		for range 4 {
+			h.confirmedFrom(burst, id, apdu.ServiceWriteProperty, writeOf(t, av1, 5))
+			id++
+		}
+		if n == 2 {
+			time.Sleep(10 * time.Millisecond)
+			sentAt = time.Now()
+			for _, o := range others {
+				h.confirmedFrom(o, 1, apdu.ServiceWriteProperty, writeOf(t, av1, 6))
+			}
+		}
+		for range 164 {
+			time.Sleep(10 * time.Millisecond)
+			for i, o := range others {
+				if waited[i] == 0 && h.answeredTo(o) {
+					waited[i] = time.Since(sentAt)
+				}
+			}
+		}
+	}
+	got := make([]apdu.PDU, len(others))
+	for i, o := range others {
+		if a := h.answersTo(o); len(a) == 1 {
+			got[i] = a[0]
+		}
+	}
+	return waited, got
+}
+
+// One source that sends bursts of 4 writes faster than the hook, or the
+// Authorizer, answers them runs one of the 4 workers at most: another
+// source's write is acknowledged within 2 s, about one call of that code.
+// Before, a burst took every idle worker, and the other source's write
+// waited for the burst's calls, then ran into its deadline and was
+// refused.
+func TestOneSourceRunsItsShareOfTheWorkers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opt  Option
+	}{
+		{"hook", WithHooks(Hooks{BeforeWrite: func(ctx context.Context, _ bacnet.ObjectIdentifier, _ object.Write) error {
+			uniformCode(ctx, 1600*time.Millisecond)
+			return nil
+		}})},
+		{"Authorizer", WithAuthorizer(func(ctx context.Context, r Request) error {
+			if r.Kind == RequestConfirmed {
+				uniformCode(ctx, 1600*time.Millisecond)
+			}
+			return nil
+		})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inBubble(t, func(t *testing.T) {
+				waited, got := burstsAndOthers(t, tc.opt, []bip.Endpoint{sourceEP(2, 47808)})
+				if got[0].Type != apdu.TypeSimpleACK || waited[0] > 2*time.Second {
+					t.Fatalf("the other source's write: %+v after %v, want a SimpleACK within 2 s", got[0], waited[0])
+				}
+			})
+		})
+	}
+}
+
+// Three other sources that each send a write just after one source's
+// burst run on the three workers the burst leaves: each is acknowledged
+// within its deadline.
+func TestOtherSourcesRunBesideABurst(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		others := []bip.Endpoint{sourceEP(2, 47808), sourceEP(3, 47808), sourceEP(4, 47808)}
+		waited, got := burstsAndOthers(t, WithHooks(Hooks{BeforeWrite: func(ctx context.Context, _ bacnet.ObjectIdentifier, _ object.Write) error {
+			uniformCode(ctx, 1600*time.Millisecond)
+			return nil
+		}}), others)
+		for i := range others {
+			if got[i].Type != apdu.TypeSimpleACK || waited[i] > 3*time.Second {
+				t.Fatalf("source %d's write: %+v after %v, want a SimpleACK within its deadline", i+2, got[i], waited[i])
+			}
+		}
+	})
+}
+
+// WithSourceWorkers sets how many workers one source runs at a time; as
+// many as there are workers lets one source take them all, as before.
+func TestSourceWorkers(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		g := newGatedCode()
+		defer g.release()
+		h := newHarness(t, WithWorkers(4, 64), WithSourceWorkers(4),
+			WithTransactionOptions(3*time.Second, 3, 2*time.Second),
+			WithHooks(Hooks{BeforeWrite: func(context.Context, bacnet.ObjectIdentifier, object.Write) error {
+				g.run(true)
+				return nil
+			}}))
+		for i := range 5 {
+			h.confirmedFrom(sourceEP(1, 47808), uint8(i), apdu.ServiceWriteProperty, writeOf(t, av1, 5))
+		}
+		idle()
+		if c := g.calls.Load(); c != 4 {
+			t.Fatalf("%d hooks running, want one source on all 4 workers", c)
+		}
+	})
+	dev, err := object.NewDevice(object.DeviceConfig{Instance: 100, Name: "dev", VendorID: 999})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(dev, WithTransport(virtual.New(serverEP, nil, 512)), WithSourceWorkers(0)); err == nil || !strings.Contains(err.Error(), "source workers") {
+		t.Fatalf("WithSourceWorkers(0): %v", err)
 	}
 }

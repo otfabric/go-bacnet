@@ -88,7 +88,8 @@ otherwise. Its access control:
   to a BDT peer through the FDT.
 
 Server resource bounds: request workers and their queue (`WithWorkers`,
-default 4 and 64, of which one source holds at most an eighth once half
+default 4 and 64; one source runs on an eighth of the workers at most,
+`WithSourceWorkers`, and holds at most an eighth of the queue once half
 is taken, the sources served in turn; a confirmed request that finds the queue full, or
 its source's share taken, gets Abort out-of-resources, an unconfirmed one
 is dropped), the wait for a hook or a decision (the request's deadline

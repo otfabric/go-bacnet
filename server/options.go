@@ -27,6 +27,7 @@ type config struct {
 	logger         *slog.Logger
 	diagFn         func(Diagnostic)
 	workers        int
+	sourceWorkers  int
 	queue          int
 	maxAPDU        uint16
 	segmentation   bool
@@ -249,21 +250,38 @@ func WithLogger(l *slog.Logger) Option { return func(c *config) { c.logger = l }
 func WithDiagnosticFunc(fn func(Diagnostic)) Option { return func(c *config) { c.diagFn = fn } }
 
 // WithWorkers sets the number of request workers (default 4) and the
-// number of requests that may wait for one (default 64). Once half of the
-// queue is taken, the requests of one source (the datagram sender's IPv4
-// address, whatever the port, or its IPv6 /64) take at most an eighth of
-// its places (at least one), so that one source fills half of it at most
-// and the rest holds four more sources' shares; the workers take the
-// requests of the source with the fewest running first, and the sources
-// in turn. A confirmed request that finds the queue full, or its source's
-// share of it taken, is answered with Abort (out-of-resources); an
-// unconfirmed one is dropped.
+// number of requests that may wait for one (default 64). The requests of
+// one source (the datagram sender's IPv4 address, whatever the port, or
+// its IPv6 /64) run on an eighth of the workers at most (at least one;
+// WithSourceWorkers), so that one source's slow requests leave the other
+// workers to other sources; its other requests wait. Once half of the
+// queue is taken, they take at most an eighth of its places (at least
+// one), so that one source fills half of it at most and the rest holds
+// four more sources' shares. The workers take the requests of the source
+// with the fewest running first, and the sources in turn. A confirmed
+// request that finds the queue full, or its source's share of it taken,
+// is answered with Abort (out-of-resources); an unconfirmed one is
+// dropped.
 func WithWorkers(workers, queue int) Option {
 	return func(c *config) {
 		if workers < 1 || queue < 0 {
 			c.invalid("workers %d / queue %d", workers, queue)
 		}
 		c.workers, c.queue = workers, queue
+	}
+}
+
+// WithSourceWorkers sets how many workers run the requests of one source
+// (WithWorkers) at a time at most, 1 or more; the default is an eighth of
+// the workers, at least one. A value of the number of workers or more lets
+// one source's requests run on every worker, as up to v0.23: then one
+// source whose requests are slow delays every other source's.
+func WithSourceWorkers(n int) Option {
+	return func(c *config) {
+		if n < 1 {
+			c.invalid("source workers %d", n)
+		}
+		c.sourceWorkers = n
 	}
 }
 

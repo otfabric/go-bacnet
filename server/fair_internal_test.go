@@ -25,7 +25,7 @@ func take(t *testing.T, q *fairQueue[int]) (netip.Prefix, int) {
 // The sources take turns, one work each, in the order their turns came;
 // within a source the works keep their order.
 func TestFairQueueTurns(t *testing.T) {
-	q := newFairQueue[int](2, 64, 8, 0, false)
+	q := newFairQueue[int](2, 64, 8, 0, 0, false)
 	for i := range 4 {
 		q.push(src(1), 10+i)
 	}
@@ -54,7 +54,7 @@ func TestFairQueueTurns(t *testing.T) {
 
 // The next work is that of the source with the fewest works running.
 func TestFairQueueFewestRunningFirst(t *testing.T) {
-	q := newFairQueue[int](2, 64, 8, 0, false)
+	q := newFairQueue[int](2, 64, 8, 0, 0, false)
 	q.push(src(1), 10)
 	q.push(src(1), 11)
 	q.push(src(1), 12)
@@ -85,7 +85,7 @@ func TestFairQueueFewestRunningFirst(t *testing.T) {
 // limit works.
 func TestFairQueueShareAndLimit(t *testing.T) {
 	for _, withRunning := range []bool{false, true} {
-		q := newFairQueue[int](2, 5, 2, 0, withRunning)
+		q := newFairQueue[int](2, 5, 2, 0, 0, withRunning)
 		for i := range 2 {
 			if ok, over := q.push(src(1), i); !ok || over {
 				t.Fatalf("push %d: %v %v", i, ok, over)
@@ -116,7 +116,7 @@ func TestFairQueueShareAndLimit(t *testing.T) {
 
 // next takes nothing once done is closed, and the work stays queued.
 func TestFairQueueNextAfterDone(t *testing.T) {
-	q := newFairQueue[int](2, 4, 4, 0, false)
+	q := newFairQueue[int](2, 4, 4, 0, 0, false)
 	done := make(chan struct{})
 	close(done)
 	if _, _, ok := q.next(done); ok {
@@ -138,7 +138,7 @@ func TestFairQueueNextAfterDone(t *testing.T) {
 // source over its share is refused only for work that would wait.
 func TestFairQueueIdleTakesAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		q := newFairQueue[int](2, 8, 1, 0, false)
+		q := newFairQueue[int](2, 8, 1, 0, 0, false)
 		got := make(chan int, 2)
 		for range 2 {
 			go func() {
@@ -164,7 +164,7 @@ func TestFairQueueIdleTakesAtOnce(t *testing.T) {
 
 // Below bindAt works waiting, a source is not held to its share.
 func TestFairQueueShareBindsAt(t *testing.T) {
-	q := newFairQueue[int](2, 8, 1, 4, false)
+	q := newFairQueue[int](2, 8, 1, 4, 0, false)
 	for i := range 4 {
 		if ok, over := q.push(src(1), i); !ok || over {
 			t.Fatalf("push %d below bindAt: queued %v, over %v", i, ok, over)

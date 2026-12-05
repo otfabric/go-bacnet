@@ -451,6 +451,14 @@ func WithSegmentation(maxSegments int, window uint8) Option
 
 WithSegmentation sets segmentation support: maxSegments (2..255; 0 disables segmentation) and the proposed window size (1..127).
 
+#### func WithSourceWorkers
+
+```go
+func WithSourceWorkers(n int) Option
+```
+
+WithSourceWorkers sets how many workers run the requests of one source (WithWorkers) at a time at most, 1 or more; the default is an eighth of the workers, at least one. A value of the number of workers or more lets one source's requests run on every worker, as up to v0.23: then one source whose requests are slow delays every other source's.
+
 #### func WithTransactionOptions
 
 ```go
@@ -473,7 +481,7 @@ WithTransport serves on t instead of opening a UDP socket. Close closes t.
 func WithWorkers(workers, queue int) Option
 ```
 
-WithWorkers sets the number of request workers (default 4) and the number of requests that may wait for one (default 64). Once half of the queue is taken, the requests of one source (the datagram sender's IPv4 address, whatever the port, or its IPv6 /64) take at most an eighth of its places (at least one), so that one source fills half of it at most and the rest holds four more sources' shares; the workers take the requests of the source with the fewest running first, and the sources in turn. A confirmed request that finds the queue full, or its source's share of it taken, is answered with Abort (out-of-resources); an unconfirmed one is dropped.
+WithWorkers sets the number of request workers (default 4) and the number of requests that may wait for one (default 64). The requests of one source (the datagram sender's IPv4 address, whatever the port, or its IPv6 /64) run on an eighth of the workers at most (at least one; WithSourceWorkers), so that one source's slow requests leave the other workers to other sources; its other requests wait. Once half of the queue is taken, they take at most an eighth of its places (at least one), so that one source fills half of it at most and the rest holds four more sources' shares. The workers take the requests of the source with the fewest running first, and the sources in turn. A confirmed request that finds the queue full, or its source's share of it taken, is answered with Abort (out-of-resources); an unconfirmed one is dropped.
 
 ### type RecipientLimits
 
