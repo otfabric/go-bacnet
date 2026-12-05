@@ -51,6 +51,7 @@ func TestHubForwards(t *testing.T) {
 		if len(h.Connections()) != 3 || h.VMAC() != hubVMAC || h.Addr() != "pipe" {
 			t.Fatalf("%d connections", len(h.Connections()))
 		}
+		synctest.Wait()
 		if adm := f.of(FactAdmitted); len(adm) != 3 || adm[0].Conn.Role != Accepting || adm[0].Conn.PeerCertificate.Subject.CommonName != "node" {
 			t.Fatalf("admitted %+v", adm)
 		}
@@ -430,6 +431,7 @@ func TestHubQueues(t *testing.T) {
 		// does not fit.
 		q = full(2)
 		h.send(q, []byte{3})
+		synctest.Wait()
 		if !f.has(FactLimit, ErrQueueFull) {
 			t.Fatal("no limit fact")
 		}
@@ -466,12 +468,14 @@ func TestHubQueues(t *testing.T) {
 		q = newPeer(newStuckConn(), ConnInfo{ID: 5}, 4, time.Hour, nil)
 		defer q.fail(nil)
 		h.handle(q, []byte{0x01, 0x04, 0x00, 0x0D, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x02})
+		synctest.Wait()
 		if len(q.out) != 0 || len(f.of(FactNAKSent)) != 1 {
 			t.Fatalf("answered: %d %+v", len(q.out), f.of(FactNAKSent))
 		}
 		// Nor is an unsupported function from an invalid origin.
 		h.handle(q, encode(t, bvlcsc.Message{Function: bvlcsc.FunctionAddressResolution, MessageID: 1,
 			HasOrigin: true, Origin: bvlcsc.BroadcastVMAC}))
+		synctest.Wait()
 		if len(q.out) != 0 || len(f.of(FactNAKSent)) != 1 {
 			t.Fatalf("answered: %d %+v", len(q.out), f.of(FactNAKSent))
 		}

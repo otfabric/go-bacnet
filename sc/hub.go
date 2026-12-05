@@ -53,8 +53,13 @@ type HubConfig struct {
 	// arrived, before the duplicate checks of AB.6.2.3. A non-nil error,
 	// a panic or runtime.Goexit, or an answer after ctx ended (the connect
 	// wait timeout, Close) refuses the connection: it is closed without a
-	// Connect-Accept (ErrRefused). Nil admits every such connection. It
-	// runs on the connection's serve goroutine and may call Close
+	// Connect-Accept (ErrRefused). Nil admits every such connection. ctx
+	// ends at the connect wait timeout (ConnectWait), which also bounds
+	// the wait for the answer: an Admit that has not returned by then
+	// refuses the connection at once, freeing its connection slot
+	// (MaxConnections), and is counted in Abandoned until it returns; its
+	// answer changes nothing. It runs on a goroutine of its own, gets its
+	// own copy of the peer's certificate, and may call Close
 	// (Hub.Close).
 	Admit func(ctx context.Context, peer ConnInfo) error
 
@@ -93,7 +98,10 @@ type HubConfig struct {
 	SendQueue int
 
 	// Observer receives the hub's security-relevant facts, as
-	// NodeConfig.Observer does.
+	// NodeConfig.Observer does: on a goroutine of the hub that does
+	// nothing else, never on the accept loop or a connection's goroutines;
+	// what does not fit its queue is dropped and counted
+	// (Hub.ObservationsDropped, Fact.LostBefore).
 	Observer func(Fact)
 
 	// Rand is the source of a Random-48 VMAC; crypto/rand.Reader when
@@ -218,7 +226,8 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 		byUUID: map[DeviceUUID]*peer{},
 		owner:  map[*goid.Share]*peer{},
 	}
-	h.obs = observer{fn: cfg.Observer, gr: &h.gr}
+	h.obs = newObserver(cfg.Observer, &h.gr)
+	h.obs.start()
 	h.gr.Go(h.accept)
 	return h, nil
 }
@@ -235,7 +244,7 @@ func (h *Hub) Connections() []ConnInfo {
 	defer h.mu.Unlock()
 	out := make([]ConnInfo, 0, len(h.byVMAC))
 	for _, p := range h.byVMAC {
-		out = append(out, p.info)
+		out = append(out, copyInfo(p.info))
 	}
 	return out
 }
@@ -244,14 +253,17 @@ func (h *Hub) Connections() []ConnInfo {
 // the Disconnect-ACK or the disconnect wait timeout) and returns when
 // every goroutine of the hub has ended.
 //
-// The wait is bounded: by DisconnectWait plus CloseTimeout. A goroutine of
-// the hub that still runs the application's code then (Admit, the
-// Observer, VerifyOptions.Revoked, an Acceptor or Conn that does not end
-// when its context does) is abandoned: Close returns without it,
-// Abandoned counts it until that code returns, and the hub calls none of
-// the application's code after it, counting the observations it does not
-// deliver. Only the goroutine running that code is left, and it ends once
-// the code returns.
+// The wait is bounded: by DisconnectWait plus CloseTimeout, from the end of
+// the Acceptor's Close, which Close calls first (scws.Listener's waits up
+// to its own CloseTimeout). Within it, Close also delivers the facts
+// queued for the Observer. A goroutine of the hub that still runs the
+// application's code then (Admit, the Observer, VerifyOptions.Revoked, an
+// Acceptor or Conn that does not end when its context does) is abandoned:
+// Close returns without it, Abandoned counts it until that code returns,
+// and the hub calls none of the application's code after it, counting the
+// observations it does not deliver. Only the goroutine running that code
+// is left, and it ends once the code returns. An Admit the hub stopped
+// waiting for at the connect wait timeout is such a goroutine too.
 //
 // Close may be called from the application's code that the hub runs: Admit,
 // the Observer, the Conn or VerifyOptions.Revoked. It then waits for every
@@ -261,7 +273,8 @@ func (h *Hub) Close() error {
 	// On one of the hub's own goroutines: give its count back first, so
 	// that the wait below (in this call or in a Close that is already
 	// waiting) does not include it.
-	if sh := h.gr.Release(); sh != nil {
+	sh := h.gr.Release()
+	if sh != nil {
 		// Called on a serve goroutine, which cannot disconnect while it
 		// waits for this call: its connection ends at once, without a
 		// Disconnect-Request.
@@ -275,9 +288,13 @@ func (h *Hub) Close() error {
 	h.gr.Stop()
 	h.cancel()
 	err := h.acc.Close()
-	h.gr.WaitFor(h.cfg.DisconnectWait + h.cfg.CloseTimeout)
+	h.obs.wait(h.cfg.DisconnectWait+h.cfg.CloseTimeout, h.obs.onTail(sh))
 	return err
 }
+
+// ObservationsDropped returns how many facts the hub dropped because the
+// Observer's queue was full (see HubConfig.Observer).
+func (h *Hub) ObservationsDropped() uint64 { return h.obs.dropped() }
 
 func (h *Hub) nextMsgID() uint16 { return uint16(h.msgID.Add(1)) }
 
@@ -318,7 +335,7 @@ func (h *Hub) serve(c Conn, info ConnInfo) {
 		c.Abort() // closed: not verified (VerifyOptions.Revoked)
 		return
 	}
-	cert, err := verifyConn(c, SubprotocolHub, h.roots, h.now, h.cfg.Verify)
+	cert, err := verifyConn(c, SubprotocolHub, h.roots, h.now, h.cfg.Verify, h.gr.Call)
 	if err != nil {
 		c.Abort()
 		h.obs.observe(Fact{Kind: FactRefused, Conn: info, Err: err})
@@ -411,13 +428,25 @@ func (h *Hub) decide(ctx context.Context, info ConnInfo) error {
 	if h.cfg.Admit == nil {
 		return nil
 	}
-	var err error
-	res := h.gr.Call(func() { err = h.cfg.Admit(ctx, info) })
+	// The wait for the decision ends at the connect wait timeout, not at
+	// Close: Close waits for it as for the hub's other application code.
+	var within <-chan struct{}
+	if d, ok := ctx.Deadline(); ok {
+		w, cancel := context.WithDeadline(context.WithoutCancel(ctx), d)
+		defer cancel()
+		within = w.Done()
+	}
+	var aerr, err error
+	peer := copyInfo(info)
+	res := h.gr.CallWithin(within, func() { aerr = h.cfg.Admit(ctx, peer) })
 	switch {
+	case res.Abandoned && !h.gr.Abandoning():
+		// Still running: counted (Abandoned); its answer changes nothing.
+		err = fmt.Errorf("%w: the decision did not return within the connect wait: %w", ErrRefused, context.DeadlineExceeded)
 	case !res.Returned:
 		err = fmt.Errorf("%w: the decision did not return: %s", ErrRefused, res)
-	case err != nil:
-		err = fmt.Errorf("%w: %w", ErrRefused, err)
+	case aerr != nil:
+		err = fmt.Errorf("%w: %w", ErrRefused, aerr)
 	case ctx.Err() != nil:
 		err = fmt.Errorf("%w: late decision: %w", ErrRefused, ctx.Err())
 	}

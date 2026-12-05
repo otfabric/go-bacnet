@@ -115,12 +115,15 @@ func TestNodeQueues(t *testing.T) {
 			}
 			synctest.Wait()
 		}
-		if err := n.Send(ctx, bip.OutboundPacket{Data: frame}); !errors.Is(err, ErrQueueFull) || !f.has(FactLimit, ErrQueueFull) {
+		err := n.Send(ctx, bip.OutboundPacket{Data: frame})
+		synctest.Wait()
+		if !errors.Is(err, ErrQueueFull) || !f.has(FactLimit, ErrQueueFull) {
 			t.Fatalf("full queue: %v", err)
 		}
 		// The NAK, the Disconnect-ACK and the Disconnect-Request do not fit
 		// either.
 		n.handle(p, encode(t, bvlcsc.Message{Function: bvlcsc.FunctionAddressResolution, MessageID: 3}))
+		synctest.Wait()
 		if len(f.of(FactLimit)) != 2 || len(f.of(FactNAKSent)) != 1 {
 			t.Fatalf("NAK with a full queue: %+v", f.l)
 		}
@@ -143,6 +146,7 @@ func TestNodeQueues(t *testing.T) {
 		in := encode(t, bvlcsc.Message{Function: bvlcsc.FunctionEncapsulatedNPDU, MessageID: 5, Payload: npdu})
 		n.handle(q, in)
 		n.handle(q, in)
+		synctest.Wait()
 		if l := f.of(FactLimit); len(l) != 3 || !errors.Is(l[2].Err, ErrQueueFull) {
 			t.Fatalf("receive queue: %+v", l)
 		}
@@ -151,6 +155,7 @@ func TestNodeQueues(t *testing.T) {
 		<-n.recv
 		huge := make([]byte, 0x10000)
 		n.handle(q, encode(t, bvlcsc.Message{Function: bvlcsc.FunctionEncapsulatedNPDU, MessageID: 6, Payload: huge[:0xFFFC]}))
+		synctest.Wait()
 		if l := f.of(FactLimit); len(l) != 4 || !errors.Is(l[3].Err, ErrTooLong) {
 			t.Fatalf("oversize: %+v", l)
 		}

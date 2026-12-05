@@ -106,6 +106,7 @@ func TestNodeHelloCapabilities(t *testing.T) {
 				if err := n.WaitConnected(context.Background()); err != nil {
 					t.Fatal(err)
 				}
+				synctest.Wait() // the facts are delivered on the node's own goroutine
 				adm := f.of(FactAdmitted)
 				if len(adm) != 1 || adm[0].Conn.PeerCapabilities != c.want {
 					t.Fatalf("admitted %+v", adm)
@@ -235,6 +236,7 @@ func TestNodeLegacyHello(t *testing.T) {
 				if err := n.WaitConnected(context.Background()); err != nil {
 					t.Fatal(err)
 				}
+				synctest.Wait()
 				want := Capabilities{Hello: answer != nil}
 				if adm := f.of(FactAdmitted); len(adm) != 1 || adm[0].Conn.PeerCapabilities != want {
 					t.Fatalf("admitted %+v", adm)
