@@ -92,7 +92,12 @@ What `scws.Listener` does:
   aborts those still waiting; `Accept` then returns
   `scws.ErrListenerClosed`. It waits up to `CloseTimeout` for the openings
   to end; one still in a TLS callback after that is abandoned: it ends when
-  the callback returns, and is never served.
+  the callback returns, and is never served. `sc.Hub.Close` calls it first
+  and then waits for the hub's own goroutines up to the hub's
+  `DisconnectWait` plus `CloseTimeout`, so a hub on a `scws.Listener`
+  returns from `Close` at most `Listener.CloseTimeout` +
+  `HubConfig.DisconnectWait` + `HubConfig.CloseTimeout` after it was called
+  (20 s with the defaults: 5 s + 10 s + 5 s).
 - `Listener.Stats`, when set, counts the openings, the connections closed
   at the bound and at the share of their source, the openings closed at
   the handshake timeout and their goroutines still in a callback, and the

@@ -268,6 +268,23 @@ meets it is refused with device/busy instead of waiting.
 | Objects | `DeviceConfig.MaxObjects`, default 65535 |
 | BBMD foreign devices | `bbmd.Config.MaxForeignDevices`, default 128 |
 
+### BACnet/SC goroutines
+
+| Goroutine | Started by | Runs the application's code | Ends |
+|---|---|---|---|
+| Node: hub connector | `NewNode` | the `Dialer` (on the connector), `VerifyOptions.Revoked` (on a goroutine of its own while the connector waits) | `Close` |
+| Node: per connection reader, heartbeat, writer | an admitted connection | the `Conn`'s methods only | the connection's end |
+| Hub: accept loop | `NewHub` | the `Acceptor`'s `Accept` only | `Close` |
+| Hub: per connection serve, reader, idle timer, writer | an accepted connection | the `Conn`'s methods; `VerifyOptions.Revoked` and `Admit` on a goroutine of their own while serve waits (`Admit` up to `ConnectWait`) | the connection's end |
+| Node or hub: observer delivery, queue 256 | `NewNode`, `NewHub`, with an `Observer` | the `Observer`, one fact at a time, in order | `Close`, once what was queued before it is delivered |
+
+No goroutine but the delivery goroutine runs the `Observer`: the others
+queue a fact and go on; a fact that does not fit is dropped and counted
+(`ObservationsDropped`, `Fact.LostBefore`). `Close` waits for the others,
+then for the delivery of what they queued, all within `DisconnectWait` plus
+`CloseTimeout`; code still running then is abandoned and counted
+(`Abandoned`), and the facts not delivered are counted as discarded.
+
 ## Byte ownership
 
 | Layer | Rule |
