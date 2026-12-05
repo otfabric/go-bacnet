@@ -984,7 +984,9 @@ reconnections. After `Close` both return `sc.ErrClosed` (which wraps
 ### Lifecycle
 
 `Status()` is `HubPrimary`, `HubFailover` or `HubNotConnected`;
-`WaitConnected(ctx)` waits for a hub connection. While connected to the
+`WaitConnected(ctx)` waits for a hub connection, and `Connection()` returns
+it (`ConnInfo` with the node's own copy of the certificate); the observer
+may receive its `FactAdmitted` after `WaitConnected` returned. While connected to the
 failover hub the node retries the primary every reconnect timeout
 (doubling) and moves back to it when it answers, then disconnects from the
 failover hub (AB.5.2). `Close` sends a Disconnect-Request, waits for the

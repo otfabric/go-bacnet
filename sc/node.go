@@ -345,8 +345,24 @@ func (n *Node) Status() HubStatus {
 	return n.status
 }
 
+// Connection returns the hub connection the node has, with its own copy of
+// the peer's certificate, and whether it has one. It is the connection of
+// the FactAdmitted that the Observer receives on its own goroutine, possibly
+// after WaitConnected returned: an application that needs the connection
+// once WaitConnected returns reads it here.
+func (n *Node) Connection() (ConnInfo, bool) {
+	n.mu.Lock()
+	cur, st := n.cur, n.status
+	n.mu.Unlock()
+	if cur == nil || st == HubNotConnected {
+		return ConnInfo{}, false
+	}
+	return copyInfo(cur.info), true
+}
+
 // WaitConnected waits until the node has a hub connection, ctx ends or the
-// node is closed.
+// node is closed. The Observer may receive the FactAdmitted of that
+// connection after WaitConnected returned; Connection returns it at once.
 func (n *Node) WaitConnected(ctx context.Context) error {
 	for {
 		n.mu.Lock()

@@ -463,3 +463,44 @@ func TestObserverWithoutDelivery(t *testing.T) {
 		t.Fatal("delivery not ended")
 	}
 }
+
+// TestConnectionWhileTheObserverIsHeld: once WaitConnected returns, the
+// hub connection is known through Node.Connection, with its own copy of
+// the certificate, even while the Observer has not yet received its
+// FactAdmitted.
+func TestConnectionWhileTheObserverIsHeld(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPKI(t)
+		hub, d := newScript(t, p.hubTLS())
+		gate := make(chan struct{})
+		var once sync.Once
+		cfg := nodeConfig(p, d, nil)
+		cfg.Observer = func(Fact) { once.Do(func() { <-gate }) }
+		n := mustNode(t, cfg)
+		if _, ok := n.Connection(); ok {
+			t.Fatal("a connection before the hub accepted")
+		}
+		a := hub.next()
+		accept(t, a.conn)
+		if err := n.WaitConnected(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		c, ok := n.Connection()
+		if !ok || c.PeerVMAC == (VMAC{}) || c.PeerCertificate == nil {
+			t.Fatalf("Connection %+v, %v", c, ok)
+		}
+		again, _ := n.Connection()
+		if again.PeerCertificate == c.PeerCertificate {
+			t.Fatal("two calls share one certificate")
+		}
+		close(gate)
+		done := respond(a.conn)
+		if err := n.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := n.Connection(); ok {
+			t.Fatal("a connection after Close")
+		}
+		<-done
+	})
+}
