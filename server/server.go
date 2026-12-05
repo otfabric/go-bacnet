@@ -75,9 +75,14 @@ type Server struct {
 	// a logger or a BBMD. laneDone is closed when that goroutine has ended, and
 	// delivering is the goroutine running the application's code an
 	// observation is delivered to.
-	lane       *lane.Lane
-	laneDone   chan struct{}
-	delivering atomic.Uint64
+	lane     *lane.Lane
+	laneDone chan struct{}
+	// pollKick hands the housekeeping goroutine its next pass of the
+	// objects' ticks; ticksSkipped counts the seconds it was still busy
+	// with the previous one.
+	pollKick     chan time.Time
+	ticksSkipped atomic.Uint64
+	delivering   atomic.Uint64
 
 	resp   *responder
 	req    *requester
@@ -122,6 +127,8 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 		limits: cfg.limits,
 		clock:  cfg.clock,
 		jobs:   make(chan job, cfg.queue),
+
+		pollKick: make(chan time.Time),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.startObservations()
@@ -463,12 +470,15 @@ func (s *Server) poll(now time.Time) {
 }
 
 // expiry ends what has run out of time once a second: COV subscriptions,
-// DCC durations and stale reassemblies, and reports the link-layer work
-// refused at its source's share. It runs none of the application's code,
-// so that a Poller, an event evaluation or a hook that is slow or does not
-// return never keeps a subscription, a DCC period or a reassembly alive,
-// or its place among the limits taken.
+// DCC durations and stale reassemblies; it marks the event-reporting
+// objects for their time delays, reports the link-layer work refused at
+// its source's share, and hands housekeeping the objects' tick. It runs
+// none of the application's code, so that a Poller, an event evaluation or
+// a hook that is slow or does not return never keeps a subscription, a
+// DCC period or a reassembly alive, its place among the limits taken, or
+// event detection waiting, however many objects the table holds.
 func (s *Server) expiry() {
+	behind := false
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -478,28 +488,45 @@ func (s *Server) expiry() {
 			s.cov.expire(now)
 			s.dcc.expire(now)
 			s.resp.expire(now)
+			s.events.tick()
 			s.reportShare()
+			select {
+			case s.pollKick <- now:
+				behind = false
+			default:
+				// The previous pass has not ended: this second's tick is
+				// not given (TicksSkipped), reported once until a pass is
+				// handed over again.
+				n := s.ticksSkipped.Add(1)
+				if !behind {
+					behind = true
+					s.report(diag.KindCallback, "objects' tick skipped: the previous Poll pass has not ended", map[string]any{"skipped": n})
+				}
+			}
 		}
 	}
 }
 
-// housekeeping gives the objects their tick (Poller) and runs event
-// detection, once a second. A Schedule writes its references from here,
-// so the BeforeWrite hook also runs on this goroutine (see Hooks).
+// housekeeping gives the objects their tick (Poller), one pass for each
+// second expiry hands it, on a goroutine of its own: the application's
+// Poll, a Schedule's writes (and so the BeforeWrite hook) and a Trend
+// Log's source run here and nowhere else. A pass that outlasts a second
+// costs the ticks it overlaps (TicksSkipped), nothing else.
 func (s *Server) housekeeping() {
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-s.clock.After(time.Second):
-			s.poll(s.clock.Now())
-			if s.ctx.Err() != nil {
-				return
-			}
-			s.guard("event detection", nil, s.events.tick)
+		case now := <-s.pollKick:
+			s.poll(now)
 		}
 	}
 }
+
+// TicksSkipped reports how many of the once-a-second ticks of the
+// objects (Poller) were not given because the previous pass of Poll calls
+// had not ended.
+func (s *Server) TicksSkipped() uint64 { return s.ticksSkipped.Load() }
 
 func (s *Server) report(kind diag.Kind, msg string, fields map[string]any) {
 	s.diag.Report(diag.Event{Kind: kind, Message: msg, Fields: fields})
