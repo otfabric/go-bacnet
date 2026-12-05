@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/apdu"
 	"github.com/otfabric/go-bacnet/bip"
+	"github.com/otfabric/go-bacnet/internal/clock"
 	"github.com/otfabric/go-bacnet/server/object"
 	"github.com/otfabric/go-bacnet/service"
 )
@@ -187,4 +189,89 @@ func TestPollThatEndsAtItsBound(t *testing.T) {
 			t.Fatalf("PollsOverrun %d", n)
 		}
 	})
+}
+
+// TestPassEndsWhenCloseBegins: once Close began, a pass gives no more
+// objects their tick.
+func TestPassEndsWhenCloseBegins(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t)
+		var polled atomic.Int32
+		for i := range uint32(2) {
+			o := &pollObject{appObject: newAppObject(t, 801+i, fmt.Sprint("p", i)), poll: func() {
+				polled.Add(1)
+				h.s.cancel()
+			}}
+			if err := h.dev.Add(o); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(3 * time.Second)
+		idle()
+		if n := polled.Load(); n != 1 {
+			t.Fatalf("%d objects polled", n)
+		}
+	})
+}
+
+// TestObjectRemovedDuringAPass: an object removed while the pass runs gets
+// no tick.
+func TestObjectRemovedDuringAPass(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t)
+		var polled atomic.Int32
+		ids := []bacnet.ObjectIdentifier{}
+		for i := range uint32(2) {
+			o := &pollObject{appObject: newAppObject(t, 801+i, fmt.Sprint("p", i))}
+			other := 1 - i
+			o.poll = func() {
+				polled.Add(1)
+				_ = h.dev.Remove(ids[other])
+			}
+			ids = append(ids, o.Identifier())
+			if err := h.dev.Add(o); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(1500 * time.Millisecond)
+		idle()
+		if n := polled.Load(); n != 1 {
+			t.Fatalf("%d objects polled", n)
+		}
+	})
+}
+
+// TestNoPollOnceTheServerStopsStarting: a pass that would start a runner
+// after Close stopped the server's goroutines from starting gives no tick.
+func TestNoPollOnceTheServerStopsStarting(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t)
+		var polled atomic.Int32
+		if err := h.dev.Add(&pollObject{appObject: newAppObject(t, 801, "p"), poll: func() { polled.Add(1) }}); err != nil {
+			t.Fatal(err)
+		}
+		h.s.gr.Stop()
+		tm := h.s.clock.NewTimer(PollBound)
+		stopTimer(tm)
+		if r := h.s.poll(time.Now(), nil, tm); r != nil {
+			t.Fatal("a runner after Stop")
+		}
+		if n := polled.Load(); n != 0 {
+			t.Fatalf("%d polls", n)
+		}
+	})
+}
+
+// TestStopTimerEmptiesAFiredTimer: a timer that fired is left with nothing
+// to receive.
+func TestStopTimerEmptiesAFiredTimer(t *testing.T) {
+	clk := clock.NewManual(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	tm := clk.NewTimer(time.Second)
+	clk.Advance(2 * time.Second)
+	stopTimer(tm)
+	select {
+	case <-tm.C():
+		t.Fatal("a value left")
+	default:
+	}
 }

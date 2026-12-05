@@ -112,10 +112,8 @@ func (s *Server) poll(now time.Time, r *pollRunner, t clock.Timer) *pollRunner {
 		case ended = <-r.done:
 			stopTimer(t)
 		case <-t.C():
+			// Close does not cut this wait short: it ends at the bound.
 			ended, left = s.overrun(r, id)
-		case <-s.ctx.Done():
-			stopTimer(t)
-			return r // Close waits for the call within its bound
 		}
 		if ended || left {
 			r = nil
