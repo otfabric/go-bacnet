@@ -322,6 +322,14 @@ func (l *lockout) observe(f server.Fact) {
 }
 ```
 
+The observer gets each fact on the server's delivery goroutine, so a
+failure counts once its fact is delivered; checks of requests that are
+in flight together end before their facts are delivered, as they did when
+the workers ran the observer. A check whose fact the observation queue
+cannot take (`ObservationQueue` full, counted by `ObservationsDropped`)
+fails whatever the password, so a check the count missed tells the
+requester nothing (`server.TestPasswordCheckWithoutItsFactFails`).
+
 `e2e.TestPasswordLockoutRecipe` runs this recipe over the in-memory
 network: three failures lock out the right password too, and the period's
 end lets it in. Answering a locked-out request with password-failure, as a

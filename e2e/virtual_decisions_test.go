@@ -193,6 +193,7 @@ type passwordLockout struct {
 	now    func() time.Time
 
 	mu       sync.Mutex
+	checks   int // FactPassword delivered
 	failures int
 	until    time.Time
 }
@@ -217,6 +218,7 @@ func (l *passwordLockout) observe(f server.Fact) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.checks++
 	if f.Err == nil {
 		l.failures = 0
 		return
@@ -253,8 +255,18 @@ func TestPasswordLockoutRecipe(t *testing.T) {
 		p := bacnet.CharacterString{Value: password}
 		return c.ReinitializeDevice(ctx, target, service.ReinitializeDeviceRequest{State: service.ReinitializedWarmstart, Password: &p})
 	}
-	for range 3 {
+	// The observer gets the facts on the server's delivery goroutine: a
+	// guess counts once its fact is delivered, so the test waits for it.
+	delivered := func(n int) func() bool {
+		return func() bool {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			return l.checks >= n
+		}
+	}
+	for i := range 3 {
 		remoteError(t, reinit("guess"), bacnet.ErrorClassSecurity, bacnet.ErrorCodePasswordFailure)
+		waitFor(t, delivered(i+1), "the password fact delivered")
 	}
 	remoteError(t, reinit("secret"), bacnet.ErrorClassSecurity, bacnet.ErrorCodePasswordFailure)
 	if reinitialized.Load() != 0 {

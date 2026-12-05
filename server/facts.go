@@ -104,20 +104,23 @@ func WithObserver(fn func(Fact)) Option {
 	}
 }
 
-// observe reports a fact to the observer, when there is one.
-func (s *Server) observe(f Fact) {
+// observe reports a fact to the observer, when there is one. It reports
+// false when there is one and the fact was dropped (the queue full, or the
+// server closing).
+func (s *Server) observe(f Fact) bool {
 	if s.cfg.observer != nil {
-		s.deliver(f)
+		return s.deliver(f)
 	}
+	return true
 }
 
-// deliver queues f for the observer on the delivery goroutine. It is
-// apart from observe so that a Fact escapes to the heap only when there is
-// an observer.
-func (s *Server) deliver(f Fact) {
+// deliver queues f for the observer on the delivery goroutine and reports
+// whether it was queued. It is apart from observe so that a Fact escapes to
+// the heap only when there is an observer.
+func (s *Server) deliver(f Fact) bool {
 	fn := s.cfg.observer
 	f.Request.Payload = nil
-	s.lane.Submit(func(lost uint64) {
+	return s.lane.Submit(func(lost uint64) {
 		f.LostBefore = lost
 		if r := s.deliveryCall(func() { fn(f) }); r.failed() {
 			s.diag.Report(callbackEvent("observer", r.how, r.stack, map[string]any{"fact": f.Kind.String()}))
