@@ -122,6 +122,15 @@ type UDPConfig struct {
 	// Interface limits local broadcasts to one interface by name; empty uses
 	// every broadcast-capable interface.
 	Interface string
+	// ReuseAddr sets SO_REUSEADDR before the socket is bound, so that it and
+	// other sockets that set it can share the port on different addresses:
+	// one on every address and one on a broadcast address, say, which then
+	// both receive the broadcasts to that address, while a unicast reaches
+	// only the socket bound to its address or to every address. Two sockets
+	// on the same address and port should not both set it: which of them a
+	// unicast reaches is then the system's choice. Unix only; elsewhere
+	// ListenUDP refuses it.
+	ReuseAddr bool
 }
 ```
 

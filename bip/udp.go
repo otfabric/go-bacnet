@@ -4,10 +4,12 @@ package bip
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -79,6 +81,15 @@ type UDPConfig struct {
 	// Interface limits local broadcasts to one interface by name; empty uses
 	// every broadcast-capable interface.
 	Interface string
+	// ReuseAddr sets SO_REUSEADDR before the socket is bound, so that it and
+	// other sockets that set it can share the port on different addresses:
+	// one on every address and one on a broadcast address, say, which then
+	// both receive the broadcasts to that address, while a unicast reaches
+	// only the socket bound to its address or to every address. Two sockets
+	// on the same address and port should not both set it: which of them a
+	// unicast reaches is then the system's choice. Unix only; elsewhere
+	// ListenUDP refuses it.
+	ReuseAddr bool
 }
 
 // ListenUDP opens a BACnet/IP UDP socket transport (IPv4, Annex J).
@@ -99,8 +110,18 @@ func listenUDP(cfg UDPConfig) (*udpTransport, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn, err := net.ListenUDP("udp4", addr)
-	if err != nil {
+	var conn *net.UDPConn
+	if cfg.ReuseAddr {
+		if !reuseAddrSupported {
+			return nil, fmt.Errorf("bip: ReuseAddr: %w", errors.ErrUnsupported)
+		}
+		lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error { return reuseAddr(c) }}
+		pc, err := lc.ListenPacket(context.Background(), "udp4", addr.String())
+		if err != nil {
+			return nil, err
+		}
+		conn = pc.(*net.UDPConn)
+	} else if conn, err = net.ListenUDP("udp4", addr); err != nil {
 		return nil, err
 	}
 	laddr := conn.LocalAddr().(*net.UDPAddr)

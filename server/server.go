@@ -114,7 +114,7 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 	tr := cfg.transport
 	if tr == nil {
 		var err error
-		tr, err = bip.ListenUDP(bip.UDPConfig{Port: cfg.port, LocalAddr: cfg.localAddr, Interface: cfg.iface})
+		tr, err = bip.ListenUDP(bip.UDPConfig{Port: cfg.port, LocalAddr: cfg.localAddr, Interface: cfg.iface, ReuseAddr: cfg.reuseAddr})
 		if err != nil {
 			return nil, err
 		}
