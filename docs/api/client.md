@@ -840,6 +840,14 @@ func (c *Client) SetEventNotificationHandler(h EventNotificationHandler)
 
 SetEventNotificationHandler installs or clears the inbound EventNotification handler. It may be called concurrently with reception.
 
+#### func (Client) SetUnsubscribedCOVHandler
+
+```go
+func (c *Client) SetUnsubscribedCOVHandler(h UnsubscribedCOVHandler)
+```
+
+SetUnsubscribedCOVHandler installs or clears the unsubscribed COV notification handler. It may be called concurrently with reception.
+
 #### func (Client) SetWhoAmIHandler
 
 ```go
@@ -1709,6 +1717,14 @@ func WithRegistryOptions(opts RegistryOptions) Option
 
 WithRegistryOptions configures device-observation retention bounds. Zero fields select package defaults (see RegistryOptions).
 
+#### func WithReuseAddr
+
+```go
+func WithReuseAddr() Option
+```
+
+WithReuseAddr binds the client's UDP socket with SO\_REUSEADDR (bip.UDPConfig.ReuseAddr), so that it can share its port with other sockets that set it on other addresses of the host, such as a socket on a broadcast address. Two sockets that set it on the same address and port share the unicasts in a way the system chooses: bind only one there. Unix only; elsewhere New fails. Unused with WithTransport.
+
 #### func WithSegmentWindow
 
 ```go
@@ -1734,6 +1750,14 @@ func WithTransport(t Transport) Option
 ```
 
 WithTransport runs the client on t instead of opening a UDP socket. The client takes ownership: Close closes t, and New closes it when construction fails.
+
+#### func WithUnsubscribedCOVHandler
+
+```go
+func WithUnsubscribedCOVHandler(h UnsubscribedCOVHandler) Option
+```
+
+WithUnsubscribedCOVHandler registers a handler for unsubscribed COV notifications (Clause 13.1.1), a device's restart notification among them (Clause 19.3). Nil disables the handler; without one they are ignored, as no subscription has process identifier 0.
 
 #### func WithWhoAmIHandler
 
@@ -2072,6 +2096,54 @@ func AdaptVirtual(t *virtual.Transport) Transport
 ```
 
 AdaptVirtual returns t as a client.Transport. virtual.Transport is internal; this helper is for in-module tests only.
+
+### type UnsubscribedCOVDelivery
+
+```go
+type UnsubscribedCOVDelivery struct {
+	Notification service.COVNotification
+	// Address is the sender's BACnet address: its network and station
+	// address behind a router, else its B/IP address on the local network.
+	Address bacnet.Address
+	// Origin is the B/IP node that sent the notification (the
+	// Forwarded-NPDU's origin when a BBMD forwarded it); Immediate is the
+	// node the datagram came from (a router or a BBMD, else Origin).
+	Origin    bip.Endpoint
+	Immediate bip.Endpoint
+	// LostBefore is the number of handler calls the client dropped, because
+	// their queue was full or the client was closed, just before this one
+	// (see Client.ObservationsDropped).
+	LostBefore uint64
+}
+```
+
+UnsubscribedCOVDelivery is an unsubscribed COV notification: an UnconfirmedCOVNotification whose 'Subscriber Process Identifier' is 0 (Clause 13.1.1), sent without a subscription. A device's restart notification is one (Clause 19.3): its 'Monitored Object Identifier' is the Device object, its 'Time Remaining' 0, and its values System\_Status, Time\_Of\_Device\_Restart and Last\_Restart\_Reason.
+
+#### func (UnsubscribedCOVDelivery) Restart
+
+```go
+func (d UnsubscribedCOVDelivery) Restart() bool
+```
+
+Restart reports whether the notification is a device restart notification (Clause 19.3): the Device object monitored, process identifier 0.
+
+#### func (UnsubscribedCOVDelivery) Target
+
+```go
+func (d UnsubscribedCOVDelivery) Target() Target
+```
+
+Target addresses the sender over the path its notification came on, as DeviceObservation.Target does.
+
+### type UnsubscribedCOVHandler
+
+```go
+type UnsubscribedCOVHandler func(UnsubscribedCOVDelivery)
+```
+
+UnsubscribedCOVHandler receives unsubscribed COV notifications.
+
+The handler runs on a goroutine of its own, never on the receive loop, queued together with the EventNotification and Who-Am-I handlers' calls (see EventNotificationHandler for the bound, the order and LostBefore). A handler that blocks delays only the calls queued behind it; it may call the Client's methods, Close included. Handler panics are recovered and reported.
 
 ### type WPMBatchOptions
 

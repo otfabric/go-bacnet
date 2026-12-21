@@ -74,11 +74,12 @@ type Client struct {
 	seg     *segmentReceiver
 	objReg  *objectRegistry
 
-	eventMu         sync.Mutex
-	eventHandler    EventNotificationHandler
-	whoAmIHandler   WhoAmIHandler
-	eventStream     *eventStream
-	eventDispatcher *eventDispatcher
+	eventMu                sync.Mutex
+	eventHandler           EventNotificationHandler
+	whoAmIHandler          WhoAmIHandler
+	unsubscribedCOVHandler UnsubscribedCOVHandler
+	eventStream            *eventStream
+	eventDispatcher        *eventDispatcher
 
 	auditMu     sync.Mutex
 	auditStream *auditStream
@@ -144,24 +145,25 @@ func New(opts ...Option) (*Client, error) {
 	}
 
 	c := &Client{
-		cfg:           cfg,
-		tr:            tr,
-		reg:           newRegistry(cfg.diag, cfg.clock, cfg.registry),
-		tx:            newTxManager(cfg.maxTransactions, cfg.clock.Now),
-		clock:         cfg.clock,
-		diag:          cfg.diag,
-		limits:        cfg.limits,
-		closeCh:       make(chan struct{}),
-		gr:            gr,
-		routers:       newRouterCache(),
-		subs:          newSubscriptionManager(cfg.diag),
-		seg:           newSegmentReceiver(cfg.limits, cfg.diag, cfg.clock, cfg.segmentTimeout, cfg.segmentReceiveWindow),
-		objReg:        newObjectRegistry(cfg.diag, cfg.clock, cfg.registry),
-		eventHandler:  cfg.eventHandler,
-		whoAmIHandler: cfg.whoAmIHandler,
-		obs:           obs,
-		handlers:      lane.New(lane.DefaultLimit, nil),
-		decisions:     lane.New(maxPendingDecisions, nil),
+		cfg:                    cfg,
+		tr:                     tr,
+		reg:                    newRegistry(cfg.diag, cfg.clock, cfg.registry),
+		tx:                     newTxManager(cfg.maxTransactions, cfg.clock.Now),
+		clock:                  cfg.clock,
+		diag:                   cfg.diag,
+		limits:                 cfg.limits,
+		closeCh:                make(chan struct{}),
+		gr:                     gr,
+		routers:                newRouterCache(),
+		subs:                   newSubscriptionManager(cfg.diag),
+		seg:                    newSegmentReceiver(cfg.limits, cfg.diag, cfg.clock, cfg.segmentTimeout, cfg.segmentReceiveWindow),
+		objReg:                 newObjectRegistry(cfg.diag, cfg.clock, cfg.registry),
+		eventHandler:           cfg.eventHandler,
+		whoAmIHandler:          cfg.whoAmIHandler,
+		unsubscribedCOVHandler: cfg.unsubscribedCOVHandler,
+		obs:                    obs,
+		handlers:               lane.New(lane.DefaultLimit, nil),
+		decisions:              lane.New(maxPendingDecisions, nil),
 	}
 	gr.Go(c.obs.Run)
 	gr.Go(c.handlers.Run)

@@ -19,6 +19,7 @@ type Option func(*config)
 type config struct {
 	iface                    string
 	localAddr                string // host:port bind
+	reuseAddr                bool
 	port                     int
 	limits                   bacnet.DecodeLimits
 	advertisedMaxAPDU        uint16 // 0 = use limits.MaxAPDUSize
@@ -39,6 +40,7 @@ type config struct {
 	networkManagementEnabled bool
 	eventHandler             EventNotificationHandler
 	whoAmIHandler            WhoAmIHandler
+	unsubscribedCOVHandler   UnsubscribedCOVHandler
 	eventDispatcher          *EventDispatcherConfig
 	logger                   *slog.Logger
 	diagFn                   func(Diagnostic)
@@ -155,6 +157,16 @@ func WithInterface(name string) Option {
 // requests but not for peers that answer Who-Is by broadcast to 47808.
 func WithLocalAddr(addr string) Option {
 	return func(c *config) { c.localAddr = addr }
+}
+
+// WithReuseAddr binds the client's UDP socket with SO_REUSEADDR
+// (bip.UDPConfig.ReuseAddr), so that it can share its port with other
+// sockets that set it on other addresses of the host, such as a socket on a
+// broadcast address. Two sockets that set it on the same address and port
+// share the unicasts in a way the system chooses: bind only one there.
+// Unix only; elsewhere New fails. Unused with WithTransport.
+func WithReuseAddr() Option {
+	return func(c *config) { c.reuseAddr = true }
 }
 
 // WithPort sets the BACnet/IP UDP port the client binds and broadcasts to

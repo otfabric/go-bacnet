@@ -110,7 +110,10 @@ defer c.Close()
 
 - One `Client` is one local BACnet/IP data-link endpoint: one UDP socket,
   bound to port 47808 on all interfaces unless `WithPort` / `WithLocalAddr`
-  say otherwise.
+  say otherwise. `WithReuseAddr` binds it with SO_REUSEADDR (Unix), so that
+  it shares the port with other sockets that set it on other addresses of the
+  host, such as a socket on a broadcast address; two that set it on the same
+  address and port share the unicasts as the system chooses.
 - `New` performs I/O: it validates the options (`ErrInvalidConfig`), opens
   the socket and starts the receive loop and, with `WithForeignDevice`, the
   registration loop. It does not wait for the registration; see
@@ -381,7 +384,7 @@ identify a device known only by address. Not every stack implements it.
 
 No application code runs on the client's receive loop: it queues each
 callback without waiting and reads on. Without a dispatcher the
-`WithEventNotificationHandler` and `WithWhoAmIHandler` calls share one
+`WithEventNotificationHandler`, `WithWhoAmIHandler` and `WithUnsubscribedCOVHandler` calls share one
 queue of 256, delivered one at a time in arrival order; a call that does not
 fit, or that arrives once the client is closed, is dropped, counted
 (`Client.ObservationsDropped`) and reported (`queue_drop`), and the next
@@ -397,7 +400,7 @@ The contract of the client's callbacks:
 
 | Callback | Goroutine | Calls it may make | `Close` |
 |---|---|---|---|
-| `EventNotificationHandler`, `WhoAmIHandler` (no dispatcher) | a goroutine of their own, from a queue of 256 they share; one at a time, in arrival order; what does not fit is dropped and counted (`ObservationsDropped`, `LostBefore`) | any method, `Close` included | queued calls are delivered within the close timeout, the rest discarded and counted; a running one is abandoned past the bound |
+| `EventNotificationHandler`, `WhoAmIHandler`, `UnsubscribedCOVHandler` (no dispatcher) | a goroutine of their own, from a queue of 256 they share; one at a time, in arrival order; what does not fit is dropped and counted (`ObservationsDropped`, `LostBefore`) | any method, `Close` included | queued calls are delivered within the close timeout, the rest discarded and counted; a running one is abandoned past the bound |
 | `EventDispatcherConfig.Handler` | one of `Workers` goroutines; up to `Workers` at once | any method, `Close` included | queued deliveries are delivered within the close timeout, the rest discarded and counted; a running one is abandoned past the bound |
 | `Authorizer` | a goroutine of its own, from a queue of 64 indications; one at a time, in arrival order; its context ends at the APDU timeout counted from the indication's arrival, and at `Close`; a late allow is refused, an indication whose time ran out in the queue is refused without asking, one that does not fit is refused (`ErrDecisionQueueFull`) | any method, `Close` included | the waiting indications are discarded and counted; a running decision is abandoned past the bound |
 | observer (`FactDecided`), diagnostic function, logger handler | a goroutine of their own, from a queue of 256 they share; one at a time, in order; what does not fit is dropped and counted (`ObservationsDropped`, `LostBefore`) | any method, `Close` included | queued calls are delivered within the close timeout, the rest discarded and counted; a running one is abandoned past the bound; what is reported after `Close` is dropped and counted |
@@ -509,6 +512,18 @@ an indication whose time ran out in the queue is refused without asking
 `Indication.Address` and `Origin` are claimed by the sender or a
 BBMD, `Immediate` is the datagram's source; `WithObserver` receives each
 decision as a `client.Fact`, queued with the diagnostics.
+
+An unsubscribed COV notification (an UnconfirmedCOVNotification with
+'Subscriber Process Identifier' 0, Clause 13.1.1) reaches the handler of
+`WithUnsubscribedCOVHandler` / `SetUnsubscribedCOVHandler` with the path it
+came on; without a handler it is ignored, as no subscription has process
+identifier 0. A device's restart notification is one (Clause 19.3: the Device
+object monitored, Time Remaining 0, and System_Status, Time_Of_Device_Restart
+and Last_Restart_Reason): `UnsubscribedCOVDelivery.Restart()` reports it. It
+is sent to the recipients of the device's Restart_Notification_Recipients,
+by default a broadcast on the local network (Clause 12.11.42), which reaches
+a client bound to the network's BACnet port. The handler runs as the
+Who-Am-I handler does, below.
 
 A Who-Am-I (an unconfirmed request from a device that has no identity yet)
 reaches the handler of `WithWhoAmIHandler` / `SetWhoAmIHandler` with the
@@ -677,6 +692,7 @@ _ = av.SetPresentValue(bacnet.RealValue(22)) // COV subscribers are notified
 | Option | Default | Meaning |
 |---|---|---|
 | `WithTransport`, `WithLocalAddr`, `WithPort`, `WithInterface` | UDP 47808 | Endpoint; the server owns an injected transport |
+| `WithReuseAddr` | off | SO_REUSEADDR on the server's socket (Unix), as the client's `WithReuseAddr` |
 | `WithWorkers(workers, queue)` | 4, 64 | Bounded handler pool; a full queue gives Abort out-of-resources |
 | `WithSourceWorkers(n)` | workers/8, at least 1 | How many workers run one source's requests at a time; its other requests wait |
 | `WithMaxAPDU` | 1476 | Max_APDU_Length_Accepted |
