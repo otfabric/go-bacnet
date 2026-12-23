@@ -38,14 +38,11 @@ func TestWithDiagnosticFunc(t *testing.T) {
 
 	// Malformed BVLC triggers a diagnostic.
 	tr.Inject(virtual.InboundPacket{Data: []byte{0x01}, ImmediatePeer: bip.Endpoint{}, ReceivedAt: clk.Now()})
-	time.Sleep(20 * time.Millisecond)
-
-	mu.Lock()
-	n := len(got)
-	mu.Unlock()
-	if n == 0 {
-		t.Fatal("expected diagnostic callback")
-	}
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(got) > 0
+	})
 }
 
 func TestWithDecodeLimitsApplied(t *testing.T) {

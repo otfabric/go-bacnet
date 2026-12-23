@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/apdu"
@@ -51,14 +50,11 @@ func TestInboundIPv6PeerDoesNotPanic(t *testing.T) {
 		ImmediatePeer: v6,
 		ReceivedAt:    env.Clk.Now(),
 	})
-	time.Sleep(20 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	found := slices.Contains(kinds, string(diag.KindBVLC))
-	if !found {
-		t.Fatalf("expected BVLC diagnostic, got %#v", kinds)
-	}
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Contains(kinds, string(diag.KindBVLC))
+	})
 	if len(env.Client.Devices()) != 0 {
 		t.Fatal("IPv6 peer must not create observations")
 	}
@@ -102,15 +98,13 @@ func TestInboundDBTNIgnored(t *testing.T) {
 		ImmediatePeer: env.Peer,
 		ReceivedAt:    env.Clk.Now(),
 	})
-	time.Sleep(20 * time.Millisecond)
+	waitUntil(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Contains(kinds, string(diag.KindBVLC))
+	})
 
 	if len(env.Client.Devices()) != 0 {
 		t.Fatalf("DBTN must not populate registry: %#v", env.Client.Devices())
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	found := slices.Contains(kinds, string(diag.KindBVLC))
-	if !found {
-		t.Fatalf("expected BVLC diagnostic for inbound DBTN, got %#v", kinds)
 	}
 }

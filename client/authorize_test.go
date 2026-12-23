@@ -307,6 +307,8 @@ func TestAuthorizerFailuresRefuse(t *testing.T) {
 			if d := env.Client.Devices(); d[0].Instance != 8 {
 				t.Fatalf("devices %+v", d)
 			}
+			// The fact of the second decision follows the device's entry.
+			waitUntil(t, func() bool { _, facts := log.snapshot(); return len(facts) >= 2 })
 			_, facts := log.snapshot()
 			if len(facts) != 2 || !errors.Is(facts[0].Err, tc.want) || facts[1].Err != nil {
 				t.Fatalf("facts %+v", facts)
@@ -334,9 +336,7 @@ func TestApplicationCallbacksCannotStopTheClient(t *testing.T) {
 		injectBroadcastNPDU(t, env.ClientTr, env.Peer, time.Now(), whoAmIRequest(t))
 		injectBroadcastNPDU(t, env.ClientTr, env.Peer, time.Now(), iAmAPDU(t, 9))
 		waitUntil(t, func() bool { return len(env.Client.Devices()) == 1 })
-		if diags.Load() == 0 {
-			t.Fatal("no diagnostic")
-		}
+		waitUntil(t, func() bool { return diags.Load() > 0 })
 
 		var handled atomic.Int64
 		d := newVirtualPair(t, WithEventDispatcher(EventDispatcherConfig{Workers: 1, BufferSize: 4, Handler: func(EventNotificationDelivery) {
