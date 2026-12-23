@@ -23,9 +23,10 @@ type BBMD interface {
 	// HandleBVLC processes one inbound BVLC message that is not a plain
 	// Original-Unicast-NPDU. It returns deliver true when the NPDU it carries
 	// must also be processed by the local device, with the address of the
-	// node that originated it.
+	// node that originated it. ctx ends at the call's deadline and when it
+	// returned; see WithBBMD for a call that takes longer.
 	HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoint, send func(context.Context, bip.OutboundPacket) error) (deliver bool, origin bip.Endpoint)
-	// LocalBroadcast is called when the local device sends a local
+	// LocalBroadcast is called when the local device has sent a local
 	// broadcast, so that the BBMD forwards it to its peers and foreign
 	// devices (Annex J.4.5).
 	LocalBroadcast(ctx context.Context, npdu []byte, send func(context.Context, bip.OutboundPacket) error)

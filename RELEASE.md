@@ -1,5 +1,35 @@
 # go-bacnet Releases
 
+## v0.27.0
+
+**Date:** 2026-12-23
+**Previous release:** v0.26.0
+
+Requires **Go 1.26+**. Interop pins unchanged. A minor release that bounds the last of the application's code the server waited for without limit: an application's own BBMD (`server.BBMD`, `WithBBMD`). Servers without a BBMD and servers with the library's `bbmd.BBMD` need no change. The exported API is unchanged. `scws` is unchanged and needs no release.
+
+Consumers in otfabric: **bacnetctl** and **bacnet-interop `own/go-bacnet`** pass no BBMD of their own. Neither needs a code change.
+
+### Breaking
+
+- **The server waits for a call into the BBMD until the APDU timeout, and 100 ms, at most.** Up to v0.26.0 the link goroutine waited for `HandleBVLC` until it returned, and the link-layer work of every other source with it: registrations, BBMD functions, I-Am-Router-To-Network messages and route decisions. A worker, the event engine or the caller of `IAm` waited for `LocalBroadcast` in the same way. Now:
+  - The call runs on a goroutine of its own, and its context ends at the APDU timeout, at `Close` and when the call returned. `HandleBVLC` got a context that ended at `Close` only.
+  - What a call that took longer returns is not used, and what it sends afterwards is refused. Its message is dropped; a function that has a NAK is answered with it, unless the BBMD had already answered. So is one whose call panicked or called `runtime.Goexit`, which up to v0.26.0 got no answer.
+  - It is counted in `Abandoned` until it returns, and reported as a `callback` diagnostic (`BBMD.HandleBVLC`, `BBMD.LocalBroadcast`). Until then the BBMD gets no message of the same source, and at 64 such calls none at all. After a `LocalBroadcast` that has not returned, the device's broadcasts reach the local network only.
+  - These calls are counted apart from the hooks and decisions, so a hook that does not return for a peer BBMD's address does not stop its broadcasts.
+
+  Who notices: an application whose own BBMD takes longer than the APDU timeout, or keeps the context of `HandleBVLC` for a goroutine that outlives the call. Migration: [docs/upgrading.md](docs/upgrading.md#v0260-to-v0270).
+- **A broadcast of the device is sent on the local network before the BBMD forwards it.** Up to v0.26.0 `LocalBroadcast` was called first, and a slow one delayed the broadcast.
+
+### Fixed
+
+- A Who-Is-Router-To-Network that a received NPDU causes no longer runs the BBMD's `LocalBroadcast` on the receive loop. It is queued for the link goroutine, and dropped with `ErrLinkBusy` when that queue is full.
+
+### Tests
+
+`server/bbmdcall_internal_test.go`. Fail at v0.26.0: `TestSlowBBMDLeavesOtherSourcesServed`, `TestStuckBBMDCallCostsItsSourceOnly`, `TestBBMDMessageGetsOneAnswer`, `TestStuckLocalBroadcast`, `TestRouterQuestionLeavesTheReceiveLoop`. Guard the new code: `TestBBMDSendOutlivesACallInTime`, `TestBBMDBesideAStuckHookAndClose`.
+
+---
+
 ## v0.26.0
 
 **Date:** 2026-12-23

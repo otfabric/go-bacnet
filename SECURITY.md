@@ -108,7 +108,9 @@ reassembled and segmented replies being sent, in total and per origin
 `Authorizer` of BVLC functions and network layer messages and the route
 decision (64 datagrams, of which one source, an IPv4 address whatever the
 port, holds at most 8, queued or running, so that it takes 8 sources to
-fill it, the sources' work taken in turn; [API.md](API.md#hooks)), and the decode limits below
+fill it, the sources' work taken in turn, each call of the application's
+code there bounded by the APDU timeout and 100 ms, the BBMD's included;
+[API.md](API.md#hooks)), and the decode limits below
 (`WithDecodeLimits`). The source of the link goroutine's share is the
 datagram's UDP source address, which a sender on the path or one that
 forges source addresses chooses: the share binds the senders that do not

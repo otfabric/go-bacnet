@@ -99,7 +99,7 @@ RequestIDOf returns the ID (Request.ID) of the request whose context ctx is, as 
 ```go
 type Abandonment struct {
 	// Running counts the executions of the application's code that Close,
-	// or a request's deadline (Hooks, Authorizer, objects), stopped the server
+	// or a request's deadline (Hooks, Authorizer, objects, BBMD), stopped the server
 	// waiting for and that have not returned yet.
 	Running int
 	// Total counts the executions the server stopped waiting for, returned
@@ -112,7 +112,7 @@ type Abandonment struct {
 }
 ```
 
-Abandonment is what Close left behind (Server.Abandoned), and the hooks, decisions and calls of objects the server stopped waiting for at their deadline.
+Abandonment is what Close left behind (Server.Abandoned), and the hooks, decisions and calls of objects and of the BBMD the server stopped waiting for at their deadline.
 
 ### type Authorizer
 
@@ -139,9 +139,10 @@ type BBMD interface {
 	// HandleBVLC processes one inbound BVLC message that is not a plain
 	// Original-Unicast-NPDU. It returns deliver true when the NPDU it carries
 	// must also be processed by the local device, with the address of the
-	// node that originated it.
+	// node that originated it. ctx ends at the call's deadline and when it
+	// returned; see WithBBMD for a call that takes longer.
 	HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoint, send func(context.Context, bip.OutboundPacket) error) (deliver bool, origin bip.Endpoint)
-	// LocalBroadcast is called when the local device sends a local
+	// LocalBroadcast is called when the local device has sent a local
 	// broadcast, so that the BBMD forwards it to its peers and foreign
 	// devices (Annex J.4.5).
 	LocalBroadcast(ctx context.Context, npdu []byte, send func(context.Context, bip.OutboundPacket) error)
@@ -310,7 +311,11 @@ WithAuthorizer installs the application's decision point (see Authorizer). Witho
 func WithBBMD(b BBMD) Option
 ```
 
-WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the server's link goroutine, the sources in turn (see Authorizer), and not on the receive loop; a broadcast it delivers is served from there. With the link goroutine held and its queue full, or the sender's address holding its share of it, a BVLC function that has a NAK is answered with it and a broadcast is dropped (see Authorizer). The contexts the server hands to HandleBVLC and LocalBroadcast carry its delivery queue: a BBMD of package bbmd queues the facts for its Observe there, for the delivery goroutine (ObservationQueue), and never calls Observe itself.
+WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the server's link goroutine, the sources in turn (see Authorizer), and not on the receive loop; a broadcast it delivers is served from there.
+
+Each call of the BBMD runs on a goroutine of its own, which the link goroutine, or whoever sends a broadcast of the local device, waits for: the call's context ends at the APDU timeout (WithTransactionOptions) and at Close, and when the call returned, and the server waits 100 ms longer at most. What a call that took longer returns is not used, and once the server has gone on its send sends nothing more. The message is dropped, and a function that has a NAK is answered with it unless the BBMD already answered the sender; so is one whose call panicked or called runtime.Goexit. A call that has not returned by then is counted in Server.Abandoned until it does and reported as a callback diagnostic. Until it returns, HandleBVLC is not called for messages of the same source, which are refused in the same way, and at most 64 such calls are left running; after a LocalBroadcast it is LocalBroadcast that is not called, and the device's broadcasts reach the local network only. A BBMD that needs longer goes on with a goroutine and a context of its own: the send of a call that returned in time keeps working.
+
+With the link goroutine held and its queue full, or the sender's address holding its share of it, a BVLC function that has a NAK is answered with it and a broadcast is dropped (see Authorizer). The contexts the server hands to HandleBVLC and LocalBroadcast carry its delivery queue: a BBMD of package bbmd queues the facts for its Observe there, for the delivery goroutine (ObservationQueue), and never calls Observe itself.
 
 #### func WithCOVLimits
 
@@ -684,6 +689,9 @@ type Server struct {
 	// overrun counts the hooks and decisions the server stopped waiting
 	// for at their bound, by source (callBounded).
 
+	// bbmdCalls and bbmdLocal count the same for the BBMD's HandleBVLC, by
+	// source, and LocalBroadcast (callBBMD).
+
 	// objCalls counts the same for the calls into the application's
 	// objects, by source and object (objectCalls).
 
@@ -721,7 +729,7 @@ New starts a server for dev. It opens a UDP socket unless WithTransport is given
 func (s *Server) Abandoned() Abandonment
 ```
 
-Abandoned reports what Close left behind, and the hooks, decisions and calls of objects the server stopped waiting for at their deadline (see Hooks). It is zero until the server went on without some of the application's code.
+Abandoned reports what Close left behind, and the hooks, decisions and calls of objects and of the BBMD the server stopped waiting for at their deadline (see Hooks and WithBBMD). It is zero until the server went on without some of the application's code.
 
 #### func (Server) CancelSubscriptions
 

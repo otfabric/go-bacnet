@@ -352,11 +352,11 @@ func (s *Server) Close() error {
 }
 
 // Abandonment is what Close left behind (Server.Abandoned), and the hooks,
-// decisions and calls of objects the server stopped waiting for at their
-// deadline.
+// decisions and calls of objects and of the BBMD the server stopped waiting
+// for at their deadline.
 type Abandonment struct {
 	// Running counts the executions of the application's code that Close,
-	// or a request's deadline (Hooks, Authorizer, objects), stopped the server
+	// or a request's deadline (Hooks, Authorizer, objects, BBMD), stopped the server
 	// waiting for and that have not returned yet.
 	Running int
 	// Total counts the executions the server stopped waiting for, returned
@@ -369,9 +369,8 @@ type Abandonment struct {
 }
 
 // Abandoned reports what Close left behind, and the hooks, decisions and
-// calls of objects the server stopped waiting for at their deadline (see
-// Hooks). It is zero
-// until the server went on without some of the application's code.
+// calls of objects and of the BBMD the server stopped waiting for at their
+// deadline (see Hooks and WithBBMD). It is zero until the server went on without some of the application's code.
 func (s *Server) Abandoned() Abandonment {
 	running, total, discarded := s.gr.Abandonment()
 	return Abandonment{Running: running, Total: total, Discarded: discarded}

@@ -4,6 +4,39 @@ What an application changes when it moves to a release with `### Breaking`
 notes in [RELEASE.md](../RELEASE.md). Releases without such notes need no
 change.
 
+## v0.26.0 to v0.27.0
+
+### Calls into an application's own BBMD are bounded
+
+This concerns only applications that pass their own `server.BBMD` to
+`WithBBMD`. `bbmd.BBMD` needs no change.
+
+The context of `HandleBVLC` now ends at the APDU timeout and when the call
+returns; up to v0.26.0 it ended at `Close`. The server goes on 100 ms after
+the timeout: the message is then dropped, or answered with its NAK, and the
+call's `send` returns an error that matches `context.DeadlineExceeded`.
+Until the call returns, `HandleBVLC` is not called for the same source.
+
+A BBMD that asks another service or writes to storage answers from memory,
+or does that work on a goroutine of its own. Such a goroutine takes a
+context of its own, not the call's:
+
+```go
+// Before: the context lasted until Close.
+go func() { b.store(ctx, from); _ = send(ctx, ack) }()
+
+// After: the call's context ends when HandleBVLC returns.
+go func() {
+	ctx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
+	defer cancel()
+	b.store(ctx, from)
+	_ = send(ctx, ack)
+}()
+```
+
+`LocalBroadcast` is called after the server sent the broadcast on the local
+network, not before, and is bounded in the same way.
+
 ## v0.25.0 to v0.26.0
 
 ### Facts and diagnostics have a queue and a goroutine each
