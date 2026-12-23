@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -60,6 +61,17 @@ func TestServerAuthorizer(t *testing.T) {
 		}
 		if _, err := c.ReadProperty(ctx, serverTarget(s), av1, bacnet.PropertyReference{Identifier: bacnet.PropertyPresentValue}); err != nil {
 			t.Fatal(err)
+		}
+	}
+	// The facts come on a goroutine of their own: wait for the last decision.
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		mu.Lock()
+		last := len(hookIDs) == 0 || slices.ContainsFunc(facts, func(f server.Fact) bool {
+			return f.Kind == server.FactDecided && f.Request.ID == hookIDs[len(hookIDs)-1]
+		})
+		mu.Unlock()
+		if last {
+			break
 		}
 	}
 	mu.Lock()
