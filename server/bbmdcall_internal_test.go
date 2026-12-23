@@ -409,7 +409,9 @@ func TestCloseDuringIAm(t *testing.T) {
 		if took := time.Since(start); took != closeTimeout {
 			t.Errorf("Close took %v, want %v", took, closeTimeout)
 		}
-		_ = <-done
+		if err := <-done; err != nil && !errors.Is(err, bacnet.ErrClosed) {
+			t.Errorf("IAm during Close: %v", err)
+		}
 		idle() // the server's goroutine that waited has ended
 		if a := h.s.Abandoned(); a.Running != 1 {
 			t.Errorf("abandoned %+v, want 1 running", a)
