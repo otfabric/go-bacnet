@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/otfabric/go-bacnet"
+	"github.com/otfabric/go-bacnet/internal/clock"
 	"github.com/otfabric/go-bacnet/internal/diag"
 )
 
@@ -27,7 +28,16 @@ const overrunLimit = 64
 // none of that code for its requests: they are refused without it
 // (skipped), so that code that does not return holds one goroutine per
 // source at most, and overrunLimit in all.
+//
+// The calls into the BBMD are counted apart (Server.bbmdCalls and
+// bbmdLocal), so that a hook that does not return for a peer BBMD's source
+// does not stop the forwarding of its broadcasts, nor the reverse.
 type overruns struct {
+	limit int // overrunLimit, or localOverrunLimit
+	// left and refused are the diagnostics of a call that overran and of
+	// the calls not made since.
+	left, refused string
+
 	mu sync.Mutex
 	by map[netip.Prefix]int
 	n  int
@@ -43,7 +53,7 @@ type overruns struct {
 func (o *overruns) admit(src netip.Prefix) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.n < overrunLimit && (!src.IsValid() || o.by[src] == 0) {
+	if o.n < o.limit && (!src.IsValid() || o.by[src] == 0) {
 		return true
 	}
 	o.skipped++
@@ -76,23 +86,30 @@ const (
 // (Abandoned, and in overruns until it returns) and reported as a callback
 // diagnostic; until it returns, the code is not called for src's requests
 // (callSkipped).
-func (s *Server) callBounded(bound <-chan struct{}, src netip.Prefix, name string, fields map[string]any, fn func()) callOutcome {
-	if !s.overrun.admit(src) {
+//
+// o counts the overruns of this kind of code. inside reports that the
+// caller is a goroutine of the server within guard; it is false for the
+// application's own (IAm).
+func (s *Server) callBounded(o *overruns, inside bool, bound <-chan struct{}, src netip.Prefix, name string, fields map[string]any, fn func()) callOutcome {
+	if !o.admit(src) {
 		return callSkipped
 	}
 	// state: 0 while fn runs, 1 once it returned, 2 once the server went on
 	// without it, counted in overruns until it returns.
 	var state atomic.Int32
-	// Called within guard: the goroutine is inside the group's Inline.
-	r := s.gr.CallInlineWithin(bound, func() {
+	call := s.gr.CallWithin
+	if inside {
+		call = s.gr.CallInlineWithin // guard put the goroutine inside Inline
+	}
+	r := call(bound, func() {
 		defer func() {
 			if state.Swap(1) == 2 {
-				s.overrun.mu.Lock()
-				s.overrun.n--
-				if s.overrun.by[src]--; s.overrun.by[src] <= 0 {
-					delete(s.overrun.by, src)
+				o.mu.Lock()
+				o.n--
+				if o.by[src]--; o.by[src] <= 0 {
+					delete(o.by, src)
 				}
-				s.overrun.mu.Unlock()
+				o.mu.Unlock()
 			}
 		}()
 		fn()
@@ -106,16 +123,16 @@ func (s *Server) callBounded(bound <-chan struct{}, src netip.Prefix, name strin
 	case s.gr.Abandoning():
 		return callClosed
 	}
-	s.overrun.mu.Lock()
+	o.mu.Lock()
 	if state.CompareAndSwap(0, 2) {
-		s.overrun.n++
-		if s.overrun.by == nil {
-			s.overrun.by = make(map[netip.Prefix]int)
+		o.n++
+		if o.by == nil {
+			o.by = make(map[netip.Prefix]int)
 		}
-		s.overrun.by[src]++
+		o.by[src]++
 	}
-	s.overrun.mu.Unlock()
-	n := s.overrun.total.Add(1)
+	o.mu.Unlock()
+	n := o.total.Add(1)
 	f := map[string]any{"callback": name, "overrun": n}
 	if src.IsValid() {
 		f["source"] = src.String()
@@ -123,15 +140,20 @@ func (s *Server) callBounded(bound <-chan struct{}, src netip.Prefix, name strin
 	for k, v := range fields {
 		f[k] = v
 	}
-	s.report(diag.KindCallback, name+" did not return by the request's deadline: the server asks none of the application's code for its source until it does", f)
+	s.report(diag.KindCallback, name+o.left, f)
 	return callOverrun
 }
 
 // reportSkipped reports the calls of the application's code not made since
-// the last report (overruns), as one callback diagnostic. It runs on the
+// the last report (overruns), as one callback diagnostic of each kind. It runs on the
 // expiry goroutine, once a second, as reportShare does.
 func (s *Server) reportSkipped() {
-	o := &s.overrun
+	for _, o := range []*overruns{&s.overrun, &s.bbmdCalls, &s.bbmdLocal} {
+		s.reportSkippedOf(o)
+	}
+}
+
+func (s *Server) reportSkippedOf(o *overruns) {
 	o.mu.Lock()
 	n, last, total := o.skipped-o.reported, o.last, o.skipped
 	o.reported = o.skipped
@@ -143,7 +165,7 @@ func (s *Server) reportSkipped() {
 	if last.IsValid() {
 		f["last_source"] = last.String()
 	}
-	s.report(diag.KindCallback, "requests refused without the application's code: an earlier call for their source did not return by its deadline", f)
+	s.report(diag.KindCallback, o.refused, f)
 }
 
 // overrunGrace is how long past the deadline of its context the server
@@ -159,6 +181,16 @@ func boundOf(ctx context.Context) (context.Context, context.CancelFunc) {
 		return context.WithDeadline(context.Background(), d.Add(overrunGrace))
 	}
 	return context.WithCancel(context.Background())
+}
+
+// callBound returns the context whose end bounds the server's wait for
+// code whose context ctx has the APDU timeout from now: overrunGrace after
+// it, on the context package's clock and on the server's. Close does not
+// end it: it abandons the code itself.
+func (s *Server) callBound(ctx context.Context) (context.Context, context.CancelFunc) {
+	bound, release := boundOf(ctx)
+	bound, stop := clock.ContextWithTimeout(bound, s.clock, s.cfg.apduTimeout+overrunGrace)
+	return bound, func() { stop(); release() }
 }
 
 // requestSource is the source (sourceOf) of the request whose context ctx
@@ -233,7 +265,7 @@ func (s *Server) hook(ctx context.Context, name string, fn func(ctx context.Cont
 		fields["request_id"] = id
 	}
 	var err error
-	switch s.callBounded(bound.Done(), requestSource(ctx), name, fields, func() { err = fn(ctx) }) {
+	switch s.callBounded(&s.overrun, true, bound.Done(), requestSource(ctx), name, fields, func() { err = fn(ctx) }) {
 	case callReturned:
 		return err
 	case callFailed:

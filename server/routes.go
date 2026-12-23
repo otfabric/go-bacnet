@@ -204,7 +204,21 @@ func (s *Server) learnRoute(network uint16, source bacnet.Address, p peer, annou
 		s.report(diag.KindRegistryEviction, "route dropped for a newer one: table full", map[string]any{"network": l.network, "limit": s.routes.limit})
 	}
 	if l.recheck && s.routes.ask(network, s.clock.Now(), s.routes.recheck) {
+		s.askRouter(network, p, onLink)
+	}
+}
+
+// askRouter is whoIsRouter for a route an NPDU from p revealed. With a
+// BBMD, whose LocalBroadcast is the application's code, it runs on the link
+// goroutine, not on the receive loop; with that queue full the question is
+// dropped, reported, and asked again as routeTable.ask allows.
+func (s *Server) askRouter(network uint16, p peer, onLink bool) {
+	if s.cfg.bbmd == nil || onLink {
 		s.whoIsRouter(network)
+		return
+	}
+	if queued, overShare := s.toLink(p.immediate, func() { s.whoIsRouter(network) }); !queued {
+		s.linkBusy("Who-Is-Router-To-Network", Request{Kind: RequestRoute, Network: network, Requester: Requester{Endpoint: p.origin, Via: p.immediate}, Broadcast: p.broadcast}, overShare)
 	}
 }
 
@@ -226,10 +240,8 @@ func (s *Server) whoIsRouter(network uint16) {
 	}
 	ctx, cancel := clock.ContextWithTimeout(s.ctx, s.clock, s.cfg.apduTimeout)
 	defer cancel()
-	if s.cfg.bbmd != nil {
-		s.cfg.bbmd.LocalBroadcast(ctx, raw, s.sendPacket)
-	}
 	_ = s.sendPacket(ctx, bip.OutboundPacket{Data: frame, Broadcast: true})
+	s.forwardLocal(true, raw)
 }
 
 // WithRouteDecision installs a decision point for the server's router

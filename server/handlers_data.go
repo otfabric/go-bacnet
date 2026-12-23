@@ -256,7 +256,7 @@ func (s *Server) whoIs(_ context.Context, req *apdu.UnconfirmedRequest, p peer) 
 	if r.LowLimit != nil && r.HighLimit != nil && (inst < *r.LowLimit || inst > *r.HighLimit) {
 		return
 	}
-	_ = s.sendIAm(&p)
+	_ = s.sendIAm(&p, true)
 }
 
 // IAm broadcasts an I-Am for the device (at start-up, for example). It is
@@ -270,10 +270,11 @@ func (s *Server) IAm() error {
 	if !s.dcc.mayInitiate(s.clock.Now()) {
 		return nil
 	}
-	return s.sendIAm(nil)
+	return s.sendIAm(nil, false)
 }
 
-func (s *Server) sendIAm(p *peer) error {
+// sendIAm answers p, or broadcasts when it is nil; inside is forwardLocal's.
+func (s *Server) sendIAm(p *peer, inside bool) error {
 	seg := uint8(3)
 	if s.cfg.segmentation {
 		seg = 0
@@ -288,7 +289,7 @@ func (s *Server) sendIAm(p *peer) error {
 	if p != nil && !p.broadcast {
 		return s.reply(*p, frame)
 	}
-	return s.broadcastAPDU(p, frame)
+	return s.broadcastAPDUFrom(p, inside, frame)
 }
 
 // whoHas serves Who-Has (clause 16.9). The I-Have follows the rule of

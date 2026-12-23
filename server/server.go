@@ -68,6 +68,9 @@ type Server struct {
 	// overrun counts the hooks and decisions the server stopped waiting
 	// for at their bound, by source (callBounded).
 	overrun overruns
+	// bbmdCalls and bbmdLocal count the same for the BBMD's HandleBVLC, by
+	// source, and LocalBroadcast (callBBMD).
+	bbmdCalls, bbmdLocal overruns
 	// objCalls counts the same for the calls into the application's
 	// objects, by source and object (objectCalls).
 	objCalls objectCalls
@@ -136,6 +139,15 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 		pollKick: make(chan time.Time),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.overrun.limit = overrunLimit
+	s.overrun.left = " did not return by the request's deadline: the server asks none of the application's code for its source until it does"
+	s.overrun.refused = "requests refused without the application's code: an earlier call for their source did not return by its deadline"
+	s.bbmdCalls.limit = overrunLimit
+	s.bbmdCalls.left = " did not return by its deadline: the BBMD gets no message of the source until it does"
+	s.bbmdCalls.refused = "BVLC messages refused without the BBMD: an earlier call for their source did not return by its deadline"
+	s.bbmdLocal.limit = localOverrunLimit
+	s.bbmdLocal.left = " did not return by its deadline: the server's own broadcasts are not forwarded until it does"
+	s.bbmdLocal.refused = "the server's own broadcasts not forwarded by the BBMD: an earlier call did not return by its deadline"
 	s.polls.s, s.polls.name, s.polls.bound = s, "Poller.Poll", PollBound
 	s.startObservations()
 	s.resp = newResponder(s)
