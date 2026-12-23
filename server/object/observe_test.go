@@ -191,6 +191,56 @@ func TestPollDiscardsALateSample(t *testing.T) {
 	}
 }
 
+// A source that is always read late is read twice per interval, not at
+// every Poll, and once it answers in time a late sample is retried again.
+func TestPollGivesUpALateSample(t *testing.T) {
+	d := newTestDevice(t, DeviceConfig{Instance: 1})
+	reads := 0
+	src := &slowObject{Base: newAV(t, 1, "av1").Base}
+	id := src.Identifier()
+	tl, err := NewTrendLog(TrendLogConfig{Instance: 1, Name: "tl", Source: &id, SourceProperty: bacnet.PropertyPresentValue, LogInterval: 15 * time.Minute, Enable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []Object{src, tl} {
+		if err := d.Add(o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	poll := func(late bool) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		src.end = func() {
+			reads++
+			if late {
+				cancel()
+			}
+		}
+		tl.Poll(ctx, now, d)
+		now = now.Add(time.Second)
+	}
+	for range 3600 {
+		poll(true)
+	}
+	// Present_Value and Status_Flags for each of two reads in four intervals.
+	if reads == 0 || reads > 16 {
+		t.Fatalf("%d reads in an hour", reads)
+	}
+	now = now.Add(15 * time.Minute)
+	poll(false)
+	now = now.Add(15 * time.Minute)
+	poll(true)
+	poll(false)
+	v, err := tl.ReadProperty(context.Background(), prop(bacnet.PropertyRecordCount))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Unsigned != 2 {
+		t.Fatalf("%d records, want the sample in time and the retried one", v.Unsigned)
+	}
+}
+
 // A Schedule whose Poll's context ends while it reads a calendar keeps its
 // Present_Value, and evaluates again at the next Poll.
 func TestSchedulePollEndedDuringEvaluation(t *testing.T) {

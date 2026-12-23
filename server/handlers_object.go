@@ -129,7 +129,7 @@ func (s *Server) createObject(ctx context.Context, req *apdu.ConfirmedRequest, _
 		case bacnet.PropertyObjectIdentifier, bacnet.PropertyObjectType:
 			// Fixed at creation; a matching value is accepted.
 			cur, err := s.readObject(ctx, id, o, pv.Property)
-			if notAnswered(err) {
+			if unanswered(err) != nil {
 				_ = s.removeObject(ctx, id)
 				return fail(createFailure(err, uint32(i+1)))
 			}

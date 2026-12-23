@@ -649,7 +649,8 @@ _ = av.SetPresentValue(bacnet.RealValue(22)) // COV subscribers are notified
 - The transport's `Close` is waited for within the same bound. One that has
   not returned by then is abandoned like the application's code, and the
   server's `Close` returns an error that matches
-  `context.DeadlineExceeded`.
+  `context.DeadlineExceeded`. A transport whose `Close` returned a timeout
+  of its own matches it too; `Abandoned()` tells whether it still runs.
 - `Close` delivers the facts and diagnostics still queued for the delivery
   goroutines within the same bound. What is left then, and what is reported
   after `Close`, is dropped and counted in `ObservationsDropped()`; the
@@ -673,7 +674,9 @@ _ = av.SetPresentValue(bacnet.RealValue(22)) // COV subscribers are notified
   ticks. The context of
   the `Poll` ends at `PollBound`, also when the `Poll` returned before: a write of a Schedule or a sample of a
   Trend Log that comes later is not made; the references a Schedule had
-  not come to are written by its next `Poll`. Up to v0.22.0 expiry and the event tick waited for the whole
+  not come to are written by its next `Poll`, and a Trend Log reads the
+  sample once more at its next `Poll`; when that is late too, the next is an
+  interval later. Up to v0.22.0 expiry and the event tick waited for the whole
   `Poll` pass, and a `Poll` that did not return stopped every object's
   tick.
 - `IAm` broadcasts an I-Am; it is not sent while DeviceCommunicationControl

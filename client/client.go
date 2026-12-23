@@ -205,7 +205,9 @@ func New(opts ...Option) (*Client, error) {
 // The transport's Close runs on a goroutine of its own and is waited for
 // within the close timeout too: one that has not returned by then is
 // abandoned like a callback, and Close returns an error that matches
-// context.DeadlineExceeded. Otherwise Close returns what it returned.
+// context.DeadlineExceeded. Otherwise Close returns what it returned. It may match
+// that too when the transport's Close returned a timeout of its own:
+// Abandoned tells whether it is still running.
 //
 // Close may be called from such a callback. It then does not wait for the
 // callbacks in progress, the one that called it included: it abandons them

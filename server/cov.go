@@ -432,14 +432,10 @@ func (e *covEngine) evaluate(sub *covSub, initial bool) {
 	// not used: sub is evaluated again for it (await).
 	gen := s.objCalls.releases.Load()
 	missed, overrun, pending := false, false, false
-	miss := func(err error) {
+	miss := func(u *objectUnanswered) {
 		missed = true
-		if !errors.Is(err, errObjectSkipped) {
-			overrun = true
-		}
-		if !errors.Is(err, context.DeadlineExceeded) {
-			pending = true
-		}
+		overrun = overrun || u.called
+		pending = pending || u.pending
 	}
 	sub.mu.Lock()
 	targets := sub.targets // replaced, never changed in place
@@ -458,8 +454,8 @@ func (e *covEngine) evaluate(sub *covSub, initial bool) {
 					return covIncrement{inc, analog}, nil
 				})
 				if err != nil {
-					if notAnswered(err) {
-						miss(err)
+					if u := unanswered(err); u != nil {
+						miss(u)
 					}
 					continue // the subscription's others go on
 				}
@@ -474,8 +470,8 @@ func (e *covEngine) evaluate(sub *covSub, initial bool) {
 				return // the object may be the application's: not called after Close began
 			}
 			v, err := s.readObject(ctx, t.obj, o, ref.prop)
-			if notAnswered(err) {
-				miss(err)
+			if u := unanswered(err); u != nil {
+				miss(u)
 				answered = false
 				break
 			}
@@ -495,6 +491,9 @@ func (e *covEngine) evaluate(sub *covSub, initial bool) {
 		}
 	}
 	if missed {
+		if ctx.Err() != nil {
+			return // Close ended the call
+		}
 		e.await(sub, gen, overrun, pending)
 		if len(send) == 0 {
 			return
@@ -780,7 +779,7 @@ func (s *Server) subscribeCOVProperty(ctx context.Context, req *apdu.ConfirmedRe
 		switch _, err := s.readObject(ctx, id, o, bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}); {
 		case err == nil:
 			refs = append(refs, &covRef{prop: bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}})
-		case notAnswered(err):
+		case unanswered(err) != nil:
 			// Whether the object has it is not known: a subscription without
 			// it would never report it.
 			return fail(err)

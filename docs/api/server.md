@@ -739,7 +739,7 @@ func (s *Server) Close() error
 
 Close stops the server: it stops receiving, ends in-flight transactions and subscriptions, waits for every goroutine and closes the transport. Close is idempotent and safe to call from several goroutines; every call returns once the server is closed. After Close, IAm returns an error that matches bacnet.ErrClosed.
 
-The transport's Close runs on a goroutine of its own and is waited for within the close timeout too: one that has not returned by then is abandoned like the code below, and Close returns an error that matches context.DeadlineExceeded. Otherwise Close returns what it returned.
+The transport's Close runs on a goroutine of its own and is waited for within the close timeout too: one that has not returned by then is abandoned like the code below, and Close returns an error that matches context.DeadlineExceeded. Otherwise Close returns what it returned. It may match that too when the transport's Close returned a timeout of its own: Abandoned tells whether it is still running.
 
 Close cancels the context that hooks, the Authorizer, the route decision and the BBMD get, then waits for the server's goroutines and for the application's code they run (hooks, objects, the Authorizer, the route decision, the BBMD, the observer, the diagnostic function and the logger) up to the close timeout (WithCloseTimeout, DefaultCloseTimeout). Code that has not returned by then is abandoned: Close returns without it, and Abandoned counts it until it returns. No more of the application's code is started after that; Abandoned counts what is not. A request whose code was abandoned is not answered, and what its code allows once it returns is not applied (see Hooks).
 

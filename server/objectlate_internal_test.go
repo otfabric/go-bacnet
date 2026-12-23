@@ -4,6 +4,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -468,4 +470,183 @@ func TestLateScheduleKeepsToTheListNow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// errPLC is a timeout of the application's own.
+var errPLC = fmt.Errorf("plc: read: %w", context.DeadlineExceeded)
+
+// timeoutObject answers at once, with errPLC for the properties in fail.
+type timeoutObject struct {
+	*object.Base
+	pv, flags atomic.Bool
+}
+
+func (o *timeoutObject) ReadProperty(ctx context.Context, ref bacnet.PropertyReference) (bacnet.ApplicationValue, error) {
+	if ref.Identifier == bacnet.PropertyPresentValue && o.pv.Load() || ref.Identifier == bacnet.PropertyStatusFlags && o.flags.Load() {
+		return bacnet.ApplicationValue{}, errPLC
+	}
+	return o.Base.ReadProperty(ctx, ref)
+}
+
+func newTimeoutObject() *timeoutObject {
+	b := object.NewBase(full1, "FULL")
+	b.Define(bacnet.PropertyPresentValue, &object.Property{Value: bacnet.RealValue(1), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueReal}})
+	b.Define(bacnet.PropertyStatusFlags, &object.Property{Value: flagsValue(false), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueBitString}})
+	return &timeoutObject{Base: b}
+}
+
+func flagsValue(fault bool) bacnet.ApplicationValue {
+	bits := byte(0)
+	if fault {
+		bits = 0x40
+	}
+	return bacnet.ApplicationValue{Kind: bacnet.ValueBitString, BitString: bacnet.BitString{UnusedBits: 4, Bytes: []byte{bits}}}
+}
+
+// An object that answers with a timeout of its own has answered: its fault
+// is notified, with the properties that can be read.
+func TestCOVWithAnApplicationTimeout(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t)
+		o := newTimeoutObject()
+		if err := h.dev.Add(o); err != nil {
+			t.Fatal(err)
+		}
+		subscribeFull(t, h, 1)
+		o.pv.Store(true)
+		if err := o.WriteProperty(context.Background(), object.Write{Property: bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}, Value: flagsValue(true)}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		idle()
+		var last []service.PropertyValue
+		for _, a := range h.answersTo(clientEP) {
+			if a.UnconfirmedRequest != nil && a.UnconfirmedRequest.ServiceChoice == apdu.ServiceUnconfirmedCOV {
+				n, err := service.DecodeCOVNotification(a.UnconfirmedRequest.Payload, bacnet.DefaultDecodeLimits())
+				if err != nil {
+					t.Fatal(err)
+				}
+				last = n.Values
+			}
+		}
+		if len(last) != 1 || last[0].Property.Identifier != bacnet.PropertyStatusFlags || last[0].Value.BitString.Bytes[0] != 0x40 {
+			t.Fatalf("last notification %+v, want Status_Flags with the fault", last)
+		}
+	})
+}
+
+// A Status_Flags that fails with the application's own timeout does not
+// refuse the subscription.
+func TestSubscribeCOVPropertyWithAnApplicationTimeout(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t)
+		o := newTimeoutObject()
+		o.flags.Store(true)
+		if err := h.dev.Add(o); err != nil {
+			t.Fatal(err)
+		}
+		subscribeFull(t, h, 1)
+		if n := h.s.cov.count(); n != 1 {
+			t.Fatalf("%d subscriptions, answers %+v", n, h.answersTo(clientEP))
+		}
+	})
+}
+
+// Whether an object answered is decided by the call's own bound, whatever
+// error the object returns.
+func TestUnansweredIsTheBoundsDecision(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t)
+		call := func(ctx context.Context, app bool, fn func(ctx context.Context) error) error {
+			_, err := callObject(ctx, h.s, app, full1, func(ctx context.Context) (int, error) { return 0, fn(ctx) })
+			return err
+		}
+		bg := context.Background()
+		for _, own := range []error{errPLC, context.DeadlineExceeded, context.Canceled, fmt.Errorf("x: %w", errObjectOverrun), fmt.Errorf("x: %w", errObjectSkipped)} {
+			if err := call(bg, true, func(context.Context) error { return own }); err != own || unanswered(err) != nil {
+				t.Errorf("%v: got %v, taken for an unanswered call", own, err)
+			}
+		}
+		own := errors.New("gave up")
+		err := call(bg, true, func(ctx context.Context) error { <-ctx.Done(); return own })
+		if u := unanswered(err); u == nil || !u.called || u.pending || !errors.Is(err, own) {
+			t.Errorf("gave up at the deadline: %#v", err)
+		}
+		ended, cancel := context.WithCancel(bg)
+		cancel()
+		for _, app := range []bool{true, false} {
+			err := call(ended, app, func(context.Context) error { t.Error("called"); return nil })
+			if u := unanswered(err); u == nil || u.called || !errors.Is(err, context.Canceled) {
+				t.Errorf("app %v, context ended before: %#v", app, err)
+			}
+		}
+	})
+}
+
+// A Trend Log reads a source that is always too slow a bounded number of
+// times per interval.
+func TestTrendLogOfASlowSource(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		var reads atomic.Int32
+		h := newHarness(t)
+		b := object.NewBase(full1, "FULL")
+		b.Define(bacnet.PropertyPresentValue, &object.Property{Value: bacnet.RealValue(1)})
+		o := &slowRead{Base: b, read: func(context.Context) error {
+			reads.Add(1)
+			time.Sleep(1500 * time.Millisecond)
+			return nil
+		}}
+		src := full1
+		tl, err := object.NewTrendLog(object.TrendLogConfig{Instance: 1, Name: "TL", Source: &src, SourceProperty: bacnet.PropertyPresentValue, LogInterval: 15 * time.Minute, Enable: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range []object.Object{o, tl} {
+			if err := h.dev.Add(x); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(time.Hour)
+		idle()
+		if n := reads.Load(); n < 4 || n > 10 {
+			t.Fatalf("%d reads in an hour of four intervals", n)
+		}
+	})
+}
+
+// Several subscriptions to an object that is always too slow do not have
+// it read without pause: each backs off.
+func TestCOVRetriesOfSeveralSubscriptionsBackOff(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		var slow atomic.Bool
+		var reads atomic.Int32
+		h := newHarness(t)
+		b := object.NewBase(full1, "FULL")
+		b.Define(bacnet.PropertyPresentValue, &object.Property{Value: bacnet.RealValue(1), Writable: true, Kinds: []bacnet.ValueKind{bacnet.ValueReal}})
+		if err := h.dev.Add(&slowRead{Base: b, read: func(context.Context) error {
+			reads.Add(1)
+			if slow.Load() {
+				time.Sleep(1500 * time.Millisecond)
+			}
+			return nil
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		const subs = 5
+		for i := range subs {
+			subscribeFull(t, h, uint32(i+1))
+		}
+		slow.Store(true)
+		reads.Store(0)
+		if err := b.WriteProperty(context.Background(), object.Write{Property: pvRef, Value: bacnet.RealValue(42)}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Hour)
+		idle()
+		if n := reads.Load(); n > subs*75 {
+			t.Fatalf("%d reads in an hour", n)
+		} else {
+			t.Logf("%d reads", n)
+		}
+	})
 }

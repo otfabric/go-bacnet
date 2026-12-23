@@ -277,7 +277,9 @@ func (s *Server) Local() bip.Endpoint { return s.tr.Local() }
 // The transport's Close runs on a goroutine of its own and is waited for
 // within the close timeout too: one that has not returned by then is
 // abandoned like the code below, and Close returns an error that matches
-// context.DeadlineExceeded. Otherwise Close returns what it returned.
+// context.DeadlineExceeded. Otherwise Close returns what it returned. It may match
+// that too when the transport's Close returned a timeout of its own:
+// Abandoned tells whether it is still running.
 //
 // Close cancels the context that hooks, the Authorizer, the route decision
 // and the BBMD get, then waits for the server's goroutines and for the

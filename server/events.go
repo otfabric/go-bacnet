@@ -150,7 +150,7 @@ func (e *eventEngine) recipientDevices(ctx context.Context) (_ map[uint32]struct
 		}
 		v, err := e.s.readObject(ctx, id, nc, bacnet.PropertyReference{Identifier: bacnet.PropertyRecipientList})
 		if err != nil {
-			if ctx.Err() != nil || notAnswered(err) {
+			if ctx.Err() != nil || unanswered(err) != nil {
 				complete = false
 			}
 			continue

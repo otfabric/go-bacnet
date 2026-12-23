@@ -4,7 +4,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -112,18 +111,36 @@ var (
 	// the request's deadline with device/operational-problem (clause 18),
 	// as any failure of an object's code that is not a BACnet error is
 	// (object.AsError). What a write did itself is not known.
-	errObjectOverrun error = objectRefusal{"server: the object did not return by the request's deadline", bacnet.ErrorCodeOperationalProblem}
+	errObjectOverrun error = &objectUnanswered{err: objectRefusal{"server: the object did not return by the request's deadline", bacnet.ErrorCodeOperationalProblem}, called: true, pending: true}
 	// errObjectSkipped answers a request about an object not called because
 	// an earlier call has not returned with device/busy, as a write that
 	// meets another write in the application's Set function (object.ErrBusy).
-	errObjectSkipped error = objectRefusal{"server: the object was not called: an earlier call has not returned", bacnet.ErrorCodeBusy}
+	errObjectSkipped error = &objectUnanswered{err: objectRefusal{"server: the object was not called: an earlier call has not returned", bacnet.ErrorCodeBusy}, pending: true}
 )
 
-// notAnswered reports whether err says that the object's code did not
-// answer in time or was not asked, rather than that it answered with an
-// error: what the read was for is still to be learnt.
-func notAnswered(err error) bool {
-	return errors.Is(err, errObjectOverrun) || errors.Is(err, errObjectSkipped) || errors.Is(err, context.DeadlineExceeded)
+// objectUnanswered is the result of a call into an object that the server's
+// own bound decided: the object did not answer in time or was not asked,
+// rather than that it answered with an error. What the call was for is
+// still to be learnt. callObjectLate alone makes it, from the state of the
+// call and never from the error the object returned: a timeout of the
+// application's own (context.DeadlineExceeded included) is an answer.
+type objectUnanswered struct {
+	err error
+	// called: the object was called and took too long; else it was not
+	// called. pending: a call into it has still to return.
+	called, pending bool
+}
+
+func (e *objectUnanswered) Error() string { return e.err.Error() }
+func (e *objectUnanswered) Unwrap() error { return e.err }
+
+// unanswered returns err as the objectUnanswered it is, or nil when the
+// object answered. It looks at err itself only, not at what err wraps.
+func unanswered(err error) *objectUnanswered {
+	if u, ok := err.(*objectUnanswered); ok {
+		return u
+	}
+	return nil
 }
 
 type objectRefusal struct {
@@ -148,7 +165,8 @@ func (e objectRefusal) As(target any) bool {
 // the deadline of ctx (the APDU timeout when it has none) at most. One that
 // has not returned by then is left (errObjectOverrun), counted in Abandoned
 // and reported, and its result is discarded; until it returns the object is
-// not called for the same source (errObjectSkipped). Code that panics or
+// not called for the same source (errObjectSkipped). An error returned once
+// the context had ended is an objectUnanswered too. Code that panics or
 // calls runtime.Goexit is reported, and ends the request as it does for a
 // hook (reportedFailure). Without app, fn runs on the caller's goroutine.
 //
@@ -164,7 +182,7 @@ func callObject[T any](ctx context.Context, s *Server, app bool, id bacnet.Objec
 func callObjectLate[T any](ctx context.Context, s *Server, app bool, id bacnet.ObjectIdentifier, fn func(ctx context.Context) (T, error), late func(T, error)) (T, error) {
 	var none T
 	if err := ctx.Err(); err != nil {
-		return none, err
+		return none, &objectUnanswered{err: err}
 	}
 	if !app {
 		return fn(ctx)
@@ -189,6 +207,10 @@ func callObjectLate[T any](ctx context.Context, s *Server, app bool, id bacnet.O
 	}
 	switch s.runObject(bound.Done(), k, func() { v, err = fn(ctx) }, after) {
 	case callReturned:
+		if err != nil && ctx.Err() != nil {
+			// It gave up because its context had ended, or failed after that.
+			return none, &objectUnanswered{err: err, called: true}
+		}
 		return v, err
 	case callFailed:
 		panic(reportedFailure{})
@@ -282,7 +304,7 @@ func (s *Server) canonical(id bacnet.ObjectIdentifier) bacnet.ObjectIdentifier {
 func (s *Server) readObject(ctx context.Context, id bacnet.ObjectIdentifier, o object.Object, ref bacnet.PropertyReference) (bacnet.ApplicationValue, error) {
 	if !runsApplicationCode(o) {
 		if err := ctx.Err(); err != nil {
-			return bacnet.ApplicationValue{}, err
+			return bacnet.ApplicationValue{}, &objectUnanswered{err: err}
 		}
 		return o.ReadProperty(ctx, ref)
 	}

@@ -272,7 +272,8 @@ func (h *Hub) Connections() []ConnInfo {
 // Close runs on a goroutine of its own meanwhile and is waited for within
 // the same bound: one that has not returned by then is abandoned like the
 // code below, and Close returns an error that matches
-// context.DeadlineExceeded. Within the bound, Close also delivers the facts
+// context.DeadlineExceeded (an Acceptor whose Close returns a timeout of
+// its own matches it too: Abandoned tells them apart). Within the bound, Close also delivers the facts
 // queued for the Observer. A goroutine of the hub that still runs the
 // application's code then (Admit, the Observer, VerifyOptions.Revoked, an
 // Acceptor or Conn that does not end when its context does) is abandoned:
