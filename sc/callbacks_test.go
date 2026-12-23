@@ -274,7 +274,8 @@ func TestHubRevokedThatDoesNotReturnRefuses(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				write(t, c, connectRequest(vmacA, uuidN(1)))
+				// No Connect-Request: the hub refuses before it reads one, and
+				// may have closed the connection already.
 				ctx, cancel := context.WithTimeout(context.Background(), 3*DefaultConnectWait)
 				_, err = c.ReadMessage(ctx)
 				cancel()
