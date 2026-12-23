@@ -363,14 +363,29 @@ func (d *Device) Add(o Object) error {
 
 // Remove removes an object. The Device itself cannot be removed.
 func (d *Device) Remove(id bacnet.ObjectIdentifier) error {
+	o, err := d.Detach(id)
+	if err != nil {
+		return err
+	}
+	if n, ok := o.(Notifying); ok {
+		n.SetNotifier(nil)
+	}
+	return nil
+}
+
+// Detach is Remove without a call of the object: it takes the object out of
+// the Device and returns it, with the notifier it was given still set. The
+// caller calls SetNotifier(nil) (Notifying) itself. The server uses it, so
+// that an object whose code does not return can be removed.
+func (d *Device) Detach(id bacnet.ObjectIdentifier) (Object, error) {
 	if id == d.Identifier() {
-		return ErrNotDeletable
+		return nil, ErrNotDeletable
 	}
 	d.tmu.Lock()
 	o, ok := d.objects[id]
 	if !ok {
 		d.tmu.Unlock()
-		return ErrUnknownObject
+		return nil, ErrUnknownObject
 	}
 	// The name comes from the table, not from the object: its lock may be
 	// held by a goroutine that is waiting to read the table.
@@ -379,11 +394,17 @@ func (d *Device) Remove(id bacnet.ObjectIdentifier) error {
 	delete(d.nameOf, id)
 	d.revision++
 	d.tmu.Unlock()
-	if n, ok := o.(Notifying); ok {
-		n.SetNotifier(nil)
-	}
 	d.dispatch(Change{Object: d.Identifier(), Properties: []bacnet.PropertyIdentifier{bacnet.PropertyObjectList, bacnet.PropertyDatabaseRevision}})
-	return nil
+	return o, nil
+}
+
+// IdentifierByName returns the identifier under which the object named name
+// is in the Device. It calls nothing of the object.
+func (d *Device) IdentifierByName(name string) (bacnet.ObjectIdentifier, bool) {
+	d.tmu.RLock()
+	defer d.tmu.RUnlock()
+	id, ok := d.names[name]
+	return id, ok
 }
 
 // Rename changes the Object_Name of an object, keeping names unique. The

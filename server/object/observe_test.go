@@ -183,6 +183,12 @@ func TestPollDiscardsALateSample(t *testing.T) {
 	if before == 0 || count() != before {
 		t.Fatalf("records %d, then %d", before, count())
 	}
+	// The next Poll takes the sample, not the one an interval later.
+	src.end = func() {}
+	tl.Poll(context.Background(), now.Add(time.Minute+time.Millisecond), d)
+	if count() != before+1 {
+		t.Fatalf("records %d after the next Poll, want %d", count(), before+1)
+	}
 }
 
 // A Schedule whose Poll's context ends while it reads a calendar keeps its
@@ -214,5 +220,32 @@ func TestSchedulePollEndedDuringEvaluation(t *testing.T) {
 	s.Poll(context.Background(), now, d)
 	if v := s.PresentValue(); v.Real != 9 {
 		t.Fatalf("Present_Value %+v, want the exception's 9", v)
+	}
+}
+
+// Detach takes an object out of the Device without calling it;
+// IdentifierByName finds one the same way.
+func TestDetach(t *testing.T) {
+	d := newTestDevice(t, DeviceConfig{Instance: 1})
+	av := newAV(t, 1, "av1")
+	if err := d.Add(av); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok := d.IdentifierByName("av1"); !ok || id != av.Identifier() {
+		t.Fatalf("%v %v", id, ok)
+	}
+	if _, err := d.Detach(d.Identifier()); err != ErrNotDeletable {
+		t.Fatal(err)
+	}
+	// With the object's lock held: nothing of it is called.
+	av.mu.Lock()
+	o, err := d.Detach(av.Identifier())
+	_, named := d.IdentifierByName("av1")
+	av.mu.Unlock()
+	if o != Object(av) || err != nil || named || len(d.ObjectIdentifiers()) != 1 {
+		t.Fatalf("%v %v, named %v", o, err, named)
+	}
+	if _, err := d.Detach(av.Identifier()); err != ErrUnknownObject {
+		t.Fatal(err)
 	}
 }

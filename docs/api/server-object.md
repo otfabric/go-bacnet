@@ -632,6 +632,22 @@ func (d *Device) DatabaseRevision() uint32
 
 DatabaseRevision returns Database\_Revision. It increases when an object is added, removed or renamed (clause 12.11).
 
+#### func (Device) Detach
+
+```go
+func (d *Device) Detach(id bacnet.ObjectIdentifier) (Object, error)
+```
+
+Detach is Remove without a call of the object: it takes the object out of the Device and returns it, with the notifier it was given still set. The caller calls SetNotifier(nil) (Notifying) itself. The server uses it, so that an object whose code does not return can be removed.
+
+#### func (Device) IdentifierByName
+
+```go
+func (d *Device) IdentifierByName(name string) (bacnet.ObjectIdentifier, bool)
+```
+
+IdentifierByName returns the identifier under which the object named name is in the Device. It calls nothing of the object.
+
 #### func (Device) Object
 
 ```go
@@ -1462,6 +1478,8 @@ type Schedule struct {
 	// Present_Value is still to be written to the references
 	// left are the references the last write of Present_Value did not come
 	// to before its context ended: the next Poll goes on with them.
+
+	// counts the changes of refs
 
 }
 ```

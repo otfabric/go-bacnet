@@ -55,6 +55,11 @@ when it happens. GetAlarmSummary, GetEnrollmentSummary and
 GetEventInformation fail while an object does not give its status, rather
 than answer without it.
 
+A COV notification waits for an object that did not answer: the server reads
+it again once the call returned, and at growing intervals, at most a minute
+apart, while it goes on taking too long. SubscribeCOVProperty fails when the
+object's Status_Flags cannot be read in time.
+
 An application that itself calls the methods of such an object (not through
 the server) sees no change.
 
@@ -94,7 +99,8 @@ srv, err := server.New(dev, server.WithTransport(node),
 ### The context of a `Poll` ends at `PollBound`
 
 A `Poller`'s context, and that of the `BeforeWrite` hook of a Schedule's
-write, now ends after one second. A write the hook allows later is not made,
+write, now ends after one second, whether or not the `Poll` has returned: a
+goroutine it started may use the context until then. A write the hook allows later is not made,
 and is not repeated.
 
 ## v0.24.0 to v0.25.0

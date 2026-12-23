@@ -128,7 +128,11 @@ func (s *Server) createObject(ctx context.Context, req *apdu.ConfirmedRequest, _
 			continue
 		case bacnet.PropertyObjectIdentifier, bacnet.PropertyObjectType:
 			// Fixed at creation; a matching value is accepted.
-			cur, _ := s.readObject(ctx, id, o, pv.Property)
+			cur, err := s.readObject(ctx, id, o, pv.Property)
+			if notAnswered(err) {
+				_ = s.removeObject(ctx, id)
+				return fail(createFailure(err, uint32(i+1)))
+			}
 			if sameApp(cur, pv.Value) {
 				continue
 			}
@@ -159,28 +163,30 @@ type created struct {
 	id bacnet.ObjectIdentifier
 }
 
-// removeObject removes the object id from the Device, which takes the
-// object out of its table before it takes its notifier out of the object:
-// the second is the code of an object of the application's own type, which
-// the server does not wait for past the request's deadline. The removal
-// itself does not depend on it, nor on the request's context.
+// removeObject removes the object id from the Device. Taking it out of the
+// table calls nothing of the object, so it does not depend on whether the
+// object's code returns, nor on the request's context. Taking the notifier
+// out of the object is its code, for one of the application's own type: that
+// is bounded by the APDU timeout, and made also while an earlier call of the
+// object has not returned.
 func (s *Server) removeObject(ctx context.Context, id bacnet.ObjectIdentifier) error {
-	o, ok := s.dev.Object(id)
+	o, err := s.dev.Detach(id)
+	if err != nil {
+		return err
+	}
+	n, ok := o.(object.Notifying)
 	if !ok {
-		return object.ErrUnknownObject
+		return nil
 	}
 	if libraryObject(o) {
-		return s.dev.Remove(id)
+		n.SetNotifier(nil)
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.apduTimeout)
+	bound, cancel := context.WithTimeout(context.Background(), s.cfg.apduTimeout)
 	defer cancel()
-	_, err := callObject(ctx, s, true, id, func(context.Context) (struct{}, error) { return struct{}{}, s.dev.Remove(id) })
-	if errors.Is(err, errObjectOverrun) {
-		if _, still := s.dev.Object(id); !still {
-			return nil
-		}
-	}
-	return err
+	// How it ends changes nothing: the object is gone from the Device.
+	s.runObject(bound.Done(), objectCallKey{src: requestSource(ctx), id: id}, func() { n.SetNotifier(nil) }, nil)
+	return nil
 }
 
 func sameApp(a, b bacnet.ApplicationValue) bool {

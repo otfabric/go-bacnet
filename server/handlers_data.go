@@ -302,20 +302,25 @@ func (s *Server) whoHas(ctx context.Context, req *apdu.UnconfirmedRequest, p pee
 	if r.LowLimit != nil && r.HighLimit != nil && (inst < *r.LowLimit || inst > *r.HighLimit) {
 		return
 	}
-	var o object.Object
-	var ok bool
+	var id bacnet.ObjectIdentifier
 	switch {
 	case r.Object != nil:
-		o, ok = s.dev.Object(*r.Object)
+		id = s.canonical(*r.Object)
 	case r.Name != nil:
-		o, ok = s.dev.ObjectByName(r.Name.Value)
+		var named bool
+		if id, named = s.dev.IdentifierByName(r.Name.Value); !named {
+			return
+		}
+	default:
+		return
 	}
+	o, ok := s.dev.Object(id)
 	if !ok {
 		return
 	}
 	// Object and name as the object gives them, which for one of the
 	// application's own type is its code; one that does not is not found.
-	have, err := callObject(ctx, s, !libraryObject(o), whoHasID(r), func(context.Context) (service.IHave, error) {
+	have, err := callObject(ctx, s, !libraryObject(o), id, func(context.Context) (service.IHave, error) {
 		return service.IHave{Object: o.Identifier(), Name: bacnet.CharacterString{Value: o.Name()}}, nil
 	})
 	if err != nil {
@@ -332,13 +337,4 @@ func (s *Server) whoHas(ctx context.Context, req *apdu.UnconfirmedRequest, p pee
 		return
 	}
 	_ = s.broadcastAPDU(&p, frame)
-}
-
-// whoHasID is the object a Who-Has names, the zero identifier when it
-// names one by its Object_Name.
-func whoHasID(r service.WhoHas) bacnet.ObjectIdentifier {
-	if r.Object != nil {
-		return *r.Object
-	}
-	return bacnet.ObjectIdentifier{}
 }

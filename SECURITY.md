@@ -340,14 +340,21 @@ no other fact takes, and diagnostics have another queue, so facts that any peer 
 (`server.TestPasswordCheckWithAFullQueue`). One source (an IPv4 address or
 an IPv6 /64 of the datagram's sender) holds at most 4 of them. A check
 whose fact does not fit fails whatever the password, so a check the count
-missed tells the requester nothing, and a source that floods its checks
-makes only its own fail (`server.TestPasswordCheckWithoutItsFactFails`).
+missed tells the requester nothing, and the checks of one address leave
+places to the others (`server.TestPasswordCheckWithoutItsFactFails`). That
+share binds only a sender that does not forge its address: over UDP the
+source address is the sender's choice, and the checks of 8 addresses take
+all 32 places. Every check then fails, the operator's included, until the
+observer has received some of the facts
+(`server.TestPasswordFactsOfEightSourcesTakeEveryPlace`). An observer that
+is merely slow, slower than the checks arrive, is enough for that.
 This is a deliberate property: the check requires its audit record. An
-observer that does not return thus makes the server refuse the two services
-to everyone once the 32 places are taken, until it returns; a diagnostic
+observer that does not return makes the server refuse the two services to
+everyone once the places are taken, until it returns; a diagnostic
 function or log handler that does not return has no such effect
-(`server.TestFactsBesideABlockedDiagnosticConsumer`). Keep the observer
-short.
+(`server.TestFactsBesideABlockedDiagnosticConsumer`). Keep the
+observer short, for example by appending the fact to a buffer of the
+application's own, and limit at the network who can reach the server.
 
 `e2e.TestPasswordLockoutRecipe` runs this recipe over the in-memory
 network: three failures lock out the right password too, and the period's

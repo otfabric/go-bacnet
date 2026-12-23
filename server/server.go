@@ -526,6 +526,7 @@ func (s *Server) expiry() {
 		case <-s.clock.After(time.Second):
 			now := s.clock.Now()
 			s.cov.expire(now)
+			s.cov.retry(now)
 			s.dcc.expire(now)
 			s.resp.expire(now)
 			s.events.tick()

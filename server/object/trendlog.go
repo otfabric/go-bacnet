@@ -219,22 +219,35 @@ func (tl *TrendLog) Poll(ctx context.Context, now time.Time, dev *Device) {
 		return
 	}
 	tl.mu.Lock()
+	before := tl.lastPoll
 	tl.lastPoll = now
 	tl.mu.Unlock()
 	o, ok := dev.Object(*tl.cfg.Source)
 	if !ok || ctx.Err() != nil {
 		return // the source may be the application's: not called once ctx has ended
 	}
+	// late reports that ctx ended before the sample was read: it is not
+	// logged, and the next Poll takes one, not the Poll an interval later.
+	late := func() bool {
+		if ctx.Err() == nil {
+			return false
+		}
+		tl.mu.Lock()
+		tl.lastPoll = before
+		tl.mu.Unlock()
+		return true
+	}
 	v, err := o.ReadProperty(ctx, bacnet.PropertyReference{Identifier: tl.cfg.SourceProperty})
 	if err != nil {
+		late()
 		return
 	}
 	var flags *bacnet.BitString
 	if sf, err := o.ReadProperty(ctx, bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}); err == nil && sf.Kind == bacnet.ValueBitString {
 		flags = &sf.BitString
 	}
-	if ctx.Err() != nil {
-		return // read too late for this sample
+	if late() {
+		return
 	}
 	_ = tl.Log(now, v, flags)
 }

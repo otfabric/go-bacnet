@@ -27,8 +27,11 @@ const ObservationQueue = lane.DefaultLimit
 // beyond ObservationQueue, in places no other fact takes. One source (an
 // IPv4 address, or an IPv6 /64, of the datagram's sender) takes at most an
 // eighth of them (4): a password check whose fact does not fit fails (see
-// WithObserver), so a source that floods its checks makes only its own
-// fail.
+// WithObserver), so the checks of one address leave places to the others.
+// That binds only a sender that does not forge its address, which over UDP
+// it can: the checks of 8 addresses take every place, and until the observer
+// has received some of them every check fails. A slow observer is enough for
+// that; it need not have stopped.
 const PasswordFactQueue = 32
 
 // startObservations sets up the delivery of facts and diagnostics, each on

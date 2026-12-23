@@ -310,8 +310,14 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   that runs the application's code, no more until a call returned
   (device/busy). A write answered with an error at the deadline may still
   take effect when the application's `Set` returns.
+- **A COV value that always takes longer than the deadline is not
+  notified.** An evaluation that an object does not answer in time is made
+  again, once a minute at the longest, until it does; the notification
+  waits for that.
 - **A password check needs its audit record.** With an observer that does
-  not return, DeviceCommunicationControl and ReinitializeDevice are refused
+  not return, or is slower than the checks arrive, DeviceCommunicationControl
+  and ReinitializeDevice are refused to everyone while the 32 places are
+  taken, by 8 source addresses at least; over UDP these can be forged
   (OBSERVABILITY.md, "Security-relevant facts"). There is no option to pass
   a check without its fact.
 - **`object.Base`'s `Update` and `View` are the caller's critical section.**

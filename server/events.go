@@ -4,7 +4,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -151,7 +150,7 @@ func (e *eventEngine) recipientDevices(ctx context.Context) (_ map[uint32]struct
 		}
 		v, err := e.s.readObject(ctx, id, nc, bacnet.PropertyReference{Identifier: bacnet.PropertyRecipientList})
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, errObjectOverrun) || errors.Is(err, errObjectSkipped) {
+			if ctx.Err() != nil || notAnswered(err) {
 				complete = false
 			}
 			continue
@@ -359,9 +358,13 @@ func (e *eventEngine) evaluateApp(id bacnet.ObjectIdentifier) {
 		return
 	}
 	trs := r.EvaluateEvents(e.s.clock.Now(), e.ackRequired)
-	if len(trs) == 0 {
-		return
+	if len(trs) > 0 {
+		e.hand(trs...)
 	}
+}
+
+// hand queues transitions for the event goroutine to report.
+func (e *eventEngine) hand(trs ...object.EventTransition) {
 	e.rmu.Lock()
 	e.results = append(e.results, trs...)
 	e.rmu.Unlock()
@@ -569,13 +572,19 @@ func (s *Server) acknowledgeAlarm(ctx context.Context, req *apdu.ConfirmedReques
 	if !ok {
 		return fail(object.ErrNoAlarmConfigured)
 	}
-	done, err := callObject(ctx, s, !libraryObject(o), s.canonical(r.EventObject), func(context.Context) (acknowledged, error) {
+	done, err := callObjectLate(ctx, s, !libraryObject(o), s.canonical(r.EventObject), func(context.Context) (acknowledged, error) {
 		before, ok := er.EventInfo()
 		if !ok {
 			return acknowledged{}, object.ErrNoAlarmConfigured
 		}
 		tr, err := er.AcknowledgeAlarm(r.EventStateAcked, r.TimeStamp)
 		return acknowledged{before, tr}, err
+	}, func(done acknowledged, err error) {
+		// Acknowledged after all, although the requester got an error: the
+		// recipients learn of it as of any other.
+		if err == nil && done.before.Acked&(1<<transitionOf(r.EventStateAcked)) == 0 {
+			s.events.hand(done.tr)
+		}
 	})
 	if err != nil {
 		return fail(err)

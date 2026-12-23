@@ -104,8 +104,9 @@ var (
 // observer does not return and the places set aside for its source
 // (PasswordFactQueue) are taken, fails whatever the password. With an
 // observer that has stopped returning, those two services are refused once
-// the places are taken (4 for one source, 32 in all), until it returns. A
-// server without an observer has no such requirement.
+// the places are taken (4 for one source, 32 in all), until it returns, and
+// while a slow observer is behind by as many checks. A server without an
+// observer has no such requirement.
 func WithObserver(fn func(Fact)) Option {
 	return func(c *config) {
 		if fn == nil {

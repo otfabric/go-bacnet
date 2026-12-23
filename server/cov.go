@@ -84,6 +84,15 @@ type covSub struct {
 	initial bool
 	running bool
 	closed  bool
+	// An evaluation that an object did not answer in time is made again:
+	// waiting says that it waits for an overrun call to return, retryDelay
+	// how long after that it is made, and retryAt when (zero: not due).
+	waiting    bool
+	retryDelay time.Duration
+	retryAt    time.Time
+	// misses counts the evaluations in a row in which an object overran.
+	// Only run uses it.
+	misses int
 }
 
 func newCOVEngine(s *Server) *covEngine {
@@ -283,6 +292,82 @@ func (e *covEngine) changed(c object.Change) {
 	}
 }
 
+// covRetryMax is the longest an evaluation that an object keeps failing to
+// answer in time waits before it is made again.
+const covRetryMax = time.Minute
+
+// await has sub evaluated again, because an object did not answer: a change
+// it may have made was not seen, and nothing else would mark sub for it.
+// overrun says that a call was made and took too long, else it was not
+// made. gen is objectCalls.releases before the evaluation, and pending
+// whether the call that was in the way is still to return.
+//
+// The first time that is as soon as an overrun call returned. While the
+// object goes on overrunning, the next evaluation waits a second, then twice
+// as long each time, up to covRetryMax: an object that is always too slow is
+// not called without pause.
+func (e *covEngine) await(sub *covSub, gen uint64, overrun, pending bool) {
+	var delay time.Duration
+	if overrun {
+		if sub.misses++; sub.misses > 1 {
+			delay = min(time.Second<<min(sub.misses-2, 6), covRetryMax)
+		}
+	}
+	sub.mu.Lock()
+	sub.waiting, sub.retryDelay = true, delay
+	sub.mu.Unlock()
+	// A call that returned before waiting was set found nothing to do.
+	if !pending || e.s.objCalls.releases.Load() != gen {
+		e.resume(sub)
+	}
+}
+
+// resume ends the wait of sub for an overrun call: it is evaluated now, or
+// at the first tick after its delay.
+func (e *covEngine) resume(sub *covSub) {
+	sub.mu.Lock()
+	waiting, delay := sub.waiting, sub.retryDelay
+	sub.waiting = false
+	if waiting && delay > 0 {
+		sub.retryAt = e.s.clock.Now().Add(delay)
+	}
+	sub.mu.Unlock()
+	if waiting && delay == 0 {
+		e.kick(sub, false)
+	}
+}
+
+// released has the subscriptions that wait for an overrun call evaluated
+// again: one has returned. It never blocks.
+func (e *covEngine) released() {
+	for _, sub := range e.which(func(sub *covSub) bool { return sub.waiting }) {
+		e.resume(sub)
+	}
+}
+
+// retry has the subscriptions evaluated whose delay has passed.
+func (e *covEngine) retry(now time.Time) {
+	for _, sub := range e.which(func(sub *covSub) bool { return !sub.retryAt.IsZero() && !now.Before(sub.retryAt) }) {
+		e.kick(sub, false)
+	}
+}
+
+// which returns the subscriptions match reports true for; it is called
+// with their lock held.
+func (e *covEngine) which(match func(*covSub) bool) []*covSub {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []*covSub
+	for _, sub := range e.subs {
+		sub.mu.Lock()
+		if match(sub) {
+			out = append(out, sub)
+		}
+		sub.mu.Unlock()
+	}
+	return out
+}
+
 // kick schedules an evaluation of sub; initial forces a notification.
 func (e *covEngine) kick(sub *covSub, initial bool) {
 	sub.mu.Lock()
@@ -312,6 +397,7 @@ func (e *covEngine) run(sub *covSub) {
 			return
 		}
 		sub.dirty = false
+		sub.waiting, sub.retryAt = false, time.Time{} // this is it
 		initial := sub.initial
 		sub.initial = false
 		sub.mu.Unlock()
@@ -342,6 +428,19 @@ func (e *covEngine) evaluate(sub *covSub, initial bool) {
 	}
 	var send []objValues
 	trigger := initial
+	// An object that did not answer is left out, and what was read of it
+	// not used: sub is evaluated again for it (await).
+	gen := s.objCalls.releases.Load()
+	missed, overrun, pending := false, false, false
+	miss := func(err error) {
+		missed = true
+		if !errors.Is(err, errObjectSkipped) {
+			overrun = true
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			pending = true
+		}
+	}
 	sub.mu.Lock()
 	targets := sub.targets // replaced, never changed in place
 	sub.mu.Unlock()
@@ -359,29 +458,49 @@ func (e *covEngine) evaluate(sub *covSub, initial bool) {
 					return covIncrement{inc, analog}, nil
 				})
 				if err != nil {
-					continue // the object did not answer: the subscription's others go on
+					if notAnswered(err) {
+						miss(err)
+					}
+					continue // the subscription's others go on
 				}
 				inc, analog = got.inc, got.analog
 			} else {
 				inc, analog = r.COVIncrement()
 			}
 		}
+		changed, answered := false, true
 		for _, ref := range t.refs {
 			if ctx.Err() != nil {
 				return // the object may be the application's: not called after Close began
 			}
 			v, err := s.readObject(ctx, t.obj, o, ref.prop)
+			if notAnswered(err) {
+				miss(err)
+				answered = false
+				break
+			}
 			if err != nil {
 				continue
 			}
 			if !ref.haveLast || significant(ref, v, inc, analog) {
-				trigger = true
+				changed = true
 				ref.changedAt = timeOfDay(now)
 			}
 			ov.values = append(ov.values, service.PropertyValue{Property: ref.prop, Value: v})
 			ov.refs = append(ov.refs, ref)
 		}
-		send = append(send, ov)
+		if answered {
+			trigger = trigger || changed
+			send = append(send, ov)
+		}
+	}
+	if missed {
+		e.await(sub, gen, overrun, pending)
+		if len(send) == 0 {
+			return
+		}
+	} else {
+		sub.misses = 0
 	}
 	if !trigger || !s.dcc.mayInitiate(now) {
 		return
@@ -658,8 +777,13 @@ func (s *Server) subscribeCOVProperty(ctx context.Context, req *apdu.ConfirmedRe
 	}
 	refs := []*covRef{{prop: r.Property, increment: r.COVIncrement}}
 	if r.Property.Identifier != bacnet.PropertyStatusFlags {
-		if _, err := s.readObject(ctx, id, o, bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}); err == nil {
+		switch _, err := s.readObject(ctx, id, o, bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}); {
+		case err == nil:
 			refs = append(refs, &covRef{prop: bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}})
+		case notAnswered(err):
+			// Whether the object has it is not known: a subscription without
+			// it would never report it.
+			return fail(err)
 		}
 	}
 	sub := &covSub{

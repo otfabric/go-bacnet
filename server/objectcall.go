@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,10 @@ type objectCalls struct {
 	// overrun counts the calls the server stopped waiting for, skipped the
 	// ones it did not make.
 	overrun, skipped atomic.Uint64
+	// releases counts the overrun calls that have returned: what was read
+	// from no object because of one is read again once it changes
+	// (covEngine.await).
+	releases atomic.Uint64
 }
 
 type objectCallKey struct {
@@ -114,6 +119,13 @@ var (
 	errObjectSkipped error = objectRefusal{"server: the object was not called: an earlier call has not returned", bacnet.ErrorCodeBusy}
 )
 
+// notAnswered reports whether err says that the object's code did not
+// answer in time or was not asked, rather than that it answered with an
+// error: what the read was for is still to be learnt.
+func notAnswered(err error) bool {
+	return errors.Is(err, errObjectOverrun) || errors.Is(err, errObjectSkipped) || errors.Is(err, context.DeadlineExceeded)
+}
+
 type objectRefusal struct {
 	msg  string
 	code uint16
@@ -142,6 +154,14 @@ func (e objectRefusal) As(target any) bool {
 //
 // It is called within guard, with no lock of the server held.
 func callObject[T any](ctx context.Context, s *Server, app bool, id bacnet.ObjectIdentifier, fn func(ctx context.Context) (T, error)) (T, error) {
+	return callObjectLate(ctx, s, app, id, fn, nil)
+}
+
+// callObjectLate is callObject for code that changes what others are to
+// learn of: late, when not nil, gets the result of a call that returned
+// after the server had stopped waiting for it, on the call's goroutine.
+// It must not block.
+func callObjectLate[T any](ctx context.Context, s *Server, app bool, id bacnet.ObjectIdentifier, fn func(ctx context.Context) (T, error), late func(T, error)) (T, error) {
 	var none T
 	if err := ctx.Err(); err != nil {
 		return none, err
@@ -163,7 +183,11 @@ func callObject[T any](ctx context.Context, s *Server, app bool, id bacnet.Objec
 	// v and err are read only once fn returned.
 	var v T
 	var err error
-	switch s.runObject(bound.Done(), k, func() { v, err = fn(ctx) }) {
+	var after func()
+	if late != nil {
+		after = func() { late(v, err) }
+	}
+	switch s.runObject(bound.Done(), k, func() { v, err = fn(ctx) }, after) {
 	case callReturned:
 		return v, err
 	case callFailed:
@@ -175,22 +199,34 @@ func callObject[T any](ctx context.Context, s *Server, app bool, id bacnet.Objec
 	}
 }
 
-// runObject is callBounded for the object of k.
-func (s *Server) runObject(bound <-chan struct{}, k objectCallKey, fn func()) callOutcome {
+// runObject is callBounded for the object of k. late, when not nil, runs
+// after fn returned, once the server had gone on without it.
+func (s *Server) runObject(bound <-chan struct{}, k objectCallKey, fn, late func()) callOutcome {
 	c := &s.objCalls
-	// state: 0 while fn runs, 1 once it returned, 2 once the server went on
-	// without it, counted in c until it returns. Changed with c.mu held.
-	state := 0
+	// state: 0 while fn runs, 1 once it ended, 2 once the server went on
+	// without it, counted in c until it ends; returned: fn returned
+	// normally. Both are changed with c.mu held.
+	state, returned := 0, false
 	r := s.gr.CallInlineWithin(bound, func() {
+		ok := false
 		defer func() {
 			c.mu.Lock()
-			defer c.mu.Unlock()
-			if state == 2 {
+			left := state == 2
+			if left {
 				c.hold(k, -1)
 			}
-			state = 1
+			state, returned = 1, ok
+			c.mu.Unlock()
+			if !left {
+				return
+			}
+			if ok && late != nil && !s.closed.Load() {
+				late()
+			}
+			s.objectReleased()
 		}()
 		fn()
+		ok = true
 	})
 	fields := map[string]any{"object": k.id.String()}
 	switch {
@@ -203,17 +239,32 @@ func (s *Server) runObject(bound <-chan struct{}, k objectCallKey, fn func()) ca
 		return callClosed
 	}
 	c.mu.Lock()
-	if state == 0 {
+	ended, inTime := state != 0, returned
+	if !ended {
 		state = 2
 		c.hold(k, 1)
 	}
 	c.mu.Unlock()
+	if ended {
+		// It ended as the server was about to go on.
+		if inTime {
+			return callReturned
+		}
+		s.objectReleased()
+	}
 	fields["callback"], fields["overrun"] = "object", c.overrun.Add(1)
 	if k.src.IsValid() {
 		fields["source"] = k.src.String()
 	}
 	s.report(diag.KindCallback, "an object did not return by the request's deadline: the server does not call it for the same source until it does", fields)
 	return callOverrun
+}
+
+// objectReleased records that an overrun call has ended, and has what
+// waits for one evaluated again.
+func (s *Server) objectReleased() {
+	s.objCalls.releases.Add(1)
+	s.cov.released()
 }
 
 // canonical is the identifier the object found as id is served under: the

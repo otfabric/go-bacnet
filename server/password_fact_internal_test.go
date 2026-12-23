@@ -108,3 +108,27 @@ func TestPasswordCheckWithoutItsFactFails(t *testing.T) {
 		}
 	})
 }
+
+// TestPasswordFactsOfEightSourcesTakeEveryPlace is the limit of the share
+// (SECURITY.md): the checks of 8 source addresses, which over UDP a sender
+// may choose, take all the places, and then every source's check fails
+// until the observer has received some of the facts.
+func TestPasswordFactsOfEightSourcesTakeEveryPlace(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		p := newPasswordChecks(t)
+		const share = PasswordFactQueue / 8
+		for i := range PasswordFactQueue {
+			if err := p.check(netip.AddrPortFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(1 + i/share)}), 47808).String(), "secret"); err != nil {
+				t.Fatalf("check %d, within its source's share: %v", i+1, err)
+			}
+		}
+		if err := p.check("198.51.100.9:47808", "secret"); err == nil {
+			t.Fatal("a check passed without its fact")
+		}
+		p.release()
+		p.h.flush()
+		if err := p.check("198.51.100.9:47808", "secret"); err != nil {
+			t.Fatalf("once the facts were delivered: %v", err)
+		}
+	})
+}

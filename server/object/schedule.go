@@ -4,6 +4,8 @@ package object
 
 import (
 	"context"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/otfabric/go-bacnet"
@@ -93,6 +95,7 @@ type Schedule struct {
 	// left are the references the last write of Present_Value did not come
 	// to before its context ended: the next Poll goes on with them.
 	left    []DeviceObjectPropertyReference
+	listGen uint64 // counts the changes of refs
 	maxExc  int
 	maxRefs int
 }
@@ -512,8 +515,21 @@ func (s *Schedule) writeReferences(w Write) ([]bacnet.PropertyIdentifier, error)
 	if len(refs) > s.maxRefs {
 		return nil, ErrNoSpaceToWriteProperty
 	}
-	s.refs, s.left = refs, nil
+	s.refs = refs
+	s.listGen++
+	s.left = s.listed(s.left)
 	return []bacnet.PropertyIdentifier{bacnet.PropertyListOfObjectPropertyReferences}, nil
+}
+
+// listed returns those of refs that are in the list now. s.mu is held.
+func (s *Schedule) listed(refs []DeviceObjectPropertyReference) []DeviceObjectPropertyReference {
+	var out []DeviceObjectPropertyReference
+	for _, r := range refs {
+		if slices.ContainsFunc(s.refs, func(x DeviceObjectPropertyReference) bool { return reflect.DeepEqual(x, r) }) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // PresentValue returns Present_Value.
@@ -654,21 +670,30 @@ func (s *Schedule) Poll(ctx context.Context, now time.Time, dev *Device) {
 	if !pending {
 		refs = s.left
 	}
+	gen := s.listGen
 	s.pending, s.left = false, nil
 	s.mu.Unlock()
 	if len(refs) == 0 {
 		return
 	}
 	self := dev.Identifier()
-	for i, r := range refs {
-		if ctx.Err() != nil {
-			s.mu.Lock()
-			if !s.pending {
-				s.left = refs[i:]
-			}
-			s.mu.Unlock()
+	for len(refs) > 0 {
+		// The list may have been written since: a reference it no longer has
+		// is not written, neither now nor by the next Poll.
+		s.mu.Lock()
+		if s.listGen != gen {
+			refs, gen = s.listed(refs), s.listGen
+		}
+		ended := ctx.Err() != nil
+		if ended && !s.pending {
+			s.left = refs
+		}
+		s.mu.Unlock()
+		if ended || len(refs) == 0 {
 			return
 		}
+		r := refs[0]
+		refs = refs[1:]
 		if r.Device != nil && *r.Device != self {
 			continue // another device: the server does not initiate WriteProperty
 		}

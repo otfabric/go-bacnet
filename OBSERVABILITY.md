@@ -245,8 +245,9 @@ go1.27.4 at the same counts as v0.12.0).
   whose `FactPassword` cannot be queued fails whatever the password, so no
   check passes that the audit record misses. An observer that does not
   return therefore makes the server refuse DeviceCommunicationControl and
-  ReinitializeDevice once those places are taken, until it returns; other
-  services go on. Diagnostics and their consumers have no part in it.
+  ReinitializeDevice once those places are taken, until it returns, and one
+  that is slow while they are taken; the checks of 8 source addresses, which
+  over UDP can be forged, take them all. Other services go on. Diagnostics and their consumers have no part in it.
 - **It changes nothing else.** The observer's return, a panic or
   `runtime.Goexit` in it (a `callback` diagnostic) and a change to its
   argument leave what the library does next as it was. A `Fact` holds no

@@ -38,7 +38,7 @@ ObservationQueue is how many entries each of the server's two observation queues
 const PasswordFactQueue = 32
 ```
 
-PasswordFactQueue is how many FactPassword the queue of the facts holds beyond ObservationQueue, in places no other fact takes. One source (an IPv4 address, or an IPv6 /64, of the datagram's sender) takes at most an eighth of them (4): a password check whose fact does not fit fails (see WithObserver), so a source that floods its checks makes only its own fail.
+PasswordFactQueue is how many FactPassword the queue of the facts holds beyond ObservationQueue, in places no other fact takes. One source (an IPv4 address, or an IPv6 /64, of the datagram's sender) takes at most an eighth of them (4): a password check whose fact does not fit fails (see WithObserver), so the checks of one address leave places to the others. That binds only a sender that does not forge its address, which over UDP it can: the checks of 8 addresses take every place, and until the observer has received some of them every check fails. A slow observer is enough for that; it need not have stopped.
 
 ```go
 const PollBound = time.Second
@@ -400,7 +400,7 @@ func WithObserver(fn func(Fact)) Option
 
 WithObserver receives the server's security-relevant facts (Fact). The goroutine that detected the fact (the receive loop, the link goroutine, a request worker, housekeeping) queues it without waiting, and the observer runs on the delivery goroutine of the facts, one fact at a time, in the order they were detected: a fact may arrive after the request it is about was answered. The diagnostic function and the logger's handler run on another goroutine, with a queue of their own, so they neither delay a fact nor take its place, and may run at the same time as the observer. While the observer is slow its queue fills (ObservationQueue), and a fact that does not fit is dropped and counted (FactsDropped, Fact.LostBefore). Nothing it does changes what the server does next: its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument are ignored. A nil function is invalid.
 
-One property is deliberate: the password check of DeviceCommunicationControl and ReinitializeDevice requires its audit record. A check whose FactPassword cannot be queued, because the observer does not return and the places set aside for its source (PasswordFactQueue) are taken, fails whatever the password. With an observer that has stopped returning, those two services are refused once the places are taken (4 for one source, 32 in all), until it returns. A server without an observer has no such requirement.
+One property is deliberate: the password check of DeviceCommunicationControl and ReinitializeDevice requires its audit record. A check whose FactPassword cannot be queued, because the observer does not return and the places set aside for its source (PasswordFactQueue) are taken, fails whatever the password. With an observer that has stopped returning, those two services are refused once the places are taken (4 for one source, 32 in all), until it returns, and while a slow observer is behind by as many checks. A server without an observer has no such requirement.
 
 #### func WithPassword
 
