@@ -217,18 +217,18 @@ type Fact struct {
 	Outbound OutboundRequest
 	// Err is the fact's outcome (see the kinds).
 	Err error
-	// LostBefore is the number of facts, diagnostics and log entries the
-	// client dropped, because their queue was full or the client was
-	// closed, just before this FactDecided (see
-	// Client.ObservationsDropped).
+	// LostBefore is the number of facts the client dropped, because their
+	// queue was full or the client was closed, just before this
+	// FactDecided (see Client.FactsDropped).
 	LostBefore uint64
 }
 
 // WithObserver receives the client's security-relevant facts (Fact). A
-// FactDecided is queued, without waiting, together with the diagnostics and
-// log entries (WithDiagnosticFunc), and delivered on a goroutine of its
-// own in the order the decisions were made; one that does not fit is
-// dropped and counted (Client.ObservationsDropped, Fact.LostBefore). A
+// FactDecided is queued, without waiting, in a queue of 256 that holds
+// facts only, and delivered on a goroutine of its own in the order the
+// decisions were made; one that does not fit is dropped and counted
+// (Client.FactsDropped, Fact.LostBefore). Diagnostics and log entries
+// (WithDiagnosticFunc) neither delay a fact nor take its place. A
 // FactSendRefused is delivered on a goroutine of its own while the
 // application's call that was refused waits. Its return, a panic or
 // runtime.Goexit in it (reported as a callback diagnostic) and a change to
@@ -346,7 +346,7 @@ func (c *Client) observeDecision(ind Indication, err error) {
 		return
 	}
 	ind.Payload = nil
-	c.obs.Submit(func(lostBefore uint64) {
+	c.facts.Submit(func(lostBefore uint64) {
 		f := Fact{Kind: FactDecided, Indication: ind, Err: err, LostBefore: lostBefore}
 		if r := c.gr.Call(func() { fn(f) }); !r.Returned {
 			c.callbackFailed("observer", r)

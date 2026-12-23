@@ -29,7 +29,8 @@ type Lane struct {
 	mu      sync.Mutex
 	q       []entry
 	limit   int
-	general int // entries queued by Submit
+	general int // entries queued by Submit and SubmitWithin
+	within  int // those of them queued by SubmitWithin
 	// reserve places are taken only by SubmitReserved, at most share of
 	// them by one key; reserved counts those queued, held by key.
 	reserve  int
@@ -49,6 +50,7 @@ type entry struct {
 	// was.
 	key      any
 	reserved bool
+	within   bool // queued by SubmitWithin
 }
 
 // New returns a Lane that holds at most limit entries (DefaultLimit when
@@ -73,12 +75,31 @@ func (l *Lane) Submit(fn func(lostBefore uint64)) bool {
 	if l.closed || l.general >= l.limit {
 		return l.drop()
 	}
+	l.accept(entry{fn: fn})
+	return true
+}
+
+// SubmitWithin is Submit for the entries that together take at most n of
+// the Lane's places: one that finds n of them queued is dropped and
+// counted, so that the other places stay free for Submit.
+func (l *Lane) SubmitWithin(n int, fn func(lostBefore uint64)) bool {
+	l.mu.Lock()
+	if l.closed || l.general >= l.limit || l.within >= n {
+		return l.drop()
+	}
+	l.within++
+	l.accept(entry{fn: fn, within: true})
+	return true
+}
+
+// accept queues e, an entry of Submit or SubmitWithin, and unlocks l.
+func (l *Lane) accept(e entry) {
 	l.general++
-	l.q = append(l.q, entry{fn: fn, lost: l.lost})
+	e.lost = l.lost
+	l.q = append(l.q, e)
 	l.lost = 0
 	l.mu.Unlock()
 	l.signal()
-	return true
 }
 
 // drop counts an entry dropped and unlocks l; it reports false.
@@ -121,6 +142,9 @@ func (l *Lane) SubmitReserved(key any, fn func(lostBefore uint64)) bool {
 func (l *Lane) release(e entry) {
 	if !e.reserved {
 		l.general--
+		if e.within {
+			l.within--
+		}
 		return
 	}
 	l.reserved--

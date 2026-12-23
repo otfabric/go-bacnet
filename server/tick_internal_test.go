@@ -249,7 +249,7 @@ func TestNoPollOnceTheServerStopsStarting(t *testing.T) {
 		h.s.gr.Stop()
 		b := &boundedCalls{s: h.s, name: "Poller.Poll", bound: PollBound}
 		ran := false
-		b.call(bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeAnalogValue, Instance: 1}, func() { ran = true })
+		b.call(bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeAnalogValue, Instance: 1}, func(context.Context) { ran = true })
 		if ran || b.r != nil {
 			t.Fatal("a call after Stop")
 		}

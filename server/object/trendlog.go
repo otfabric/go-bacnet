@@ -75,6 +75,7 @@ type TrendLog struct {
 	records  []logEntry // oldest first
 	total    uint32     // Total_Record_Count: sequence number of the newest
 	lastPoll time.Time
+	retried  bool
 }
 
 type logEntry struct {
@@ -219,21 +220,53 @@ func (tl *TrendLog) Poll(ctx context.Context, now time.Time, dev *Device) {
 		return
 	}
 	tl.mu.Lock()
+	before := tl.lastPoll
 	tl.lastPoll = now
 	tl.mu.Unlock()
 	o, ok := dev.Object(*tl.cfg.Source)
 	if !ok || ctx.Err() != nil {
 		return // the source may be the application's: not called once ctx has ended
 	}
+	// late reports that ctx ended before the sample was read (tl.retried: the
+	// sample now due was read late once already): it is not
+	// logged. The next Poll reads it once more, not the Poll an interval
+	// later; when that is late too the sample is given up, so that a source
+	// that is always slow is read twice per interval, not at every Poll.
+	late := func() bool {
+		if ctx.Err() == nil {
+			return false
+		}
+		tl.mu.Lock()
+		if tl.retried = !tl.retried; tl.retried {
+			tl.lastPoll = before
+		}
+		tl.mu.Unlock()
+		return true
+	}
 	v, err := o.ReadProperty(ctx, bacnet.PropertyReference{Identifier: tl.cfg.SourceProperty})
 	if err != nil {
+		if !late() {
+			tl.answered()
+		}
 		return
 	}
 	var flags *bacnet.BitString
 	if sf, err := o.ReadProperty(ctx, bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}); err == nil && sf.Kind == bacnet.ValueBitString {
 		flags = &sf.BitString
 	}
+	if late() {
+		return
+	}
+	tl.answered()
 	_ = tl.Log(now, v, flags)
+}
+
+// answered records that the source was read in time: the next sample may
+// be retried.
+func (tl *TrendLog) answered() {
+	tl.mu.Lock()
+	tl.retried = false
+	tl.mu.Unlock()
 }
 
 // ReadRange implements RangeReader for Log_Buffer (clause 15.8). Where the

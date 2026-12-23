@@ -6,6 +6,7 @@ import (
 	"context"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-bacnet"
@@ -129,8 +130,8 @@ type Device struct {
 	status    uint32
 
 	omu       sync.Mutex
-	observers map[int]Notifier
-	nextObs   int
+	observers []*observer // replaced, never changed in place
+	dropped   atomic.Uint64
 
 	rt Runtime
 }
@@ -157,7 +158,6 @@ func NewDevice(cfg DeviceConfig) (*Device, error) {
 		names:     make(map[string]bacnet.ObjectIdentifier),
 		nameOf:    make(map[bacnet.ObjectIdentifier]string),
 		factories: make(map[bacnet.ObjectType]Factory),
-		observers: make(map[int]Notifier),
 	}
 	d.objects[id] = d
 	d.names[cfg.Name] = id
@@ -363,14 +363,29 @@ func (d *Device) Add(o Object) error {
 
 // Remove removes an object. The Device itself cannot be removed.
 func (d *Device) Remove(id bacnet.ObjectIdentifier) error {
+	o, err := d.Detach(id)
+	if err != nil {
+		return err
+	}
+	if n, ok := o.(Notifying); ok {
+		n.SetNotifier(nil)
+	}
+	return nil
+}
+
+// Detach is Remove without a call of the object: it takes the object out of
+// the Device and returns it, with the notifier it was given still set. The
+// caller calls SetNotifier(nil) (Notifying) itself. The server uses it, so
+// that an object whose code does not return can be removed.
+func (d *Device) Detach(id bacnet.ObjectIdentifier) (Object, error) {
 	if id == d.Identifier() {
-		return ErrNotDeletable
+		return nil, ErrNotDeletable
 	}
 	d.tmu.Lock()
 	o, ok := d.objects[id]
 	if !ok {
 		d.tmu.Unlock()
-		return ErrUnknownObject
+		return nil, ErrUnknownObject
 	}
 	// The name comes from the table, not from the object: its lock may be
 	// held by a goroutine that is waiting to read the table.
@@ -379,11 +394,17 @@ func (d *Device) Remove(id bacnet.ObjectIdentifier) error {
 	delete(d.nameOf, id)
 	d.revision++
 	d.tmu.Unlock()
-	if n, ok := o.(Notifying); ok {
-		n.SetNotifier(nil)
-	}
 	d.dispatch(Change{Object: d.Identifier(), Properties: []bacnet.PropertyIdentifier{bacnet.PropertyObjectList, bacnet.PropertyDatabaseRevision}})
-	return nil
+	return o, nil
+}
+
+// IdentifierByName returns the identifier under which the object named name
+// is in the Device. It calls nothing of the object.
+func (d *Device) IdentifierByName(name string) (bacnet.ObjectIdentifier, bool) {
+	d.tmu.RLock()
+	defer d.tmu.RUnlock()
+	id, ok := d.names[name]
+	return id, ok
 }
 
 // Rename changes the Object_Name of an object, keeping names unique. The
@@ -397,8 +418,7 @@ func (d *Device) Rename(id bacnet.ObjectIdentifier, name string) error {
 	if changed, err := d.rename(id, name); !changed {
 		return err
 	}
-	// The notifiers, the application's among them, are called with no
-	// lock of the Device held: one may rename again.
+	// Dispatched with no lock of the Device held.
 	d.dispatch(Change{Object: id, Properties: []bacnet.PropertyIdentifier{bacnet.PropertyObjectName}})
 	return nil
 }
@@ -481,6 +501,14 @@ func (d *Device) RegisterFactory(t bacnet.ObjectType, f Factory) {
 // Create creates an object with a registered factory. instance nil picks
 // the lowest free instance. The object is added to the device.
 func (d *Device) Create(t bacnet.ObjectType, instance *uint32, name string) (Object, error) {
+	return d.CreateContext(context.Background(), t, instance, name)
+}
+
+// CreateContext is Create bounded by ctx: an object whose factory returned
+// it after ctx ended is not added, and the context's error is returned. The
+// server creates the objects of CreateObject with it, with the request's
+// context.
+func (d *Device) CreateContext(ctx context.Context, t bacnet.ObjectType, instance *uint32, name string) (Object, error) {
 	d.tmu.RLock()
 	f, ok := d.factories[t]
 	d.tmu.RUnlock()
@@ -525,6 +553,9 @@ func (d *Device) Create(t bacnet.ObjectType, instance *uint32, name string) (Obj
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if b, ok := baseOf(o); ok {
 		b.SetDeletable(true)
 	}
@@ -557,34 +588,6 @@ func itoa(u uint32) string {
 		u /= 10
 	}
 	return string(b[i:])
-}
-
-// Observe registers fn for every change of every object, the Device
-// included. fn runs on the goroutine that made the change and must not
-// block; it must not call back into the object that changed.
-func (d *Device) Observe(fn Notifier) (cancel func()) {
-	d.omu.Lock()
-	id := d.nextObs
-	d.nextObs++
-	d.observers[id] = fn
-	d.omu.Unlock()
-	return func() {
-		d.omu.Lock()
-		delete(d.observers, id)
-		d.omu.Unlock()
-	}
-}
-
-func (d *Device) dispatch(c Change) {
-	d.omu.Lock()
-	fns := make([]Notifier, 0, len(d.observers))
-	for _, fn := range d.observers {
-		fns = append(fns, fn)
-	}
-	d.omu.Unlock()
-	for _, fn := range fns {
-		fn(c)
-	}
 }
 
 // WriteProperty implements Object for the Device object. Object_Name is

@@ -4,6 +4,7 @@ package group
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"slices"
 	"sync"
@@ -448,6 +449,45 @@ func TestGroupFinal(t *testing.T) {
 			t.Fatalf("total %d discarded %d, want 1 0: Final after abandonment is not counted", tot, d)
 		}
 		close(gate)
+	})
+}
+
+// Release runs the code that releases what the owner holds also once the
+// group abandoned, and waits for it as long as its caller says: code left
+// then is counted until it ends.
+func TestGroupRelease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g Group
+		after := func(d time.Duration) <-chan time.Time { return time.After(d) }
+		if r := g.Release(func() { time.Sleep(time.Second) })(after(2 * time.Second)); !r.Returned {
+			t.Fatalf("result %+v", r)
+		}
+		g.Abandon()
+		done := g.Release(func() {})
+		synctest.Wait()
+		if r := done(after(0)); !r.Returned {
+			t.Fatalf("after abandonment: %+v", r)
+		}
+		r := g.Release(func() { panic("close failed") })(after(time.Second))
+		if err := ReleaseError("x", r); r.Returned || r.Abandoned || err.Error() != "x: Close did not return normally: close failed" {
+			t.Fatalf("%+v: %v", r, err)
+		}
+		if n, tot, _ := g.Abandonment(); n != 0 || tot != 0 {
+			t.Fatalf("running %d total %d", n, tot)
+		}
+		gate := make(chan struct{})
+		r = g.Release(func() { <-gate })(after(time.Second))
+		if err := ReleaseError("x", r); !r.Abandoned || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%+v: %v", r, err)
+		}
+		if n, tot, _ := g.Abandonment(); n != 1 || tot != 1 {
+			t.Fatalf("running %d total %d, want 1 1", n, tot)
+		}
+		close(gate)
+		synctest.Wait()
+		if n, tot, _ := g.Abandonment(); n != 0 || tot != 1 {
+			t.Fatalf("running %d total %d, want 0 1", n, tot)
+		}
 	})
 }
 

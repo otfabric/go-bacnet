@@ -167,68 +167,111 @@ func TestHandlerQueueDropsAndCounts(t *testing.T) {
 	})
 }
 
-// C1: the diagnostics, log entries and facts queue behind a diagnostic
+// C1, OBS-R03: diagnostics and log entries queue behind a diagnostic
 // function that blocks, up to the bound; the rest are dropped and counted,
-// and the next one delivered, a diagnostic and its log entry or a fact,
-// says how many were dropped before it.
+// and the next one delivered, a diagnostic and its log entry, says how many
+// were dropped before it. The facts have a queue and a goroutine of their
+// own: they are delivered meanwhile and none is lost.
 func TestObservationQueueDropsAndCounts(t *testing.T) {
-	for _, next := range []string{"diagnostic", "fact"} {
-		t.Run(next, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				gate := make(chan struct{})
-				var log askLog
-				var logged lockedBuffer
-				var mu sync.Mutex
-				var diags []Diagnostic
-				var first atomic.Bool
-				env := bubblePair(t, WithAuthorizer(allowAll), WithObserver(log.observe),
-					WithLogger(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))),
-					WithDiagnosticFunc(func(d Diagnostic) {
-						if first.CompareAndSwap(false, true) {
-							<-gate
-						}
-						mu.Lock()
-						diags = append(diags, d)
-						mu.Unlock()
-					}))
-				injectMalformed(t, env)
-				synctest.Wait()
-				injectBatched(t, env, lane.DefaultLimit+1, injectMalformed)
-				injectBatched(t, env, 2, injectEventNotification)
-				if n := env.Client.ObservationsDropped(); n != 3 {
-					t.Fatalf("ObservationsDropped %d, want 3", n)
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		var log askLog
+		var logged lockedBuffer
+		var mu sync.Mutex
+		var diags []Diagnostic
+		var first atomic.Bool
+		env := bubblePair(t, WithAuthorizer(allowAll), WithObserver(log.observe),
+			WithLogger(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))),
+			WithDiagnosticFunc(func(d Diagnostic) {
+				if first.CompareAndSwap(false, true) {
+					<-gate
 				}
-				close(gate)
-				synctest.Wait()
-				if next == "fact" {
-					injectEventNotification(t, env)
-					synctest.Wait()
-					if _, facts := log.snapshot(); len(facts) != 1 || facts[0].LostBefore != 3 || facts[0].Err != nil {
-						t.Fatalf("facts %+v, want one with LostBefore 3", facts)
-					}
-					return
-				}
-				injectMalformed(t, env)
-				synctest.Wait()
 				mu.Lock()
-				defer mu.Unlock()
-				if len(diags) != 2+lane.DefaultLimit {
-					t.Fatalf("%d diagnostics, want %d", len(diags), 2+lane.DefaultLimit)
+				diags = append(diags, d)
+				mu.Unlock()
+			}))
+		injectMalformed(t, env)
+		synctest.Wait()
+		injectBatched(t, env, lane.DefaultLimit+3, injectMalformed)
+		injectBatched(t, env, 2, injectEventNotification)
+		if n := env.Client.ObservationsDropped(); n != 3 {
+			t.Errorf("ObservationsDropped %d, want 3", n)
+		}
+		_, facts := log.snapshot()
+		if n := env.Client.FactsDropped(); n != 0 || len(facts) != 2 || facts[0].LostBefore != 0 || facts[0].Err != nil {
+			t.Errorf("while the diagnostic function blocks: FactsDropped %d, facts %+v, want two and none lost", n, facts)
+		}
+		close(gate)
+		synctest.Wait()
+		injectMalformed(t, env)
+		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(diags) != 2+lane.DefaultLimit {
+			t.Fatalf("%d diagnostics, want %d", len(diags), 2+lane.DefaultLimit)
+		}
+		for i, d := range diags[:1+lane.DefaultLimit] {
+			if d.LostBefore != 0 {
+				t.Fatalf("diagnostic %d: LostBefore %d", i, d.LostBefore)
+			}
+		}
+		if last := diags[len(diags)-1]; last.LostBefore != 3 {
+			t.Fatalf("last diagnostic %+v, want LostBefore 3", last)
+		}
+		if out := logged.String(); strings.Count(out, "lost_before=3") != 1 || strings.Count(out, "lost_before") != 1 {
+			t.Fatalf("log:\n%s", out)
+		}
+	})
+}
+
+// OBS-R03, saturation of the facts themselves: behind an observer that
+// blocks the facts wait up to the bound, the rest are dropped, counted in
+// FactsDropped, and the next one delivered says how many. Diagnostics are
+// delivered meanwhile. Close then delivers what is queued (shutdown).
+func TestFactQueueDropsAndCounts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		var mu sync.Mutex
+		var facts []Fact
+		var first atomic.Bool
+		var diags atomic.Int32
+		env := bubblePair(t, WithAuthorizer(allowAll), WithDiagnosticFunc(func(Diagnostic) { diags.Add(1) }),
+			WithObserver(func(f Fact) {
+				if first.CompareAndSwap(false, true) {
+					<-gate
 				}
-				for i, d := range diags[:1+lane.DefaultLimit] {
-					if d.LostBefore != 0 {
-						t.Fatalf("diagnostic %d: LostBefore %d", i, d.LostBefore)
-					}
-				}
-				if last := diags[len(diags)-1]; last.LostBefore != 3 {
-					t.Fatalf("last diagnostic %+v, want LostBefore 3", last)
-				}
-				if out := logged.String(); strings.Count(out, "lost_before=3") != 1 || strings.Count(out, "lost_before") != 1 {
-					t.Fatalf("log:\n%s", out)
-				}
-			})
-		})
-	}
+				mu.Lock()
+				facts = append(facts, f)
+				mu.Unlock()
+			}))
+		injectEventNotification(t, env)
+		synctest.Wait()
+		injectBatched(t, env, lane.DefaultLimit+3, injectEventNotification)
+		if n := env.Client.FactsDropped(); n != 3 {
+			t.Fatalf("FactsDropped %d, want 3", n)
+		}
+		before := diags.Load()
+		injectMalformed(t, env)
+		synctest.Wait()
+		if diags.Load() != before+1 {
+			t.Error("a diagnostic waited for the observer")
+		}
+		close(gate)
+		synctest.Wait()
+		injectEventNotification(t, env)
+		synctest.Wait()
+		if err := env.Client.Close(); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(facts) != 2+lane.DefaultLimit || facts[len(facts)-1].LostBefore != 3 || facts[len(facts)-2].LostBefore != 0 {
+			t.Fatalf("%d facts, last %+v", len(facts), facts[len(facts)-1])
+		}
+		if n := env.Client.FactsDropped(); n != 3 {
+			t.Fatalf("FactsDropped %d after Close, want 3", n)
+		}
+	})
 }
 
 // C2: the Authorizer decides one indication at a time, off the receive

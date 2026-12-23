@@ -17,6 +17,8 @@
 package group
 
 import (
+	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -250,6 +252,51 @@ func (g *Group) call(fn func(), deadline <-chan struct{}) guard.Result {
 		g.running.Add(1 - int64(state.Swap(2)))
 	}
 	return r
+}
+
+// Release runs fn, the application's code that releases what the owner
+// holds, such as a transport's Close, on a goroutine of its own, also once
+// g abandoned, and returns the function that waits for it. The owner calls
+// wait once, with what bounds the wait: a call that has not ended when
+// timeout fires is counted as abandoned (Abandonment) until it ends, and
+// the Result has Abandoned set.
+func (g *Group) Release(fn func()) (wait func(timeout <-chan time.Time) guard.Result) {
+	// state: 0 while fn runs, 1 once it ended, 2 once the owner stopped
+	// waiting for it.
+	var state atomic.Int32
+	ended := make(chan guard.Result, 1)
+	go func() {
+		r := guard.Call(fn)
+		if state.Swap(1) == 2 {
+			g.running.Add(-1)
+		}
+		ended <- r
+	}()
+	return func(timeout <-chan time.Time) guard.Result {
+		select {
+		case r := <-ended:
+			return r
+		default:
+		}
+		select {
+		case r := <-ended:
+			return r
+		case <-timeout:
+		}
+		g.total.Add(1)
+		g.running.Add(1 - int64(state.Swap(2)))
+		return guard.Result{Abandoned: true}
+	}
+}
+
+// ReleaseError is the error of a Close whose Release of what (a transport,
+// an acceptor) ended in r without returning. One that did not end within
+// the bound matches context.DeadlineExceeded.
+func ReleaseError(what string, r guard.Result) error {
+	if r.Abandoned {
+		return fmt.Errorf("%s: Close did not return within the close timeout: %w", what, context.DeadlineExceeded)
+	}
+	return fmt.Errorf("%s: Close did not return normally: %s", what, r.String())
 }
 
 // Done returns a channel closed when g abandons.

@@ -130,6 +130,12 @@ const (
 Logging types (BACnetLoggingType).
 
 ```go
+const ChangeQueue = 256
+```
+
+ChangeQueue is how many changes wait at most for one function registered with Device.Observe. One more is dropped and counted (ChangesDropped).
+
+```go
 const NodeTypeMax uint32 = 22
 ```
 
@@ -243,6 +249,8 @@ type Base struct {
 	// setting is held while the application's Set function of a property
 	// runs: one at a time per object.
 
+	// a property has a Get or Set function of the application's
+
 }
 ```
 
@@ -306,6 +314,14 @@ func (b *Base) ReadProperty(ctx context.Context, ref bacnet.PropertyReference) (
 
 ReadProperty implements Object. The application's Get function runs after the object's lock is released, and only while ctx has not ended.
 
+#### func (Base) RunsApplicationCode
+
+```go
+func (b *Base) RunsApplicationCode() bool
+```
+
+RunsApplicationCode reports whether reading or writing the object may run the application's code: whether a property defined with Define has a Get or Set function. The server waits for the reads and writes of such an object, and of every object of the application's own types, no longer than the request's deadline.
+
 #### func (Base) SetDeletable
 
 ```go
@@ -330,13 +346,15 @@ func (b *Base) Update(fn func() []bacnet.PropertyIdentifier)
 
 Update runs fn with the object's lock held and then reports the changed properties to the Device. Built-in objects use it for application-side updates (a new sensor reading, for example). The lock is released also when fn does not return normally.
 
+fn is a critical section of the caller's: it only copies values it already has, and returns at once. While it runs, every read and write of this object waits, on the server's request workers, COV senders, event engine and housekeeping too, and the server puts no bound on that wait. fn does no I/O, takes no lock another goroutine may hold while it uses the object, calls no method of this object, and does not close the server. Obtain a value first and store it with Update after.
+
 #### func (Base) View
 
 ```go
 func (b *Base) View(fn func())
 ```
 
-View runs fn with the object's lock held for reading.
+View runs fn with the object's lock held for reading: a critical section of the caller's, as in Update. While it runs, writes of the object wait, and reads that arrive after such a write wait as well.
 
 #### func (Base) WriteProperty
 
@@ -541,6 +559,8 @@ type Device struct {
 
 	// the name each object is registered under
 
+	// replaced, never changed in place
+
 }
 ```
 
@@ -572,6 +592,14 @@ func (d *Device) Bind(rt Runtime)
 
 Bind connects the Device to the server that serves it. The server calls it; a Device can be served by one server at a time.
 
+#### func (Device) ChangesDropped
+
+```go
+func (d *Device) ChangesDropped() uint64
+```
+
+ChangesDropped returns how many changes were not delivered to a function registered with Observe because its queue (ChangeQueue) was full.
+
 #### func (Device) Config
 
 ```go
@@ -588,6 +616,14 @@ func (d *Device) Create(t bacnet.ObjectType, instance *uint32, name string) (Obj
 
 Create creates an object with a registered factory. instance nil picks the lowest free instance. The object is added to the device.
 
+#### func (Device) CreateContext
+
+```go
+func (d *Device) CreateContext(ctx context.Context, t bacnet.ObjectType, instance *uint32, name string) (Object, error)
+```
+
+CreateContext is Create bounded by ctx: an object whose factory returned it after ctx ended is not added, and the context's error is returned. The server creates the objects of CreateObject with it, with the request's context.
+
 #### func (Device) DatabaseRevision
 
 ```go
@@ -595,6 +631,22 @@ func (d *Device) DatabaseRevision() uint32
 ```
 
 DatabaseRevision returns Database\_Revision. It increases when an object is added, removed or renamed (clause 12.11).
+
+#### func (Device) Detach
+
+```go
+func (d *Device) Detach(id bacnet.ObjectIdentifier) (Object, error)
+```
+
+Detach is Remove without a call of the object: it takes the object out of the Device and returns it, with the notifier it was given still set. The caller calls SetNotifier(nil) (Notifying) itself. The server uses it, so that an object whose code does not return can be removed.
+
+#### func (Device) IdentifierByName
+
+```go
+func (d *Device) IdentifierByName(name string) (bacnet.ObjectIdentifier, bool)
+```
+
+IdentifierByName returns the identifier under which the object named name is in the Device. It calls nothing of the object.
 
 #### func (Device) Object
 
@@ -626,7 +678,11 @@ ObjectIdentifiers returns every object, the Device first.
 func (d *Device) Observe(fn Notifier) (cancel func())
 ```
 
-Observe registers fn for every change of every object, the Device included. fn runs on the goroutine that made the change and must not block; it must not call back into the object that changed.
+Observe registers fn for every change of every object, the Device included, until cancel is called.
+
+fn runs on a goroutine of its own, one change at a time, in the order the changes were made. The goroutine that made a change queues it without waiting, so fn may block, read and write any object, the one that changed included, and close the server; by the time it runs, the object may have changed again. While fn is slower than the changes, its queue fills (ChangeQueue), and a change that does not fit is dropped and counted (ChangesDropped): fn then reads the objects it follows again. Functions registered apart have a queue and a goroutine each and may run at the same time. A fn that panics or calls runtime.Goexit loses that change only; the server that serves the Device reports it as a callback diagnostic.
+
+cancel does not wait: a call of fn in progress goes on, and none starts after it. The server's Close does not end the delivery, which belongs to the Device.
 
 #### func (Device) RegisterFactory
 
@@ -1058,7 +1114,7 @@ NotificationClassConfig configures a Notification Class object.
 type Notifier func(Change)
 ```
 
-Notifier receives changes; a Device installs one in every object it holds. Implementations of Object that report COV or events call it after a value changed, never while holding their own lock.
+Notifier receives changes; a Device installs one in every object it holds. Implementations of Object that report COV or events call it after a value changed, never while holding their own lock. The one a Device installs queues the change and returns at once (Device.Observe).
 
 ### type Notifying
 
@@ -1301,8 +1357,11 @@ type Property struct {
 	// writes of the object, so it may read other objects; it must guard
 	// what it reads itself. It is not called once the context of the read
 	// has ended (the request's APDU timeout, the server's Close): the read
-	// then fails with the context's error. The same holds for Set,
-	// GetContext and SetContext.
+	// then fails with the context's error. The server waits for it until
+	// then, and 100 ms for it to return, not longer: what it returns later
+	// is not used. The same holds for Set, GetContext and SetContext; what
+	// a Set that returns later changed itself stays changed, although its
+	// write was answered with an error.
 	Get func() bacnet.ApplicationValue
 	// Set, when set, handles writes instead of the default (which stores a
 	// value of one of Kinds). It runs without the object's lock, one Set
@@ -1417,6 +1476,10 @@ type Schedule struct {
 	// datatype; ValueNull while undetermined
 
 	// Present_Value is still to be written to the references
+	// left are the references the last write of Present_Value did not come
+	// to before its context ended: the next Poll goes on with them.
+
+	// counts the changes of refs
 
 }
 ```
@@ -1437,7 +1500,7 @@ NewSchedule returns a Schedule object.
 func (s *Schedule) Poll(ctx context.Context, now time.Time, dev *Device)
 ```
 
-Poll implements Poller: Present\_Value is evaluated against the server's clock unless Out\_Of\_Service is TRUE, and a changed (or written) value is written to the references.
+Poll implements Poller: Present\_Value is evaluated against the server's clock unless Out\_Of\_Service is TRUE, and a changed (or written) value is written to the references. Once ctx has ended nothing it evaluated or was allowed late is applied; the references it had not come to are written by the next Poll.
 
 #### func (Schedule) PresentValue
 

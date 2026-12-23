@@ -3,13 +3,15 @@
 package server
 
 import (
+	"context"
 	"time"
 
 	"github.com/otfabric/go-bacnet/server/object"
 )
 
 // PollBound is how long housekeeping waits for one object's Poll. A Poll
-// that has not returned by then goes on by itself; housekeeping goes on
+// that has not returned by then goes on by itself, with its context ended,
+// so that nothing it still allows is applied; housekeeping goes on
 // with the next object, and gives this one no tick until its Poll
 // returned (PollsOverrun, PollsSkipped).
 const PollBound = time.Second
@@ -46,7 +48,7 @@ func (s *Server) poll(now time.Time) {
 		if !ok {
 			continue
 		}
-		s.polls.call(id, func() { p.Poll(s.ctx, now, s.dev) })
+		s.polls.call(id, func(ctx context.Context) { p.Poll(ctx, now, s.dev) })
 	}
 }
 

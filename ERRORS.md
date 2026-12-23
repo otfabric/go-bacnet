@@ -273,6 +273,16 @@ with `object.Err(class, code)`; the server sends them as the Error PDU of the
 request. `object.AsError` maps anything else to device/operational-problem,
 so an application failure reaches the network only as a well-formed Error.
 
+An object's method, or a `Property`'s `Get` or `Set`, that has not returned
+100 ms after the request's deadline is answered with
+device/operational-problem as well (clause 18). For a write that answer
+leaves the outcome open: the application's code may still carry it out.
+
+`Server.Close`, `Client.Close` and `sc.Hub.Close` return an error that
+matches `context.DeadlineExceeded` when the transport's (the acceptor's)
+`Close` did not return within the close timeout, and one that says how it
+ended when it panicked.
+
 Package `server/object` exports the errors its objects return:
 
 | Variable | Class / code |
@@ -291,7 +301,7 @@ Package `server/object` exports the errors its objects return:
 | `ErrNotCreatable` | object / dynamic-creation-not-supported |
 | `ErrUnsupportedType` | object / unsupported-object-type |
 | `ErrNoSpaceForObject` | resources / no-space-for-object |
-| `ErrBusy` | device / busy: a write to a property with the application's `Set` while another `Set` of the same object runs |
+| `ErrBusy` | device / busy: a write to a property with the application's `Set` while another `Set` of the same object runs; the server also answers it for an object whose earlier call for the same source has not returned past its deadline |
 | `ErrPropertyIsNotAList` | services / property-is-not-a-list |
 | `ErrListElementNotFound` | services / list-element-not-found |
 | `ErrNoSpaceForListElement` | resources / no-space-to-add-list-element |

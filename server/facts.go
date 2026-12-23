@@ -65,9 +65,9 @@ type Fact struct {
 	Request Request
 	// Err is the fact's outcome (see the kinds).
 	Err error
-	// LostBefore counts the facts and diagnostics dropped just before this
-	// one because the delivery goroutine's queue was full
-	// (ObservationQueue).
+	// LostBefore counts the facts (those of a BBMD's Observe included)
+	// dropped just before this one because their queue was full
+	// (ObservationQueue, PasswordFactQueue).
 	LostBefore uint64
 }
 
@@ -86,15 +86,27 @@ var (
 // WithObserver receives the server's security-relevant facts (Fact). The
 // goroutine that detected the fact (the receive loop, the link goroutine,
 // a request worker, housekeeping) queues it without waiting, and the
-// observer runs on the server's delivery goroutine, one fact at a time, in
-// the order they were detected, together with the diagnostic function and
-// the logger's handler: a fact may arrive after the request it is about
-// was answered. While the observer is slow the queue fills
+// observer runs on the delivery goroutine of the facts, one fact at a
+// time, in the order they were detected: a fact may arrive after the
+// request it is about was answered. The diagnostic function and the
+// logger's handler run on another goroutine, with a queue of their own, so
+// they neither delay a fact nor take its place, and may run at the same
+// time as the observer. While the observer is slow its queue fills
 // (ObservationQueue), and a fact that does not fit is dropped and counted
-// (ObservationsDropped, Fact.LostBefore). Nothing it does changes what the
+// (FactsDropped, Fact.LostBefore). Nothing it does changes what the
 // server does next: its return, a panic or runtime.Goexit in it (reported
 // as a callback diagnostic) and a change to its argument are ignored. A
 // nil function is invalid.
+//
+// One property is deliberate: the password check of
+// DeviceCommunicationControl and ReinitializeDevice requires its audit
+// record. A check whose FactPassword cannot be queued, because the
+// observer does not return and the places set aside for its source
+// (PasswordFactQueue) are taken, fails whatever the password. With an
+// observer that has stopped returning, those two services are refused once
+// the places are taken (4 for one source, 32 in all), until it returns, and
+// while a slow observer is behind by as many checks. A server without an
+// observer has no such requirement.
 func WithObserver(fn func(Fact)) Option {
 	return func(c *config) {
 		if fn == nil {
@@ -114,7 +126,7 @@ func (s *Server) observe(f Fact) bool {
 	return true
 }
 
-// deliver queues f for the observer on the delivery goroutine and reports
+// deliver queues f for the observer on the facts' delivery goroutine and reports
 // whether it was queued. A FactPassword takes the places set aside for it
 // (PasswordFactQueue), within its source's share. It is apart from observe
 // so that a Fact escapes to the heap only when there is an observer.
@@ -128,9 +140,9 @@ func (s *Server) deliver(f Fact) bool {
 		}
 	}
 	if f.Kind == FactPassword {
-		return s.lane.SubmitReserved(sourceOf(f.Request.Requester.Via.Addr), entry)
+		return s.facts.SubmitReserved(sourceOf(f.Request.Requester.Via.Addr), entry)
 	}
-	return s.lane.Submit(entry)
+	return s.facts.Submit(entry)
 }
 
 // limitReached reports a FactLimit for the request ctx belongs to.

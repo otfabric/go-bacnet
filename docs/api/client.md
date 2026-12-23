@@ -341,8 +341,9 @@ type Client struct {
 	// indications numbers what the Authorizer is asked (Indication.ID).
 
 	// The application's callbacks run on goroutines of their own, never on
-	// the receive loop: obs delivers the observer's facts, the diagnostic
-	// function and the logger; handlers the EventNotification handler
+	// the receive loop: facts delivers the observer's facts, obs what goes
+	// to the diagnostic function and the logger, so that neither of those
+	// delays a fact or takes its place; handlers the EventNotification handler
 	// (without an event dispatcher) and the Who-Am-I handler; decisions
 	// asks the Authorizer about the indications, in the order they arrived,
 	// and acts on those it allows. Each is bounded: what does not fit is
@@ -458,6 +459,8 @@ Requests still waiting for a response return bacnet.ErrClosed, wrapped in \*bacn
 
 Close waits for the client's goroutines, and for the application's callbacks they run (handlers, the event dispatcher's handler, the Authorizer, the observer, the diagnostic function and the logger), up to the close timeout (WithCloseTimeout, DefaultCloseTimeout). The event dispatcher, and the queues of facts, diagnostics and handler calls, deliver what they hold meanwhile; the indications still waiting for the Authorizer are discarded. A callback that has not returned by then is abandoned: Close returns without it, and Abandoned counts it until it returns. What is still queued then is discarded, and no callback is started any more; Abandoned counts these too.
 
+The transport's Close runs on a goroutine of its own and is waited for within the close timeout too: one that has not returned by then is abandoned like a callback, and Close returns an error that matches context.DeadlineExceeded. Otherwise Close returns what it returned. It may match that too when the transport's Close returned a timeout of its own: Abandoned tells whether it is still running.
+
 Close may be called from such a callback. It then does not wait for the callbacks in progress, the one that called it included: it abandons them at once, as at its bound, counted in Abandoned, and delivers nothing still queued, and the client sends nothing more: an indication refused because of it is not answered. Close recognises such a callback by the client's function that called it on the stack, whichever client, server, node or hub called it: a Close called there of another client abandons that client's callbacks at once as well. Called from a goroutine the callback started, Close waits as from any other goroutine, within its bound.
 
 #### func (Client) ConfirmedPrivateTransfer
@@ -562,6 +565,14 @@ func (c *Client) DiscoverObjects(ctx context.Context, opts WhoHasOptions) ([]Obj
 
 DiscoverObjects broadcasts a Who-Has and collects the I-Have replies seen since the call started. The collection window, the returned error and the broadcast path follow Discover. Objects() returns everything the registry still retains.
 
+#### func (Client) FactsDropped
+
+```go
+func (c *Client) FactsDropped() uint64
+```
+
+FactsDropped returns how many facts the client did not deliver to the observer because the queue of the facts was full or the client was closed. Diagnostics, log records and handler calls have queues of their own: they are not counted here and never cause a fact to be dropped.
+
 #### func (Client) ForeignDeviceRegistered
 
 ```go
@@ -648,7 +659,7 @@ Objects returns the I-Have object observation registry snapshot.
 func (c *Client) ObservationsDropped() uint64
 ```
 
-ObservationsDropped returns how many of the application's callback calls the client dropped because their queue was full or the client was closed: facts, diagnostics (and their log entries), and EventNotification and Who-Am-I handler calls. The next call delivered after a drop carries the number dropped just before it (LostBefore).
+ObservationsDropped returns how many of the application's callback calls the client dropped because their queue was full or the client was closed: facts, diagnostics (and their log entries), and EventNotification and Who-Am-I handler calls. The next call delivered after a drop from the same queue carries the number dropped just before it (LostBefore). FactsDropped counts the facts among them.
 
 #### func (Client) OpenAuditStream
 
@@ -1185,9 +1196,10 @@ type Diagnostic struct {
 	Kind    string
 	Message string
 	Fields  map[string]any
-	// LostBefore is the number of diagnostics, facts and log entries the
+	// LostBefore is the number of diagnostics (with their log entries) the
 	// client dropped, because their queue was full or the client was
-	// closed, just before this one (see Client.ObservationsDropped).
+	// closed, just before this one (see Client.ObservationsDropped). Facts
+	// have a queue of their own (Fact.LostBefore).
 	LostBefore uint64
 }
 ```
@@ -1334,10 +1346,9 @@ type Fact struct {
 	Outbound OutboundRequest
 	// Err is the fact's outcome (see the kinds).
 	Err error
-	// LostBefore is the number of facts, diagnostics and log entries the
-	// client dropped, because their queue was full or the client was
-	// closed, just before this FactDecided (see
-	// Client.ObservationsDropped).
+	// LostBefore is the number of facts the client dropped, because their
+	// queue was full or the client was closed, just before this
+	// FactDecided (see Client.FactsDropped).
 	LostBefore uint64
 }
 ```
@@ -1593,7 +1604,7 @@ WithAuthorizer installs the application's decision point (Authorizer). Without i
 func WithCloseTimeout(d time.Duration) Option
 ```
 
-WithCloseTimeout bounds how long Close waits for the application's callbacks that are running (handlers, the event dispatcher's handler, the Authorizer, the observer, the diagnostic function and the logger), and for the event dispatcher to deliver what it has queued. A callback still running then is abandoned and counted (Client.Abandoned). The default is DefaultCloseTimeout; a bound that is not positive makes New fail.
+WithCloseTimeout bounds how long Close waits for the application's callbacks that are running (handlers, the event dispatcher's handler, the Authorizer, the observer, the diagnostic function and the logger), and for the event dispatcher to deliver what it has queued, and for the transport's Close. Code still running then is abandoned and counted (Client.Abandoned); for the transport's, Close returns an error that matches context.DeadlineExceeded. The default is DefaultCloseTimeout; a bound that is not positive makes New fail.
 
 #### func WithDecodeLimits
 
@@ -1621,7 +1632,7 @@ func WithDiagnosticFunc(fn func(Diagnostic)) Option
 
 WithDiagnosticFunc registers a callback for client diagnostics: malformed or unexpected frames, responses that match no transaction, route and foreign-device changes, dropped queue entries. See OBSERVABILITY.md for the kinds.
 
-The callback runs on a goroutine of its own, never on the receive loop or a timer: the client queues each diagnostic, together with the observer's facts and the log entries, without waiting, and delivers them one at a time in the order they were reported. The queue holds 256 entries; a diagnostic that does not fit, or that is reported once the client is closed, is dropped and counted (Client.ObservationsDropped), and the next one delivered carries the number dropped just before it (LostBefore). A callback that blocks delays only the diagnostics, facts and log entries queued behind it. A panic is recovered and logged; Close may be called from the callback. Nil removes the callback. It may be combined with WithLogger.
+The callback runs on a goroutine of its own, never on the receive loop or a timer: the client queues each diagnostic, together with the log entries, without waiting, and delivers them one at a time in the order they were reported. The queue holds 256 entries; a diagnostic that does not fit, or that is reported once the client is closed, is dropped and counted (Client.ObservationsDropped), and the next one delivered carries the number dropped just before it (LostBefore). A callback that blocks delays only the diagnostics and log entries queued behind it; the observer's facts (WithObserver) have a queue and a goroutine of their own, so the two may run at the same time. A panic is recovered and logged; Close may be called from the callback. Nil removes the callback. It may be combined with WithLogger.
 
 #### func WithEventDispatcher
 
@@ -1691,7 +1702,7 @@ WithNetworkManagementEnabled opts into BVLC Write-BDT and similar OperationNetwo
 func WithObserver(fn func(Fact)) Option
 ```
 
-WithObserver receives the client's security-relevant facts (Fact). A FactDecided is queued, without waiting, together with the diagnostics and log entries (WithDiagnosticFunc), and delivered on a goroutine of its own in the order the decisions were made; one that does not fit is dropped and counted (Client.ObservationsDropped, Fact.LostBefore). A FactSendRefused is delivered on a goroutine of its own while the application's call that was refused waits. Its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument change nothing the client does; Close may be called from it. A nil function is invalid.
+WithObserver receives the client's security-relevant facts (Fact). A FactDecided is queued, without waiting, in a queue of 256 that holds facts only, and delivered on a goroutine of its own in the order the decisions were made; one that does not fit is dropped and counted (Client.FactsDropped, Fact.LostBefore). Diagnostics and log entries (WithDiagnosticFunc) neither delay a fact nor take its place. A FactSendRefused is delivered on a goroutine of its own while the application's call that was refused waits. Its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument change nothing the client does; Close may be called from it. A nil function is invalid.
 
 #### func WithPort
 

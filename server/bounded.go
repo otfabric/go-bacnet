@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,10 @@ type boundedCalls struct {
 
 	r     *runner
 	timer clock.Timer
+	// cancel ends the context of the current call at the bound. When the
+	// call returns before, its context goes on until the bound: the code
+	// may have handed it to a goroutine of its own.
+	cancel context.CancelFunc
 
 	mu sync.Mutex
 	// busy are the objects whose call the owner left and that has not
@@ -59,8 +64,9 @@ type runJob struct {
 
 // call runs fn, the code of the object id, and waits for it up to the
 // bound; it skips, and counts, an object whose earlier call it left. Once
-// Close began it starts nothing.
-func (b *boundedCalls) call(id bacnet.ObjectIdentifier, fn func()) {
+// Close began it starts nothing. fn's context ends at the bound and
+// with Close, not when fn returns.
+func (b *boundedCalls) call(id bacnet.ObjectIdentifier, fn func(ctx context.Context)) {
 	b.mu.Lock()
 	_, busy := b.busy[id]
 	b.mu.Unlock()
@@ -80,7 +86,13 @@ func (b *boundedCalls) call(id bacnet.ObjectIdentifier, fn func()) {
 	}
 	r := b.r
 	r.state = 0
-	r.jobs <- runJob{id: id, fn: fn}
+	// The deadline is on the context package's clock; what ends the call is
+	// the owner's timer, which cancels it (reachedBound). The context of a
+	// call that returned gives back its timer at that deadline, at most a
+	// bound later, or with the server's context.
+	var ctx context.Context
+	ctx, b.cancel = context.WithTimeout(b.s.ctx, b.bound)
+	r.jobs <- runJob{id: id, fn: func() { fn(ctx) }}
 	var ended, left bool
 	select {
 	case ended = <-r.done:
@@ -105,6 +117,7 @@ func (b *boundedCalls) reachedBound(r *runner, id bacnet.ObjectIdentifier) (ende
 		return <-r.done, false
 	}
 	r.state = 2
+	b.cancel()
 	if b.busy == nil {
 		b.busy = make(map[bacnet.ObjectIdentifier]struct{})
 	}

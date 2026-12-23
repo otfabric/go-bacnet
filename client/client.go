@@ -42,12 +42,14 @@ type Client struct {
 	indications atomic.Uint64
 
 	// The application's callbacks run on goroutines of their own, never on
-	// the receive loop: obs delivers the observer's facts, the diagnostic
-	// function and the logger; handlers the EventNotification handler
+	// the receive loop: facts delivers the observer's facts, obs what goes
+	// to the diagnostic function and the logger, so that neither of those
+	// delays a fact or takes its place; handlers the EventNotification handler
 	// (without an event dispatcher) and the Who-Am-I handler; decisions
 	// asks the Authorizer about the indications, in the order they arrived,
 	// and acts on those it allows. Each is bounded: what does not fit is
 	// dropped and counted.
+	facts     *lane.Lane
 	obs       *lane.Lane
 	handlers  *lane.Lane
 	decisions *lane.Lane
@@ -159,10 +161,12 @@ func New(opts ...Option) (*Client, error) {
 		objReg:        newObjectRegistry(cfg.diag, cfg.clock, cfg.registry),
 		eventHandler:  cfg.eventHandler,
 		whoAmIHandler: cfg.whoAmIHandler,
+		facts:         lane.New(lane.DefaultLimit, nil),
 		obs:           obs,
 		handlers:      lane.New(lane.DefaultLimit, nil),
 		decisions:     lane.New(maxPendingDecisions, nil),
 	}
+	gr.Go(c.facts.Run)
 	gr.Go(c.obs.Run)
 	gr.Go(c.handlers.Run)
 	gr.Go(c.decisions.Run)
@@ -197,6 +201,13 @@ func New(opts ...Option) (*Client, error) {
 // abandoned: Close returns without it, and Abandoned counts it until it
 // returns. What is still queued then is discarded, and no callback is
 // started any more; Abandoned counts these too.
+//
+// The transport's Close runs on a goroutine of its own and is waited for
+// within the close timeout too: one that has not returned by then is
+// abandoned like a callback, and Close returns an error that matches
+// context.DeadlineExceeded. Otherwise Close returns what it returned. It may match
+// that too when the transport's Close returned a timeout of its own:
+// Abandoned tells whether it is still running.
 //
 // Close may be called from such a callback. It then does not wait for the
 // callbacks in progress, the one that called it included: it abandons them
@@ -237,9 +248,18 @@ func (c *Client) Close() error {
 	// close timeout, as the event dispatcher's are.
 	c.undecided.Add(uint64(c.decisions.Discard()))
 	c.handlers.Close()
+	c.facts.Close()
 	c.obs.Close()
-	err := c.tr.Close()
+	bound := time.NewTimer(c.cfg.closeTimeout)
+	defer bound.Stop()
+	// The transport may be the application's: its Close runs apart, while
+	// the client's goroutines end.
+	var err error
+	closing := c.gr.Release(func() { err = c.tr.Close() })
 	c.gr.WaitFor(c.cfg.closeTimeout)
+	if r := closing(bound.C); !r.Returned {
+		return group.ReleaseError("client: transport", r)
+	}
 	return err
 }
 
@@ -271,10 +291,17 @@ func (c *Client) Abandoned() Abandonment {
 // the client dropped because their queue was full or the client was
 // closed: facts, diagnostics (and their log entries), and
 // EventNotification and Who-Am-I handler calls. The next call delivered
-// after a drop carries the number dropped just before it (LostBefore).
+// after a drop from the same queue carries the number dropped just before
+// it (LostBefore). FactsDropped counts the facts among them.
 func (c *Client) ObservationsDropped() uint64 {
-	return c.obs.Dropped() + c.handlers.Dropped()
+	return c.facts.Dropped() + c.obs.Dropped() + c.handlers.Dropped()
 }
+
+// FactsDropped returns how many facts the client did not deliver to the
+// observer because the queue of the facts was full or the client was
+// closed. Diagnostics, log records and handler calls have queues of their
+// own: they are not counted here and never cause a fact to be dropped.
+func (c *Client) FactsDropped() uint64 { return c.facts.Dropped() }
 
 // Devices returns the device observation registry snapshot.
 func (c *Client) Devices() []DeviceObservation {

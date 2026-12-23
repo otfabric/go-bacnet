@@ -16,7 +16,7 @@ import (
 // (h_arf.c, h_awf.c): an object that is not a File is
 // inconsistent-object-type, a method the file does not use is
 // invalid-file-access-method.
-func (s *Server) fileFor(id bacnet.ObjectIdentifier, access service.FileAccessMethod) (object.FileAccessor, error) {
+func (s *Server) fileFor(ctx context.Context, id bacnet.ObjectIdentifier, access service.FileAccessMethod) (object.FileAccessor, error) {
 	o, ok := s.dev.Object(id)
 	if !ok {
 		return nil, object.ErrUnknownObject
@@ -25,10 +25,20 @@ func (s *Server) fileFor(id bacnet.ObjectIdentifier, access service.FileAccessMe
 	if !ok || id.Type != bacnet.ObjectTypeFile {
 		return nil, object.ErrInconsistentObjectType
 	}
-	if f.StreamAccess() != (access == service.FileAccessStream) {
+	stream, err := callObject(ctx, s, !libraryObject(o), id, func(context.Context) (bool, error) { return f.StreamAccess(), nil })
+	if err != nil {
+		return nil, err
+	}
+	if stream != (access == service.FileAccessStream) {
 		return nil, object.ErrInvalidFileAccessMethod
 	}
 	return f, nil
+}
+
+// libraryFile is libraryObject for a File object.
+func libraryFile(f object.FileAccessor) bool {
+	o, ok := f.(object.Object)
+	return ok && libraryObject(o)
 }
 
 // atomicReadFile serves AtomicReadFile (clause 14.1). A reply larger than
@@ -39,23 +49,26 @@ func (s *Server) fileFor(id bacnet.ObjectIdentifier, access service.FileAccessMe
 // than the reply to this requester can carry. A reply with more is not
 // sent, so the answer is the one the requested count would get, and the
 // file copies nothing that cannot be sent.
-func (s *Server) atomicReadFile(_ context.Context, req *apdu.ConfirmedRequest, _ peer) result {
+func (s *Server) atomicReadFile(ctx context.Context, req *apdu.ConfirmedRequest, _ peer) result {
 	r, err := service.DecodeAtomicReadFile(req.Payload, s.limits)
 	if err != nil {
 		return rejectFor(err)
 	}
-	f, err := s.fileFor(r.File, r.Access)
+	f, err := s.fileFor(ctx, r.File, r.Access)
 	if err != nil {
 		return fail(err)
 	}
-	ack := service.AtomicReadFileACK{Access: r.Access, StartPosition: r.StartPosition}
 	count := min(r.Count, uint32(max(s.responseBudget(req), 0))+1)
-	if r.Access == service.FileAccessStream {
-		ack.Data, ack.EndOfFile, err = f.ReadStream(r.StartPosition, count)
-	} else {
-		ack.Records, ack.EndOfFile, err = f.ReadRecords(r.StartPosition, count)
-		ack.RecordCount = uint32(len(ack.Records))
-	}
+	ack, err := callObject(ctx, s, !libraryFile(f), r.File, func(context.Context) (ack service.AtomicReadFileACK, err error) {
+		ack.Access, ack.StartPosition = r.Access, r.StartPosition
+		if r.Access == service.FileAccessStream {
+			ack.Data, ack.EndOfFile, err = f.ReadStream(r.StartPosition, count)
+		} else {
+			ack.Records, ack.EndOfFile, err = f.ReadRecords(r.StartPosition, count)
+			ack.RecordCount = uint32(len(ack.Records))
+		}
+		return ack, err
+	})
 	if err != nil {
 		return fail(err)
 	}
@@ -74,7 +87,7 @@ func (s *Server) atomicWriteFile(ctx context.Context, req *apdu.ConfirmedRequest
 	if err != nil {
 		return rejectFor(err)
 	}
-	f, err := s.fileFor(r.File, r.Access)
+	f, err := s.fileFor(ctx, r.File, r.Access)
 	if err != nil {
 		return fail(err)
 	}
@@ -86,12 +99,12 @@ func (s *Server) atomicWriteFile(ctx context.Context, req *apdu.ConfirmedRequest
 			return fail(errLateHook)
 		}
 	}
-	var at int32
-	if r.Access == service.FileAccessStream {
-		at, err = f.WriteStream(r.StartPosition, r.Data)
-	} else {
-		at, err = f.WriteRecords(r.StartPosition, r.Records)
-	}
+	at, err := callObject(ctx, s, !libraryFile(f), r.File, func(context.Context) (int32, error) {
+		if r.Access == service.FileAccessStream {
+			return f.WriteStream(r.StartPosition, r.Data)
+		}
+		return f.WriteRecords(r.StartPosition, r.Records)
+	})
 	if err != nil {
 		return fail(err)
 	}

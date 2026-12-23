@@ -18,8 +18,8 @@ import (
 	"github.com/otfabric/go-bacnet/server/object"
 )
 
-// The observer, the diagnostic function and the logger's handler run on
-// the server's delivery goroutine: the receive loop, the link goroutine and
+// The observer runs on the delivery goroutine of the facts, the diagnostic
+// function and the logger's handler on that of the diagnostics: the receive loop, the link goroutine and
 // the workers queue what they report and go on. Up to v0.22.0 each ran on
 // the goroutine that reported, which waited for it. The tests run in a
 // synctest bubble: the bounds pass on the bubble's clock.
@@ -213,34 +213,31 @@ func TestObservationsDroppedWhenTheQueueIsFull(t *testing.T) {
 }
 
 // TestLostBeforeInDiagnosticsAndLog: a diagnostic and its log record say
-// how many observations were dropped just before them.
+// how many diagnostics were dropped just before them.
 func TestLostBeforeInDiagnosticsAndLog(t *testing.T) {
 	inBubble(t, func(t *testing.T) {
-		gate := make(chan struct{})
-		g := &gatedHandler{}
-		var once sync.Once
-		h := newHarness(t, WithLogger(slog.New(g)), WithObserver(func(Fact) { once.Do(func() { <-gate }) }))
-		h.s.observe(Fact{Kind: FactLimit, Err: ErrWorkersBusy})
+		g := &gatedHandler{gate: make(chan struct{})}
+		h := newHarness(t, WithLogger(slog.New(g)))
+		h.s.report("malformed", "held", nil)
 		idle()
 		for range ObservationQueue + 2 {
-			h.s.observe(Fact{Kind: FactLimit, Err: ErrSegmentLimit})
+			h.s.report("transport", "flood", nil)
 		}
-		close(gate)
+		close(g.gate)
 		idle()
 		h.tr.Inject(bip.InboundPacket{Data: malformedFrame, ImmediatePeer: secondEP})
 		idle()
 		ds := h.diagnostics("malformed")
-		if len(ds) != 1 || ds[0].LostBefore != 2 {
+		if len(ds) != 2 || ds[1].LostBefore != 2 {
 			t.Fatalf("diagnostics %+v", ds)
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		var lost []uint64
 		for _, r := range g.recs {
-			if r["kind"].String() == "malformed" {
-				v, ok := r["lost_before"]
-				if !ok {
-					t.Fatalf("log record without lost_before: %v", r)
+			if v, ok := r["lost_before"]; ok {
+				if r["kind"].String() != "malformed" {
+					t.Fatalf("lost_before in %v", r)
 				}
 				lost = append(lost, v.Uint64())
 			}
@@ -358,10 +355,10 @@ func TestBBMDObserveDoesNotHoldTheLinkGoroutine(t *testing.T) {
 	})
 }
 
-// TestBBMDFactsShareTheDeliveryQueue: a BBMD's facts wait in the server's
-// delivery queue, and the first one delivered after a drop says how many
+// TestBBMDFactsShareTheFactQueue: a BBMD's facts wait in the queue of the
+// server's facts, and the first one delivered after a drop says how many
 // were dropped before it.
-func TestBBMDFactsShareTheDeliveryQueue(t *testing.T) {
+func TestBBMDFactsShareTheFactQueue(t *testing.T) {
 	inBubble(t, func(t *testing.T) {
 		gate := make(chan struct{})
 		var mu sync.Mutex
@@ -448,10 +445,128 @@ func TestNoDeliveryGoroutineWithoutObservers(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.observe(Fact{Kind: FactLimit})
-	if s.lane != nil || s.ObservationsDropped() != 0 {
-		t.Fatalf("lane %v, dropped %d", s.lane, s.ObservationsDropped())
+	if s.lane != nil || s.facts != nil || s.ObservationsDropped() != 0 || s.FactsDropped() != 0 {
+		t.Fatalf("lanes %v %v, dropped %d", s.lane, s.facts, s.ObservationsDropped())
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestFactsBesideABlockedDiagnosticConsumer (OBS-R03, admission and
+// delivery): diagnostics, however many, take no place of a fact, and a
+// diagnostic function or log handler that does not return delays none. The
+// losses are counted apart.
+func TestFactsBesideABlockedDiagnosticConsumer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opt  func(gate chan struct{}) Option
+	}{
+		{"diagnostic function", func(gate chan struct{}) Option { return WithDiagnosticFunc(func(Diagnostic) { <-gate }) }},
+		{"log handler", func(gate chan struct{}) Option { return WithLogger(slog.New(&blockedHandler{gate: gate})) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inBubble(t, func(t *testing.T) {
+				gate := make(chan struct{})
+				defer close(gate)
+				var mu sync.Mutex
+				var facts []Fact
+				var entries []bbmd.Fact
+				b, err := bbmd.New(bbmd.Config{Self: serverEP, Observe: func(f bbmd.Fact) {
+					mu.Lock()
+					entries = append(entries, f)
+					mu.Unlock()
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var d decisions
+				h := newHarness(t, tc.opt(gate), WithBBMD(b), WithPassword("secret"), WithCloseTimeout(time.Second),
+					WithAuthorizer(d.authorizer(func(context.Context, Request) error { return nil })),
+					WithObserver(func(f Fact) {
+						mu.Lock()
+						facts = append(facts, f)
+						mu.Unlock()
+					}))
+				h.s.report("transport", "held", nil)
+				idle()
+				for range ObservationQueue + 5 {
+					h.s.report("transport", "flood", nil)
+				}
+				h.confirmed(1, apdu.ServiceReadProperty, readPV(t))
+				registerFD(h, foreignOne)
+				idle()
+				mu.Lock()
+				got, registered := len(facts), len(entries)
+				mu.Unlock()
+				// The decisions of the read and of the registration.
+				if got != 2 || facts[0].Kind != FactDecided || facts[0].LostBefore != 0 || registered != 1 {
+					t.Fatalf("while the consumer blocks: facts %+v, BBMD facts %+v", facts, entries)
+				}
+				if h.s.FactsDropped() != 0 || h.s.ObservationsDropped() != 5 {
+					t.Fatalf("dropped %d facts, %d in all, want 0 and 5", h.s.FactsDropped(), h.s.ObservationsDropped())
+				}
+				// The password check needs its fact queued, nothing of the
+				// diagnostics.
+				p := &passwordChecks{h: h}
+				for i := range 2 * PasswordFactQueue {
+					if err := p.check("192.0.2.1:47808", "secret"); err != nil {
+						t.Fatalf("correct password, check %d: %v", i+1, err)
+					}
+					idle()
+				}
+				// Shutdown: the facts still queued are delivered, although
+				// the other consumer keeps Close to its bound.
+				h.s.observe(Fact{Kind: FactLimit, Err: ErrWorkersBusy})
+				start := time.Now()
+				if err := h.s.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if took := time.Since(start); took != time.Second {
+					t.Fatalf("Close took %v", took)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if last := facts[len(facts)-1]; last.Kind != FactLimit || h.s.FactsDropped() != 0 {
+					t.Fatalf("last fact %+v, %d dropped", last, h.s.FactsDropped())
+				}
+			})
+		})
+	}
+}
+
+// blockedHandler is a slog handler whose Enabled does not return until gate
+// closes.
+type blockedHandler struct{ gate chan struct{} }
+
+func (b *blockedHandler) Enabled(context.Context, slog.Level) bool  { <-b.gate; return true }
+func (b *blockedHandler) Handle(context.Context, slog.Record) error { return nil }
+func (b *blockedHandler) WithAttrs([]slog.Attr) slog.Handler        { return b }
+func (b *blockedHandler) WithGroup(string) slog.Handler             { return b }
+
+// TestDiagnosticsBesideABlockedObserver (OBS-R03): an observer that does
+// not return delays no diagnostic, and what its queue loses is counted in
+// FactsDropped.
+func TestDiagnosticsBesideABlockedObserver(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		h := newHarness(t, WithObserver(func(Fact) { <-gate }))
+		h.s.observe(Fact{Kind: FactLimit})
+		idle()
+		for range ObservationQueue + 7 {
+			h.s.observe(Fact{Kind: FactLimit})
+		}
+		h.s.report("transport", "beside", nil)
+		idle()
+		h.mu.Lock()
+		n, lost := len(h.diag), h.diag[len(h.diag)-1].LostBefore
+		h.mu.Unlock()
+		if n != 1 || lost != 0 {
+			t.Fatalf("%d diagnostics while the observer blocks, LostBefore %d", n, lost)
+		}
+		if h.s.FactsDropped() != 7 || h.s.ObservationsDropped() != 7 {
+			t.Fatalf("dropped %d facts, %d in all, want 7", h.s.FactsDropped(), h.s.ObservationsDropped())
+		}
+		close(gate)
+	})
 }

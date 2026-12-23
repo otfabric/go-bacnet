@@ -4,6 +4,105 @@ What an application changes when it moves to a release with `### Breaking`
 notes in [RELEASE.md](../RELEASE.md). Releases without such notes need no
 change.
 
+## v0.25.0 to v0.26.0
+
+### Facts and diagnostics have a queue and a goroutine each
+
+The server's observer (with a BBMD's `Observe`) and the client's observer
+of `FactDecided` run on a delivery goroutine of their own, apart from the
+diagnostic function and the logger's handler. The two may run at the same
+time, and a fact and a diagnostic about the same event arrive in no set
+order.
+
+- Guard state that the observer and the diagnostic function share:
+
+```go
+var mu sync.Mutex
+srv, err := server.New(dev,
+	server.WithObserver(func(f server.Fact) { mu.Lock(); defer mu.Unlock(); audit.fact(f) }),
+	server.WithDiagnosticFunc(func(d server.Diagnostic) { mu.Lock(); defer mu.Unlock(); audit.diagnostic(d) }),
+)
+```
+
+  With one lock for both, a function that blocks while it holds the lock
+  stops the other again: hold it only to append to a buffer.
+- `LostBefore` counts what its own queue dropped. Watch `FactsDropped()` for
+  facts; `ObservationsDropped()` remains the sum.
+
+### Calls into the application's objects are bounded by the request's deadline
+
+A method of an object of the application's own type, and a `Property`'s
+`Get`, `Set`, `GetContext` or `SetContext`, that has not returned 100 ms
+after the request's deadline fails the request with
+device/operational-problem. Until it returns, the same source's requests
+about that object are answered with device/busy.
+
+A function that reads a slow device answers from what it already holds, or
+watches its context:
+
+```go
+// Before: waits for the device for as long as it takes.
+Get: func() bacnet.ApplicationValue { return plc.Read(addr) },
+
+// After: a goroutine of the application polls the device.
+Get: func() bacnet.ApplicationValue { return cache.Last(addr) },
+```
+
+A `Set` that returns late has done what it did although the requester got an
+error. Use `SetContext`, and do not start the write once the context has
+ended. `Server.ObjectCallsOverrun()` and `Server.ObjectCallsSkipped()` show
+when it happens. GetAlarmSummary, GetEnrollmentSummary and
+GetEventInformation fail while an object does not give its status, rather
+than answer without it.
+
+A COV notification waits for an object that did not answer: the server reads
+it again once the call returned, and at growing intervals, at most a minute
+apart, while it goes on taking too long. SubscribeCOVProperty fails when the
+object's Status_Flags cannot be read in time.
+
+An application that itself calls the methods of such an object (not through
+the server) sees no change.
+
+### The functions of `Device.Observe` run on goroutines of their own
+
+`Device.Observe`'s function no longer runs before `SetPresentValue`, `Add`,
+`Remove` or a write returns, and what it reads of the object may be newer
+than the change it is told about. Up to `object.ChangeQueue` (256) changes
+wait for each function; watch `Device.ChangesDropped()`. Code that relied
+on the function having run when the call returned waits for it:
+
+```go
+seen := make(chan object.Change, 1)
+cancel := dev.Observe(func(c object.Change) { select { case seen <- c: default: } })
+defer cancel()
+err := av.SetPresentValue(bacnet.RealValue(22))
+<-seen
+```
+
+### `Close` does not wait for a transport's `Close` past its bound
+
+`Server.Close` and `Client.Close` return an error that matches
+`context.DeadlineExceeded` when the transport's `Close` did not return
+within the close timeout (5 s), and `sc.Hub.Close` when its `Acceptor`'s did
+not within `DisconnectWait` plus `CloseTimeout`. The transport goes on
+closing by itself.
+
+A BACnet/SC node given as the transport waits up to 15 s by default for a
+hub that does not answer its Disconnect-Request. To wait for it, raise the
+bound:
+
+```go
+srv, err := server.New(dev, server.WithTransport(node),
+	server.WithCloseTimeout(sc.DefaultDisconnectWait+sc.DefaultCloseTimeout))
+```
+
+### The context of a `Poll` ends at `PollBound`
+
+A `Poller`'s context, and that of the `BeforeWrite` hook of a Schedule's
+write, now ends after one second, whether or not the `Poll` has returned: a
+goroutine it started may use the context until then. A write the hook allows later is not made,
+and is not repeated.
+
 ## v0.24.0 to v0.25.0
 
 ### `WithSourceWorkers` is capped at all workers but one

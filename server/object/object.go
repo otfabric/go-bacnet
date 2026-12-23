@@ -93,7 +93,8 @@ type Change struct {
 
 // Notifier receives changes; a Device installs one in every object it
 // holds. Implementations of Object that report COV or events call it after
-// a value changed, never while holding their own lock.
+// a value changed, never while holding their own lock. The one a Device
+// installs queues the change and returns at once (Device.Observe).
 type Notifier func(Change)
 
 // Notifying is implemented by objects that report changes.

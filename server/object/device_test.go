@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/otfabric/go-bacnet"
@@ -125,7 +126,9 @@ func TestDeviceWithoutRuntime(t *testing.T) {
 	}
 }
 
-func TestDeviceAddRemove(t *testing.T) {
+func TestDeviceAddRemove(t *testing.T) { synctest.Test(t, testDeviceAddRemove) }
+
+func testDeviceAddRemove(t *testing.T) {
 	d := newTestDevice(t, DeviceConfig{Instance: 1, MaxObjects: 3})
 	var changes []Change
 	cancel := d.Observe(func(c Change) { changes = append(changes, c) })
@@ -146,6 +149,7 @@ func TestDeviceAddRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantErr(t, "table full", d.Add(newAV(t, 3, "av3")), ErrNoSpaceForObject)
+	synctest.Wait() // Observe delivers on a goroutine of its own
 	if d.DatabaseRevision() != 2 || len(changes) != 2 {
 		t.Fatalf("revision %d, %d changes", d.DatabaseRevision(), len(changes))
 	}
@@ -153,6 +157,7 @@ func TestDeviceAddRemove(t *testing.T) {
 	if err := av1.SetPresentValue(bacnet.RealValue(5)); err != nil {
 		t.Fatal(err)
 	}
+	synctest.Wait()
 	if len(changes) != 3 || changes[2].Object != av1.Identifier() {
 		t.Fatalf("change of a member %+v", changes)
 	}
@@ -167,15 +172,20 @@ func TestDeviceAddRemove(t *testing.T) {
 	if _, ok := d.ObjectByName("av1"); ok {
 		t.Fatal("removed name still served")
 	}
+	synctest.Wait()
 	if d.DatabaseRevision() != 3 || len(changes) != 4 || changes[3].Object != d.Identifier() {
 		t.Fatalf("after remove: revision %d, %+v", d.DatabaseRevision(), changes)
 	}
 	// A removed object no longer reports to the Device.
-	if err := av1.SetPresentValue(bacnet.RealValue(6)); err != nil || len(changes) != 4 {
+	err := av1.SetPresentValue(bacnet.RealValue(6))
+	synctest.Wait()
+	if err != nil || len(changes) != 4 {
 		t.Fatalf("removed object notified: %v, %d", err, len(changes))
 	}
 	cancel()
-	if err := d.Add(newAV(t, 4, "av4")); err != nil || len(changes) != 4 {
+	err = d.Add(newAV(t, 4, "av4"))
+	synctest.Wait()
+	if err != nil || len(changes) != 4 {
 		t.Fatalf("cancelled observer called: %v, %d", err, len(changes))
 	}
 	if o, ok := d.Object(bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeDevice, Instance: bacnet.WildcardInstance}); !ok || o != Object(d) {
@@ -183,7 +193,9 @@ func TestDeviceAddRemove(t *testing.T) {
 	}
 }
 
-func TestDeviceRename(t *testing.T) {
+func TestDeviceRename(t *testing.T) { synctest.Test(t, testDeviceRename) }
+
+func testDeviceRename(t *testing.T) {
 	ctx := context.Background()
 	d := newTestDevice(t, DeviceConfig{Instance: 1})
 	av := newAV(t, 1, "av1")
@@ -200,7 +212,9 @@ func TestDeviceRename(t *testing.T) {
 	wantErr(t, "unknown", d.Rename(bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeAnalogValue, Instance: 9}, "x"), ErrUnknownObject)
 	wantErr(t, "taken", d.Rename(av.Identifier(), "av3"), ErrDuplicateName)
 	wantErr(t, "not a Base", d.Rename(plain.id, "renamed"), ErrWriteAccessDenied)
-	if err := d.Rename(av.Identifier(), "av1"); err != nil || d.DatabaseRevision() != rev || len(changes) != 0 {
+	err := d.Rename(av.Identifier(), "av1")
+	synctest.Wait()
+	if err != nil || d.DatabaseRevision() != rev || len(changes) != 0 {
 		t.Fatalf("rename to the same name: %v, revision %d, %d changes", err, d.DatabaseRevision(), len(changes))
 	}
 	if err := d.Rename(av.Identifier(), "supply"); err != nil {
@@ -218,6 +232,7 @@ func TestDeviceRename(t *testing.T) {
 	if _, ok := d.ObjectByName("av1"); ok {
 		t.Fatal("old name still found")
 	}
+	synctest.Wait()
 	if len(changes) != 1 || changes[0].Object != av.Identifier() || changes[0].Properties[0] != bacnet.PropertyObjectName {
 		t.Fatalf("changes %+v", changes)
 	}

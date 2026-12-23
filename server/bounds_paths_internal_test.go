@@ -58,10 +58,17 @@ func testReadPropertyMultipleBudgetAtObjectStart(t *testing.T) {
 	}
 }
 
+// reported is what eventInfos returns, without its error: no object of the
+// tests that use it is of the application's own type.
+func reported(s *Server) []object.EventInfo {
+	infos, _ := s.eventInfos(context.Background())
+	return infos
+}
+
 // inAlarm counts the reporting objects that are not NORMAL.
 func inAlarm(s *Server) int {
 	n := 0
-	for _, info := range s.eventInfos() {
+	for _, info := range reported(s) {
 		if info.EventState != object.EventStateNormal {
 			n++
 		}
@@ -105,7 +112,7 @@ func testGetEventInformationDeadlineDuringSearch(t *testing.T) {
 	h.s.events.tick()
 	waitUntil(t, func() bool { return inAlarm(h.s) >= n })
 	req := &apdu.ConfirmedRequest{MaxAPDU: 5, InvokeID: 1, ServiceChoice: apdu.ServiceGetEventInformation}
-	infos := int64(len(h.s.eventInfos()))
+	infos := int64(len(reported(h.s)))
 	ctx := &countingCtx{Context: context.Background(), after: infos}
 	if res := h.s.getEventInformation(ctx, req, peer{}); !errors.Is(res.err, context.Canceled) {
 		t.Fatalf("result %+v", res)

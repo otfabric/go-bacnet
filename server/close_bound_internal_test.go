@@ -26,8 +26,8 @@ import (
 const testCloseTimeout = 2 * time.Second
 
 // withLongDeadline gives requests a deadline past the close timeout: the
-// server then waits for their hooks and decisions until Close abandons
-// them.
+// server then waits for their hooks, decisions and objects until Close
+// abandons them.
 var withLongDeadline = WithTransactionOptions(time.Minute, 1, 200*time.Millisecond)
 
 func TestCloseAbandonsApplicationCode(t *testing.T) {
@@ -52,7 +52,7 @@ func TestCloseAbandonsApplicationCode(t *testing.T) {
 			}
 		}},
 		{"property Get on a worker", func(t *testing.T, block func()) (*harness, func()) {
-			h := newHarness(t, WithCloseTimeout(testCloseTimeout))
+			h := newHarness(t, WithCloseTimeout(testCloseTimeout), withLongDeadline)
 			h.av.Define(bacnet.PropertyDescription, &object.Property{Get: func() bacnet.ApplicationValue {
 				block()
 				return object.CharString("late")
@@ -73,7 +73,7 @@ func TestCloseAbandonsApplicationCode(t *testing.T) {
 			return h, func() { h.confirmed(1, apdu.ServiceReadPropertyMultiple, rpm) }
 		}, nil},
 		{"property Set on a worker", func(t *testing.T, block func()) (*harness, func()) {
-			h := newHarness(t, WithCloseTimeout(testCloseTimeout))
+			h := newHarness(t, WithCloseTimeout(testCloseTimeout), withLongDeadline)
 			o := newAppObject(t, 2, "APP-2")
 			o.Define(bacnet.PropertyPresentValue, &object.Property{Writable: true, Set: func(object.Write) ([]bacnet.PropertyIdentifier, error) {
 				block()
@@ -144,7 +144,7 @@ func TestCloseAbandonsApplicationCode(t *testing.T) {
 			}
 		}, nil},
 		{"object ReadProperty for a COV notification", func(t *testing.T, block func()) (*harness, func()) {
-			h := newHarness(t, WithCloseTimeout(testCloseTimeout))
+			h := newHarness(t, WithCloseTimeout(testCloseTimeout), withLongDeadline)
 			armed := atomic.Bool{}
 			reads := atomic.Int32{}
 			o := newAppObject(t, 2, "APP-2")

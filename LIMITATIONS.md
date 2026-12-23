@@ -302,6 +302,28 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   rest. Over BACnet/SC it is the first four octets of the originating
   VMAC, the node's own choice. The link goroutine's share is fixed; the
   workers' follow `WithWorkers` and `WithSourceWorkers`.
+- **An object that does not return keeps its goroutines.** The server stops
+  waiting for a call into an application's object at the request's
+  deadline, but Go cannot end the call: up to 32 goroutines for one source
+  and one object, and 256 in all, stay until their calls return. At those
+  bounds the server calls the objects concerned, and at 256 every object
+  that runs the application's code, no more until a call returned
+  (device/busy). A write answered with an error at the deadline may still
+  take effect when the application's `Set` returns.
+- **A COV value that always takes longer than the deadline is not
+  notified.** An evaluation that an object does not answer in time is made
+  again, once a minute at the longest, until it does; the notification
+  waits for that.
+- **A password check needs its audit record.** With an observer that does
+  not return, or is slower than the checks arrive, DeviceCommunicationControl
+  and ReinitializeDevice are refused to everyone while the 32 places are
+  taken, by 8 source addresses at least; over UDP these can be forged
+  (OBSERVABILITY.md, "Security-relevant facts"). There is no option to pass
+  a check without its fact.
+- **`object.Base`'s `Update` and `View` are the caller's critical section.**
+  What the function given to them does while it holds the object's lock is
+  not bounded: a function that waits holds up every request about that
+  object, and event detection with it.
 - **Granularity.** A decision is per request: an application that decides
   per object or property decodes `Request.Payload` with package `service`,
   or refuses in `Hooks.BeforeWrite` and `BeforeDelete`, which are asked per

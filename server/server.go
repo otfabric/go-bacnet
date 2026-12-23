@@ -68,18 +68,25 @@ type Server struct {
 	// overrun counts the hooks and decisions the server stopped waiting
 	// for at their bound, by source (callBounded).
 	overrun overruns
-	closed  atomic.Bool
-	once    sync.Once
+	// objCalls counts the same for the calls into the application's
+	// objects, by source and object (objectCalls).
+	objCalls objectCalls
+	closed   atomic.Bool
+	once     sync.Once
 
 	// gr counts the server's goroutines for Close, and stops new ones
 	// once Close has begun, so that none is added while Close waits.
 	gr group.Group
 
-	// lane delivers facts and diagnostics on a goroutine of its own
-	// (startObservations); nil without an observer, a diagnostic function,
-	// a logger or a BBMD. laneDone is closed when that goroutine has ended.
-	lane     *lane.Lane
-	laneDone chan struct{}
+	// facts delivers the facts of the server and of its BBMD, lane the
+	// diagnostics and log records, each on a goroutine of its own
+	// (startObservations); facts is nil without an observer or a BBMD, lane
+	// without a diagnostic function or a logger. factsDone and laneDone are
+	// closed when those goroutines have ended.
+	facts     *lane.Lane
+	factsDone chan struct{}
+	lane      *lane.Lane
+	laneDone  chan struct{}
 	// pollKick hands the housekeeping goroutine its next pass of the
 	// objects' ticks; ticksSkipped counts the seconds it was still busy
 	// with the previous one.
@@ -93,7 +100,6 @@ type Server struct {
 	dcc    dccState
 	events *eventEngine
 	routes *routeTable
-	unobs  func()
 	// ids numbers the requests (Request.ID).
 	ids atomic.Uint64
 }
@@ -137,10 +143,7 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 	s.cov = newCOVEngine(s)
 	s.events = newEventEngine(s)
 	s.routes = newRouteTable(cfg.recipLimits)
-	dev.Bind(runtimeInfo{s})
-	unCOV := dev.Observe(s.cov.changed)
-	unEvents := dev.Observe(s.events.changed)
-	s.unobs = func() { unCOV(); unEvents() }
+	dev.Bind(runtimeInfo{s}) // from here on Changed reports the changes of the objects
 
 	if cfg.bbmd != nil || cfg.authorizer != nil || cfg.routeDecision != nil {
 		s.links = newFairQueue[func()](1, linkQueue, linkShare, 0, 0, true)
@@ -271,6 +274,13 @@ func (s *Server) Local() bip.Endpoint { return s.tr.Local() }
 // returns once the server is closed. After Close, IAm returns an error that
 // matches bacnet.ErrClosed.
 //
+// The transport's Close runs on a goroutine of its own and is waited for
+// within the close timeout too: one that has not returned by then is
+// abandoned like the code below, and Close returns an error that matches
+// context.DeadlineExceeded. Otherwise Close returns what it returned. It may match
+// that too when the transport's Close returned a timeout of its own:
+// Abandoned tells whether it is still running.
+//
 // Close cancels the context that hooks, the Authorizer, the route decision
 // and the BBMD get, then waits for the server's goroutines and for the
 // application's code they run (hooks, objects, the Authorizer, the route
@@ -307,12 +317,21 @@ func (s *Server) Close() error {
 	s.once.Do(func() {
 		s.closed.Store(true)
 		s.gr.Stop()
-		s.unobs()
 		s.cancel()
-		err = s.tr.Close()
 		deadline := time.Now().Add(s.cfg.closeTimeout)
+		bound := time.NewTimer(s.cfg.closeTimeout)
+		defer bound.Stop()
+		// The transport may be the application's: its Close runs apart,
+		// while the server's goroutines end.
+		var trErr error
+		closing := s.gr.Release(func() { trErr = s.tr.Close() })
 		s.gr.WaitFor(s.cfg.closeTimeout)
 		s.closeObservations(deadline)
+		if r := closing(bound.C); r.Returned {
+			err = trErr
+		} else {
+			err = group.ReleaseError("server: transport", r)
+		}
 		s.resp.close()
 		s.cov.close()
 		s.dev.Bind(nil)
@@ -320,11 +339,12 @@ func (s *Server) Close() error {
 	return err
 }
 
-// Abandonment is what Close left behind (Server.Abandoned), and the hooks
-// and decisions the server stopped waiting for at their deadline.
+// Abandonment is what Close left behind (Server.Abandoned), and the hooks,
+// decisions and calls of objects the server stopped waiting for at their
+// deadline.
 type Abandonment struct {
 	// Running counts the executions of the application's code that Close,
-	// or a request's deadline (Hooks, Authorizer), stopped the server
+	// or a request's deadline (Hooks, Authorizer, objects), stopped the server
 	// waiting for and that have not returned yet.
 	Running int
 	// Total counts the executions the server stopped waiting for, returned
@@ -336,8 +356,9 @@ type Abandonment struct {
 	Discarded uint64
 }
 
-// Abandoned reports what Close left behind, and the hooks and decisions
-// the server stopped waiting for at their deadline (see Hooks). It is zero
+// Abandoned reports what Close left behind, and the hooks, decisions and
+// calls of objects the server stopped waiting for at their deadline (see
+// Hooks). It is zero
 // until the server went on without some of the application's code.
 func (s *Server) Abandoned() Abandonment {
 	running, total, discarded := s.gr.Abandonment()
@@ -507,6 +528,7 @@ func (s *Server) expiry() {
 		case <-s.clock.After(time.Second):
 			now := s.clock.Now()
 			s.cov.expire(now)
+			s.cov.retry(now)
 			s.dcc.expire(now)
 			s.resp.expire(now)
 			s.events.tick()
