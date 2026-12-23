@@ -12,50 +12,62 @@ import (
 	"github.com/otfabric/go-bacnet/internal/lane"
 )
 
-// ObservationQueue is how many facts and diagnostics (WithObserver,
-// WithDiagnosticFunc, WithLogger, and the facts of a BBMD's Observe) wait
-// at most for the delivery goroutine. One that finds it full is dropped
-// and counted (ObservationsDropped), and the next one delivered says how
-// many were dropped just before it (Fact.LostBefore,
-// Diagnostic.LostBefore, the log attribute lost_before).
+// ObservationQueue is how many entries each of the server's two
+// observation queues holds: the facts (WithObserver and a BBMD's Observe)
+// wait in one, the diagnostics (WithDiagnosticFunc, WithLogger) in the
+// other, each for a delivery goroutine of its own, so that diagnostics and
+// log records, however many and however slow their consumer, take no place
+// of a fact and hold up none. An entry that finds its queue full is
+// dropped and counted (FactsDropped, ObservationsDropped), and the next one
+// delivered from that queue says how many were dropped just before it
+// (Fact.LostBefore, Diagnostic.LostBefore, the log attribute lost_before).
 const ObservationQueue = lane.DefaultLimit
 
-// PasswordFactQueue is how many FactPassword the delivery goroutine's
-// queue holds beyond ObservationQueue, in places no other fact or
-// diagnostic takes. One source (an IPv4 address, or an IPv6 /64, of the
-// datagram's sender) takes at most an eighth of them (4): a password check
-// whose fact does not fit fails (see WithObserver), so a source that
-// floods its checks makes only its own fail.
+// PasswordFactQueue is how many FactPassword the queue of the facts holds
+// beyond ObservationQueue, in places no other fact takes. One source (an
+// IPv4 address, or an IPv6 /64, of the datagram's sender) takes at most an
+// eighth of them (4): a password check whose fact does not fit fails (see
+// WithObserver), so a source that floods its checks makes only its own
+// fail.
 const PasswordFactQueue = 32
 
-// startObservations sets up the delivery of facts and diagnostics. The
-// observer, the diagnostic function and the logger's handler run on one
-// goroutine of their own, one at a time, in the order the server reported
-// to them; no other goroutine of the server waits for them.
+// startObservations sets up the delivery of facts and diagnostics, each on
+// a goroutine of its own: the observer and a BBMD's Observe on one, the
+// diagnostic function and the logger's handler on the other, one call at a
+// time on each, in the order the server reported to it. No other goroutine
+// of the server waits for them, nor one of the two for the other.
 //
-// The server's context carries the lane (lane.WithContext), so that a BBMD
-// (WithBBMD) queues its facts there too: every context the server hands
-// to the BBMD derives from it.
+// The server's context carries the lane of the facts (lane.WithContext),
+// so that a BBMD (WithBBMD) queues its facts there: every context the
+// server hands to the BBMD derives from it.
 func (s *Server) startObservations() {
 	cfg := s.cfg
 	s.diag = diag.Discard{}
-	if cfg.observer == nil && cfg.diagFn == nil && cfg.logger == nil && cfg.bbmd == nil {
-		return
+	if cfg.observer != nil || cfg.bbmd != nil {
+		s.facts = lane.New(ObservationQueue, func(fn func()) { s.deliveryCall(fn) })
+		s.facts.Reserve(PasswordFactQueue)
+		s.ctx = lane.WithContext(s.ctx, s.facts)
+		s.factsDone = run(s.facts)
 	}
-	s.lane = lane.New(ObservationQueue, func(fn func()) { s.deliveryCall(fn) })
-	s.lane.Reserve(PasswordFactQueue)
-	s.ctx = lane.WithContext(s.ctx, s.lane)
 	if cfg.diagFn != nil || cfg.logger != nil {
+		s.lane = lane.New(ObservationQueue, func(fn func()) { s.deliveryCall(fn) })
 		deliver := newDiagDelivery(cfg.logger, cfg.diagFn, s.deliveryCall)
 		s.diag = diag.Func(func(e diag.Event) {
 			s.lane.Submit(func(lost uint64) { deliver(e, lost) })
 		})
+		s.laneDone = run(s.lane)
 	}
-	s.laneDone = make(chan struct{})
+}
+
+// run starts the delivery goroutine of l and returns the channel closed
+// when it has ended.
+func run(l *lane.Lane) chan struct{} {
+	done := make(chan struct{})
 	go func() {
-		defer close(s.laneDone)
-		s.lane.Run()
+		defer close(done)
+		l.Run()
 	}()
+	return done
 }
 
 // deliveryCall runs fn, the application's code an observation is delivered
@@ -81,38 +93,55 @@ func (r callResult) failed() bool { return !r.returned && !r.abandoned }
 // server's other goroutines have stopped: what is queued is delivered
 // until deadline, and what is left then is dropped. Once Close abandoned
 // the server's code (called from that code), nothing more is delivered.
+//
+// The facts end first: an observer that failed reports a diagnostic. Both
+// queues are delivered meanwhile, so that a consumer of the one that does
+// not return costs the other nothing before the deadline.
 func (s *Server) closeObservations(deadline time.Time) {
-	if s.lane == nil {
-		return
-	}
-	if s.gr.Abandoning() {
-		s.lane.Discard()
-		s.lane.Close()
-		<-s.laneDone
-		return
-	}
-	s.lane.Close()
 	t := time.NewTimer(time.Until(deadline))
 	defer t.Stop()
-	select {
-	case <-s.laneDone:
-		return
-	case <-t.C:
-	}
-	s.gr.Abandon()
-	s.lane.Discard()
-	<-s.laneDone
+	s.closeLane(s.facts, s.factsDone, t.C)
+	s.closeLane(s.lane, s.laneDone, t.C)
 }
 
-// ObservationsDropped reports how many facts and diagnostics were not
-// delivered because the delivery goroutine's queue (ObservationQueue) was
-// full, or because they were reported after Close had ended the delivery
-// or at its bound.
-func (s *Server) ObservationsDropped() uint64 {
-	if s.lane == nil {
+// closeLane is closeObservations for one queue, nil when the server has
+// none.
+func (s *Server) closeLane(l *lane.Lane, done <-chan struct{}, deadline <-chan time.Time) {
+	if l == nil {
+		return
+	}
+	if !s.gr.Abandoning() {
+		l.Close()
+		select {
+		case <-done:
+			return
+		case <-deadline:
+		}
+		s.gr.Abandon()
+	}
+	l.Discard()
+	<-done
+}
+
+// FactsDropped reports how many facts, of the server (WithObserver) and of
+// its BBMD (bbmd.Config.Observe), were not delivered because their queue
+// (ObservationQueue, PasswordFactQueue) was full, or because they were
+// reported after Close had ended the delivery or at its bound. Diagnostics
+// and log records are not counted here and never cause a fact to be
+// dropped.
+func (s *Server) FactsDropped() uint64 { return droppedOf(s.facts) }
+
+// ObservationsDropped reports how many facts and diagnostics in all were
+// not delivered: FactsDropped, and the diagnostics whose own queue
+// (ObservationQueue) was full or that were reported after Close had ended
+// the delivery or at its bound.
+func (s *Server) ObservationsDropped() uint64 { return droppedOf(s.facts) + droppedOf(s.lane) }
+
+func droppedOf(l *lane.Lane) uint64 {
+	if l == nil {
 		return 0
 	}
-	return s.lane.Dropped()
+	return l.Dropped()
 }
 
 // newDiagDelivery returns the function that delivers a diagnostic to the

@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -91,7 +92,8 @@ func newEventEngine(s *Server) *eventEngine {
 // order they were marked (EvaluationsDeferred).
 const EvaluationBound = time.Second
 
-// changed is a Device observer; it never blocks.
+// changed learns of a change of an object (runtimeInfo.Changed); it never
+// blocks.
 func (e *eventEngine) changed(c object.Change) {
 	if c.Object.Type == bacnet.ObjectTypeNotificationClass || c.Object.Type == bacnet.ObjectTypeDevice {
 		e.namedGen.Add(1)
@@ -108,19 +110,36 @@ func (s *Server) answerWindow() time.Duration {
 
 // isNamed reports whether a Recipient_List of a Notification Class names
 // the device.
-func (e *eventEngine) isNamed(instance uint32) bool {
+//
+// The lists are read without nmu: one may be a property the application
+// defined, whose Get function is then its code. Goroutines that find the
+// set out of date at once each build it, and the newest is kept.
+func (e *eventEngine) isNamed(ctx context.Context, instance uint32) bool {
+	gen := e.namedGen.Load()
 	e.nmu.Lock()
-	defer e.nmu.Unlock()
-	if gen := e.namedGen.Load(); e.named == nil || e.namedAt != gen {
-		e.named, e.namedAt = e.recipientDevices(), gen
+	named := e.named
+	if named != nil && e.namedAt != gen {
+		named = nil
 	}
-	_, ok := e.named[instance]
+	e.nmu.Unlock()
+	if named == nil {
+		var complete bool
+		named, complete = e.recipientDevices(ctx)
+		e.nmu.Lock()
+		if complete && (e.named == nil || e.namedAt < gen) {
+			e.named, e.namedAt = named, gen
+		}
+		e.nmu.Unlock()
+	}
+	_, ok := named[instance]
 	return ok
 }
 
 // recipientDevices collects the device recipients of every Notification
-// Class.
-func (e *eventEngine) recipientDevices() map[uint32]struct{} {
+// Class. complete is false when a list was not read because its code did
+// not return in time: the set is then not kept.
+func (e *eventEngine) recipientDevices(ctx context.Context) (_ map[uint32]struct{}, complete bool) {
+	complete = true
 	out := make(map[uint32]struct{})
 	for _, id := range e.s.dev.ObjectIdentifiers() {
 		if id.Type != bacnet.ObjectTypeNotificationClass {
@@ -130,8 +149,11 @@ func (e *eventEngine) recipientDevices() map[uint32]struct{} {
 		if !ok {
 			continue
 		}
-		v, err := nc.ReadProperty(e.s.ctx, bacnet.PropertyReference{Identifier: bacnet.PropertyRecipientList})
+		v, err := e.s.readObject(ctx, id, nc, bacnet.PropertyReference{Identifier: bacnet.PropertyRecipientList})
 		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, errObjectOverrun) || errors.Is(err, errObjectSkipped) {
+				complete = false
+			}
 			continue
 		}
 		dests, _, err := object.ParseDestinations(v.Elements)
@@ -144,7 +166,7 @@ func (e *eventEngine) recipientDevices() map[uint32]struct{} {
 			}
 		}
 	}
-	return out
+	return out, complete
 }
 
 // askLocked reports whether a Who-Is for the unbound recipient is due, and
@@ -174,12 +196,12 @@ func (e *eventEngine) askLocked(instance uint32, now time.Time) bool {
 
 // learn records the address a device announced with I-Am, when the device
 // is an event recipient (see eventEngine).
-func (e *eventEngine) learn(instance uint32, p peer) {
+func (e *eventEngine) learn(ctx context.Context, instance uint32, p peer) {
 	e.bmu.Lock()
 	_, known := e.bindings[instance]
 	_, asked := e.asked[instance]
 	e.bmu.Unlock()
-	if !known && !asked && !e.isNamed(instance) {
+	if !known && !asked && !e.isNamed(ctx, instance) {
 		return
 	}
 	evicted, full := uint32(0), false
@@ -317,7 +339,7 @@ func (e *eventEngine) applications() {
 			if !ok {
 				break
 			}
-			e.apps.call(id, func() { e.evaluateApp(id) })
+			e.apps.call(id, func(context.Context) { e.evaluateApp(id) })
 		}
 		e.amu.Lock()
 		e.deferred.Add(uint64(len(e.appQ)))
@@ -521,12 +543,12 @@ func (e *eventEngine) resolve(d object.Destination) (to bip.Endpoint, dest bacne
 }
 
 // iAm records the address of a device that is an event recipient.
-func (s *Server) iAm(_ context.Context, req *apdu.UnconfirmedRequest, p peer) {
+func (s *Server) iAm(ctx context.Context, req *apdu.UnconfirmedRequest, p peer) {
 	r, err := service.DecodeIAm(req.Payload, s.limits)
 	if err != nil || r.Device.Type != bacnet.ObjectTypeDevice || r.Device == s.dev.Identifier() {
 		return
 	}
-	s.events.learn(r.Device.Instance, p)
+	s.events.learn(ctx, r.Device.Instance, p)
 }
 
 // acknowledgeAlarm serves AcknowledgeAlarm (clause 13.5). The
@@ -534,7 +556,7 @@ func (s *Server) iAm(_ context.Context, req *apdu.UnconfirmedRequest, p peer) {
 // when the request acknowledged a transition that was not acknowledged
 // before. A request that names an acknowledged transition is answered the
 // same way and changes nothing, so there is nothing to report.
-func (s *Server) acknowledgeAlarm(_ context.Context, req *apdu.ConfirmedRequest, _ peer) result {
+func (s *Server) acknowledgeAlarm(ctx context.Context, req *apdu.ConfirmedRequest, _ peer) result {
 	r, err := service.DecodeAcknowledgeAlarm(req.Payload, s.limits)
 	if err != nil {
 		return rejectFor(err)
@@ -547,14 +569,18 @@ func (s *Server) acknowledgeAlarm(_ context.Context, req *apdu.ConfirmedRequest,
 	if !ok {
 		return fail(object.ErrNoAlarmConfigured)
 	}
-	before, ok := er.EventInfo()
-	if !ok {
-		return fail(object.ErrNoAlarmConfigured)
-	}
-	tr, err := er.AcknowledgeAlarm(r.EventStateAcked, r.TimeStamp)
+	done, err := callObject(ctx, s, !libraryObject(o), s.canonical(r.EventObject), func(context.Context) (acknowledged, error) {
+		before, ok := er.EventInfo()
+		if !ok {
+			return acknowledged{}, object.ErrNoAlarmConfigured
+		}
+		tr, err := er.AcknowledgeAlarm(r.EventStateAcked, r.TimeStamp)
+		return acknowledged{before, tr}, err
+	})
 	if err != nil {
 		return fail(err)
 	}
+	before, tr := done.before, done.tr
 	res := ack()
 	if before.Acked&(1<<transitionOf(r.EventStateAcked)) == 0 {
 		res.after = func() { s.events.report(tr) }
@@ -562,9 +588,18 @@ func (s *Server) acknowledgeAlarm(_ context.Context, req *apdu.ConfirmedRequest,
 	return res
 }
 
+// acknowledged is an object's event status before an acknowledgment, and
+// the transition that reports it.
+type acknowledged struct {
+	before object.EventInfo
+	tr     object.EventTransition
+}
+
 // eventInfos returns the event status of every reporting object, in
-// object order.
-func (s *Server) eventInfos() []object.EventInfo {
+// object order. It fails when an object of the application's own type does
+// not give its status in time: a summary without it would say that the
+// object has no alarm.
+func (s *Server) eventInfos(ctx context.Context) ([]object.EventInfo, error) {
 	var out []object.EventInfo
 	for _, id := range s.dev.ObjectIdentifiers() {
 		o, ok := s.dev.Object(id)
@@ -572,22 +607,45 @@ func (s *Server) eventInfos() []object.EventInfo {
 			continue
 		}
 		if r, ok := o.(object.EventReporter); ok {
-			if info, ok := r.EventInfo(); ok {
-				out = append(out, info)
+			if libraryObject(o) {
+				if info, ok := r.EventInfo(); ok {
+					out = append(out, info)
+				}
+				continue
+			}
+			got, err := callObject(ctx, s, true, id, func(context.Context) (eventStatus, error) {
+				info, ok := r.EventInfo()
+				return eventStatus{info, ok}, nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			if got.ok {
+				out = append(out, got.info)
 			}
 		}
 	}
-	return out
+	return out, nil
+}
+
+// eventStatus is what an object's EventInfo returned.
+type eventStatus struct {
+	info object.EventInfo
+	ok   bool
 }
 
 // getAlarmSummary serves GetAlarmSummary (clause 13.10): objects not in
 // NORMAL whose Notify_Type is ALARM, as bacnet-stack does (ai.c).
-func (s *Server) getAlarmSummary(_ context.Context, req *apdu.ConfirmedRequest, _ peer) result {
+func (s *Server) getAlarmSummary(ctx context.Context, req *apdu.ConfirmedRequest, _ peer) result {
 	if err := service.DecodeGetAlarmSummary(req.Payload, s.limits); err != nil {
 		return rejectFor(err)
 	}
+	infos, err := s.eventInfos(ctx)
+	if err != nil {
+		return fail(err)
+	}
 	var ack service.GetAlarmSummaryACK
-	for _, info := range s.eventInfos() {
+	for _, info := range infos {
 		if info.EventState != object.EventStateNormal && info.NotifyType == object.NotifyAlarm {
 			ack.Entries = append(ack.Entries, service.AlarmSummaryEntry{Object: info.Object, AlarmState: info.EventState, AckedTransitions: transitionBits(info.Acked)})
 		}
@@ -625,9 +683,13 @@ func (s *Server) getEventInformation(ctx context.Context, req *apdu.ConfirmedReq
 	if err != nil {
 		return rejectFor(err)
 	}
+	infos, err := s.eventInfos(ctx)
+	if err != nil {
+		return fail(err)
+	}
 	var all []service.EventSummary
 	skipping := r.LastReceived != nil
-	for _, info := range s.eventInfos() {
+	for _, info := range infos {
 		if err := ctx.Err(); err != nil {
 			return fail(err)
 		}
@@ -689,7 +751,7 @@ func (s *Server) getEventInformation(ctx context.Context, req *apdu.ConfirmedReq
 // the Recipient_List of their Notification Class holds a destination with
 // that recipient and process identifier. An object whose Notification
 // Class does not exist has no recipients.
-func (s *Server) getEnrollmentSummary(_ context.Context, req *apdu.ConfirmedRequest, _ peer) result {
+func (s *Server) getEnrollmentSummary(ctx context.Context, req *apdu.ConfirmedRequest, _ peer) result {
 	r, err := service.DecodeGetEnrollmentSummary(req.Payload, s.limits)
 	if err != nil {
 		return rejectFor(err)
@@ -702,8 +764,12 @@ func (s *Server) getEnrollmentSummary(_ context.Context, req *apdu.ConfirmedRequ
 		}
 		enrolled = &d
 	}
+	infos, err := s.eventInfos(ctx)
+	if err != nil {
+		return fail(err)
+	}
 	var ack service.GetEnrollmentSummaryACK
-	for _, info := range s.eventInfos() {
+	for _, info := range infos {
 		if enrolled != nil {
 			if nc, ok := s.events.notificationClass(info.NotificationClass); !ok || !nc.HasRecipient(*enrolled) {
 				continue

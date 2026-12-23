@@ -400,7 +400,8 @@ The contract of the client's callbacks:
 | `EventNotificationHandler`, `WhoAmIHandler` (no dispatcher) | a goroutine of their own, from a queue of 256 they share; one at a time, in arrival order; what does not fit is dropped and counted (`ObservationsDropped`, `LostBefore`) | any method, `Close` included | queued calls are delivered within the close timeout, the rest discarded and counted; a running one is abandoned past the bound |
 | `EventDispatcherConfig.Handler` | one of `Workers` goroutines; up to `Workers` at once | any method, `Close` included | queued deliveries are delivered within the close timeout, the rest discarded and counted; a running one is abandoned past the bound |
 | `Authorizer` | a goroutine of its own, from a queue of 64 indications; one at a time, in arrival order; its context ends at the APDU timeout counted from the indication's arrival, and at `Close`; a late allow is refused, an indication whose time ran out in the queue is refused without asking, one that does not fit is refused (`ErrDecisionQueueFull`) | any method, `Close` included | the waiting indications are discarded and counted; a running decision is abandoned past the bound |
-| observer (`FactDecided`), diagnostic function, logger handler | a goroutine of their own, from a queue of 256 they share; one at a time, in order; what does not fit is dropped and counted (`ObservationsDropped`, `LostBefore`) | any method, `Close` included | queued calls are delivered within the close timeout, the rest discarded and counted; a running one is abandoned past the bound; what is reported after `Close` is dropped and counted |
+| observer (`FactDecided`) | a goroutine of its own, from a queue of 256 that holds facts only; one at a time, in order; what does not fit is dropped and counted (`FactsDropped`, `Fact.LostBefore`) | any method, `Close` included | as the diagnostic function |
+| diagnostic function, logger handler | a goroutine of their own, from a queue of 256 they share; one at a time, in order; what does not fit is dropped and counted (`ObservationsDropped`, `LostBefore`) | any method, `Close` included | queued calls are delivered within the close timeout, the rest discarded and counted; a running one is abandoned past the bound; what is reported after `Close` is dropped and counted |
 | observer (`FactSendRefused`) | a goroutine of its own while the refused call waits | any method, `Close` included | abandoned past the bound |
 
 ## RPM result model
@@ -473,9 +474,9 @@ payload through send. See `client.InvokeConfirmed` GoDoc.
 The client is silent by default. `WithLogger(*slog.Logger)` logs, and
 `WithDiagnosticFunc(func(Diagnostic))` reports, what the client notices that
 no caller is waiting for: dropped frames, route changes, failed registration,
-dropped notifications. Both run on a goroutine of their own, from a bounded
-queue they share with the observer's facts: what does not fit is dropped and
-counted (`Client.ObservationsDropped`, `Diagnostic.LostBefore`, the log
+dropped notifications. Both run on a goroutine of their own, from a
+bounded queue they share, apart from the observer's facts: what does not
+fit is dropped and counted (`Client.ObservationsDropped`, `Diagnostic.LostBefore`, the log
 entry's `lost_before`). Kinds, levels and callback rules are in
 [OBSERVABILITY.md](OBSERVABILITY.md).
 
@@ -630,9 +631,9 @@ _ = av.SetPresentValue(bacnet.RealValue(22)) // COV subscribers are notified
 - `New` validates the options (`ErrInvalidConfig`), opens a UDP socket unless
   `WithTransport` is given, binds the Device to the server and starts the
   receive loop, the workers, housekeeping, the expiry goroutine, the event
-  engine and, with an observer, a diagnostic function, a logger or a BBMD,
-  the delivery goroutine. A Device is
-  served by one server at a time.
+  engine and, with an observer or a BBMD, the delivery goroutine of the
+  facts, with a diagnostic function or a logger, that of the diagnostics.
+  A Device is served by one server at a time.
 - `Close` stops receiving, cancels the context of running handlers and
   hooks, ends in-flight transactions, COV subscriptions and pending
   notifications, closes the transport and returns when every server
@@ -645,8 +646,12 @@ _ = av.SetPresentValue(bacnet.RealValue(22)) // COV subscribers are notified
   it until it returns. No more of the application's code is started after
   that (`Abandoned().Discarded` counts what is not), and what the abandoned
   code allows once it returns is not applied.
+- The transport's `Close` is waited for within the same bound. One that has
+  not returned by then is abandoned like the application's code, and the
+  server's `Close` returns an error that matches
+  `context.DeadlineExceeded`.
 - `Close` delivers the facts and diagnostics still queued for the delivery
-  goroutine within the same bound. What is left then, and what is reported
+  goroutines within the same bound. What is left then, and what is reported
   after `Close`, is dropped and counted in `ObservationsDropped()`; the
   observer, diagnostic function or handler running then is abandoned and
   counted in `Abandoned()`.
@@ -665,7 +670,10 @@ _ = av.SetPresentValue(bacnet.RealValue(22)) // COV subscribers are notified
   its own object. When the previous pass has not ended, the tick is
   skipped for `Poll` (not for expiry or events) and counted in
   `TicksSkipped()`, with one `callback` diagnostic per run of skipped
-  ticks. Up to v0.22.0 expiry and the event tick waited for the whole
+  ticks. The context of
+  the `Poll` ends at `PollBound`: a write of a Schedule or a sample of a
+  Trend Log that comes later is not made; the references a Schedule had
+  not come to are written by its next `Poll`. Up to v0.22.0 expiry and the event tick waited for the whole
   `Poll` pass, and a `Poll` that did not return stopped every object's
   tick.
 - `IAm` broadcasts an I-Am; it is not sent while DeviceCommunicationControl
@@ -770,11 +778,11 @@ handler of the `WithLogger` logger.
 
 | Question | Answer |
 |---|---|
-| Which goroutine | A request worker for a request (hooks, object reads and writes). `BeforeWrite` also runs on housekeeping's `Poll` goroutine, once a second, for the writes a Schedule makes, as `Poller.Poll` does. `EventReporter.EvaluateEvents` of an application's own type (one that is not a type of package `object`, whether or not it embeds one) runs on the evaluation goroutine's runner, one object at a time, in the order the objects were marked; that of package `object`'s types on the event goroutine. The objects read for a COV notification on that notification's goroutine. The observer, the diagnostic function, the logger's handler and a BBMD's `Observe` run on the delivery goroutine, one call at a time, in the order the server queued them; the goroutine that reported does not wait for them. Several of them run at the same time: the code must be safe for concurrent use. |
-| Blocking | A hook or object that waits holds its goroutine and nothing else. On a worker that is one of `WithWorkers` workers: with all of them held, requests wait in the queue and then get Abort out-of-resources. The workers take the requests of the source with the fewest running first, the sources in turn, and once half of the queue is taken one source (an IPv4 address whatever the port, or an IPv6 /64) holds at most an eighth of it, so that a source whose hooks or decisions are slow delays another source's requests by no more than the work already running. A worker waits for a hook or a decision until the request's deadline and 100 ms for it to return once its context ended, not longer (an unconfirmed request's hook: the APDU timeout from its call): one that has not returned by then refuses its request (services/service-request-denied, `ErrLateDecision` for a decision), is counted in `Abandoned` until it returns and reported as a `callback` diagnostic, and what it allows once it returns is not applied; until it returns, no hook is called and no decision asked for that source's requests, which are refused the same way, and at most 64 such calls are left running at a time. In a `Poll` (and so a Schedule's write and its `BeforeWrite`) it delays the other objects' `Poll` up to `PollBound` (1 s); housekeeping then goes on without it and gives its object no tick until it returned (`PollsOverrun`, `PollsSkipped`). In an `EvaluateEvents` of an application's type it delays the other such objects' evaluation up to `EvaluationBound` (1 s), never that of package `object`'s types; the server then goes on without it and does not evaluate its object until it returned (`EvaluationsOverrun`, `EvaluationsSkipped`), and a pass of them lasts at most `EvaluationBound`, leaving the rest for the next (`EvaluationsDeferred`). COV and DeviceCommunicationControl expiry, reassembly expiry and the event tick run on the timekeeping goroutine, which runs none of the application's code, and are not delayed. On the delivery goroutine (observer, diagnostic function, logger, a BBMD's `Observe`) it delays the deliveries behind it: the queue holds `ObservationQueue` (256), and what does not fit is dropped and counted (`ObservationsDropped`, `LostBefore`). On the link goroutine (BBMD, the `Authorizer` of a BVLC function or a network layer message, the route decision) it delays the link-layer work behind it, the sources' work taken in turn, a decision up to its deadline, up to a queue of 64 datagrams, after which that work is refused (`ErrLinkBusy`); one source (an IPv4 address, whatever the port) holds at most 8 of those places, queued or running, and its next such work is refused the same way while other sources' work is still queued. The request's context ends at the APDU timeout, counted from when the request arrived (time in the queue counts), and at `Close`: return when it is done. A request that waited in the queue for its whole APDU timeout is dropped unanswered (a `queue_drop` diagnostic); its retransmission is served. |
-| Late result | Once a request's context has ended (the APDU timeout, `Close`), no more of the application's code is called for it: not a hook, not an object's method for the next property of a ReadPropertyMultiple or the next write of a WritePropertyMultiple, not a `Property` function (`Get`, `Set`, `GetContext`, `SetContext`, which then fail with the context's error), not an object read for a COV notification, a Schedule's write or a Trend Log's source. A hook that returns after its request's context ended has its result discarded: a write, list change, file write or delete it allowed is not applied and is answered with services/service-request-denied (nothing is sent after `Close`); a ReinitializeDevice, ConfirmedTextMessage or ConfirmedPrivateTransfer whose hook returned late is not answered, since the requester's request timed out and what the hook did is not known to it. A `transaction` diagnostic reports each ([OBSERVABILITY.md](OBSERVABILITY.md#server)). A Schedule's write whose `BeforeWrite` returns after `Close` is not made. |
-| Calling back | The code may call `Server.IAm`, `Device` and `Local`, and any method of the Device and its objects, with one exception: the function given to `object.Base`'s `Update` or `View` runs with its object's lock held and must not call that object, nor `Device.Remove` or `Rename` for it. A `Property.Get` or `Set` function of the application runs without the object's lock and may call any object, its own included; a write that meets a `Set` of the same object still running is refused at once with `object.ErrBusy` (device, busy), so two `Set` functions that write each other's objects do not wait for each other. |
-| `Close` | Allowed. `Close` then waits for every goroutine of the server but the one it was called on, and returns. That goroutine finishes what it was doing when the code returns (the request is completed without an answer on the network, the transport being closed) and starts nothing new. Not from the function given to `object.Base`'s `Update` or `View`: the object's lock is held there, and the goroutines `Close` waits for may need it. Code that does not return within `WithCloseTimeout` of `Close` is abandoned: `Close` returns without it, `Abandoned` counts it until it returns, and no goroutine of the server waits for it. |
+| Which goroutine | A request worker for a request (hooks, object reads and writes). `BeforeWrite` also runs on housekeeping's `Poll` goroutine, once a second, for the writes a Schedule makes, as `Poller.Poll` does. `EventReporter.EvaluateEvents` of an application's own type (one that is not a type of package `object`, whether or not it embeds one) runs on the evaluation goroutine's runner, one object at a time, in the order the objects were marked; that of package `object`'s types on the event goroutine. The objects read for a COV notification on that notification's goroutine. A call into an object that runs the application's code (an object of the application's own type, or a `Property` with a `Get`, `Set`, `GetContext` or `SetContext` of the application) runs on a goroutine of its own that the worker or the COV sender waits for up to its bound. The observer and a BBMD's `Observe` run on the delivery goroutine of the facts, the diagnostic function and the logger's handler on that of the diagnostics, one call at a time on each, in the order the server queued them; the goroutine that reported does not wait for them, nor one of the two for the other. A function given to `Device.Observe` runs on a goroutine of its own while changes are queued for it, one change at a time, in order; the goroutine that changed the object does not wait for it. Several of them run at the same time: the code must be safe for concurrent use. |
+| Blocking | A hook or object that waits holds its goroutine and nothing else. On a worker that is one of `WithWorkers` workers: with all of them held, requests wait in the queue and then get Abort out-of-resources. The workers take the requests of the source with the fewest running first, the sources in turn, and once half of the queue is taken one source (an IPv4 address whatever the port, or an IPv6 /64) holds at most an eighth of it, so that a source whose hooks or decisions are slow delays another source's requests by no more than the work already running. A worker waits for a hook or a decision until the request's deadline and 100 ms for it to return once its context ended, not longer (an unconfirmed request's hook: the APDU timeout from its call): one that has not returned by then refuses its request (services/service-request-denied, `ErrLateDecision` for a decision), is counted in `Abandoned` until it returns and reported as a `callback` diagnostic, and what it allows once it returns is not applied; until it returns, no hook is called and no decision asked for that source's requests, which are refused the same way, and at most 64 such calls are left running at a time. A call into an object is bounded in the same way, but by object: one that has not returned by then is answered with device/operational-problem (in a ReadPropertyMultiple, for that property; an alarm or event summary fails as a whole rather than leave the object out), is counted in `Abandoned` and `ObjectCallsOverrun`, and until it returns the server does not call that object again for that source, whose requests about it are answered with device/busy (`ObjectCallsSkipped`); at most 32 such calls are left running for one source and for one object, and 256 in all. Requests about other objects, and other sources' requests, go on. In a `Poll` (and so a Schedule's write and its `BeforeWrite`) it delays the other objects' `Poll` up to `PollBound` (1 s); housekeeping then goes on without it and gives its object no tick until it returned (`PollsOverrun`, `PollsSkipped`). In an `EvaluateEvents` of an application's type it delays the other such objects' evaluation up to `EvaluationBound` (1 s), never that of package `object`'s types; the server then goes on without it and does not evaluate its object until it returned (`EvaluationsOverrun`, `EvaluationsSkipped`), and a pass of them lasts at most `EvaluationBound`, leaving the rest for the next (`EvaluationsDeferred`). COV and DeviceCommunicationControl expiry, reassembly expiry and the event tick run on the timekeeping goroutine, which runs none of the application's code, and are not delayed. On a delivery goroutine it delays the deliveries of its own queue behind it: the facts' queue (observer, a BBMD's `Observe`) and the diagnostics' (diagnostic function, logger) hold `ObservationQueue` (256) each, and what does not fit is dropped and counted (`FactsDropped`, `ObservationsDropped`, `LostBefore`); an observer that does not return also makes password checks fail ([Facts](#facts)). A function given to `Device.Observe` delays only its own changes: its queue holds `object.ChangeQueue` (256), and what does not fit is dropped and counted (`Device.ChangesDropped`). On the link goroutine (BBMD, the `Authorizer` of a BVLC function or a network layer message, the route decision) it delays the link-layer work behind it, the sources' work taken in turn, a decision up to its deadline, up to a queue of 64 datagrams, after which that work is refused (`ErrLinkBusy`); one source (an IPv4 address, whatever the port) holds at most 8 of those places, queued or running, and its next such work is refused the same way while other sources' work is still queued. The request's context ends at the APDU timeout, counted from when the request arrived (time in the queue counts), and at `Close`: return when it is done. A request that waited in the queue for its whole APDU timeout is dropped unanswered (a `queue_drop` diagnostic); its retransmission is served. |
+| Late result | Once a request's context has ended (the APDU timeout, `Close`), no more of the application's code is called for it: not a hook, not an object's method for the next property of a ReadPropertyMultiple or the next write of a WritePropertyMultiple, not a `Property` function (`Get`, `Set`, `GetContext`, `SetContext`, which then fail with the context's error), not an object read for a COV notification, a Schedule's write or a Trend Log's source. A hook that returns after its request's context ended has its result discarded: a write, list change, file write or delete it allowed is not applied and is answered with services/service-request-denied (nothing is sent after `Close`); a ReinitializeDevice, ConfirmedTextMessage or ConfirmedPrivateTransfer whose hook returned late is not answered, since the requester's request timed out and what the hook did is not known to it. A `transaction` diagnostic reports each ([OBSERVABILITY.md](OBSERVABILITY.md#server)). A Schedule's write whose `BeforeWrite` returns after `PollBound` or after `Close` is not made. A value an object returns after the server stopped waiting is not used, and an object a factory returns then is not added. A `Set`, or a write method of an application's object, that returns late has done what it did: the requester was answered with an error although the write may have happened. |
+| Calling back | The code may call `Server.IAm`, `Device` and `Local`, and any method of the Device and its objects, with one exception: the function given to `object.Base`'s `Update` or `View` runs with its object's lock held. It is a critical section of the caller's, on the caller's goroutine: every read and write of that object waits for it, and with them the event goroutine and a table change that involves the object. It must return at once, must not wait for anything, and must not call that object, nor `Device.Remove` or `Rename` for it. A `Property.Get` or `Set` function of the application runs without the object's lock and may call any object, its own included; a write that meets a `Set` of the same object still running is refused at once with `object.ErrBusy` (device, busy), so two `Set` functions that write each other's objects do not wait for each other. |
+| `Close` | Allowed. `Close` recognises that it was called from such code and abandons the application's code in progress at once, the code that called it included; it waits for the server's own goroutines and returns. The facts and diagnostics still queued are dropped and counted, nothing more is sent, and what the code returns afterwards is not looked at. Not from the function given to `object.Base`'s `Update` or `View`: the object's lock is held there, and the goroutines `Close` waits for may need it. Code that does not return within `WithCloseTimeout` of `Close` is abandoned: `Close` returns without it, `Abandoned` counts it until it returns, and no goroutine of the server waits for it. |
 | What a panic reports | The `callback` diagnostic describes the value the code panicked with without calling its methods: a string, the text of an error made by `errors.New`, `fmt.Errorf` or the runtime, and otherwise its type ("panic value of type …"). |
 | Not returning normally | Code that ends another way than by returning (an index out of range, a nil map, `runtime.Goexit`) is stopped at the server. A confirmed request it was serving is answered with Abort (other); an unconfirmed one, a poll, an event evaluation or a COV notification is dropped. After `runtime.Goexit` the goroutine that called the code still ends, and the server starts a new receive loop, worker, `Poll` runner or event goroutine in its place; the `Authorizer`, the observer of `WithObserver`, the diagnostic function, the logger's handler and a BBMD's `Observe` run on a goroutine of their own, so the server's goroutine does not end at all. A diagnostic of kind `callback`, logged at Error level, carries the name of the call, what the code ended with and its stack ([OBSERVABILITY.md](OBSERVABILITY.md#server)). The server goes on with the next request; `object.Base` has released the object's lock. To end the process instead, do so in the code itself. |
 
@@ -844,7 +852,7 @@ subscriptions of the subscribers it names), `Server.EnableCommunication`
 ### Facts
 
 `WithObserver(func(server.Fact))` receives the security-relevant facts the
-server detects (OBS-R02): `FactDecided` (each decision, before the request
+server detects (OBS-R02, OBS-R03): `FactDecided` (each decision, before the request
 is carried out), `FactPassword` (each password check while `WithPassword`
 is set; never the password; it has `PasswordFactQueue` (32) places of
 its own in the queue, at most 4 of them for one source, and a check whose
@@ -854,11 +862,21 @@ or APDU header did not decode) and `FactLimit` (`ErrWorkersBusy`,
 are `FactDecided` with a `RequestRoute`. `Fact.Request.ID` joins the decision,
 the password check and the hooks of one request: `server.RequestIDOf(ctx)`
 returns it in a hook or an object. The goroutine that detects a fact
-queues it without waiting; the observer runs on the server's delivery
-goroutine, in order, with the diagnostic function and the logger, so a
-fact may arrive after its request was answered. A fact that does not fit
-the queue (`ObservationQueue`) is dropped and counted
-(`ObservationsDropped`), and the next one carries `Fact.LostBefore`. The
+queues it without waiting; the observer runs on the delivery goroutine of
+the facts, in order, so a fact may arrive after its request was answered.
+The diagnostic function and the logger have a queue and a goroutine of
+their own: they take no place of a fact, delay none, and may run at the
+same time as the observer. A fact that does not fit the queue
+(`ObservationQueue`) is dropped and counted (`FactsDropped`, and in
+`ObservationsDropped` with the diagnostics), and the next one carries
+`Fact.LostBefore`.
+
+The password check requires its audit record, deliberately: with an
+observer that does not return, DeviceCommunicationControl and
+ReinitializeDevice are refused once the places of `FactPassword` are taken
+(4 for one source, 32 in all), whatever the password, until the observer
+returns. Keep the observer short; hand the fact to a queue of the
+application's own when recording it can take long. The
 observer changes nothing the server does
 ([OBSERVABILITY.md](OBSERVABILITY.md#security-relevant-facts)).
 With neither an `Authorizer` nor an observer the request path allocates
@@ -890,8 +908,8 @@ tables; expired foreign devices are dropped after their TTL plus
 `bbmd.GracePeriod`. Write-Broadcast-Distribution-Table is refused with a NAK.
 `Config.Observe` receives the admission facts (`bbmd.Fact`: registered,
 registration refused with the reason, deleted, expired, Distribute-Broadcast
-refused); under `server.WithBBMD` each is queued for the server's delivery
-goroutine and carries `LostBefore`, and `FDT` and `DeleteForeignDevice`
+refused); under `server.WithBBMD` each is queued for the delivery goroutine
+of the server's facts and carries `LostBefore`, and `FDT` and `DeleteForeignDevice`
 pass theirs before they return. `DeleteForeignDevice` ends a registration.
 A BBMD keeps time with `time.Now`.
 Which BVLC functions reach the BBMD at all is the server's `Authorizer` to
@@ -1028,7 +1046,10 @@ node or hub that does nothing else. The hub connector, the accept loop, a
 connection's reader, heartbeat, idle timer and writer, and the caller of
 `Send` queue a fact without waiting for the observer, so an observer that
 is slow, or does not return, delays no connection, heartbeat or accept.
-The queue holds 256 facts; a fact that does not fit is dropped and counted
+The queue holds 256 facts, of which the kinds a connected peer can cause
+again and again (`FactLimit`, `FactMalformed`, `FactNAKSent`,
+`FactNAKReceived`) take 192 at most, so that the facts about who is
+connected find a place; a fact that does not fit is dropped and counted
 (`Node.ObservationsDropped()`, `Hub.ObservationsDropped()`), and the next
 fact delivered carries the number dropped just before it in
 `Fact.LostBefore`. A panic or `runtime.Goexit` in the observer changes
@@ -1107,13 +1128,14 @@ run, and delivers the observations queued before it, up to
 `Hub.Abandoned` until it returns, and no more of the application's code is
 started.
 
-That bound starts once `Close` has closed the `sc.Acceptor`, which it does
-first. With `scws.Listener`, the acceptor's `Close` waits up to the
-listener's `CloseTimeout` for the connections in their opening, so a
-`Hub.Close` returns at most `scws.Listener.CloseTimeout` +
-`HubConfig.DisconnectWait` + `HubConfig.CloseTimeout` after it was called
-(5 s + 10 s + 5 s with the defaults); what it stopped waiting for is
-counted in `scws.Stats.Abandoned` and `Hub.Abandoned`.
+The `Close` of the `sc.Acceptor` is waited for within the same bound, which
+starts when `Close` is called: `DisconnectWait` plus `CloseTimeout` (10 s +
+5 s with the defaults). An acceptor that has not closed by then is
+abandoned, and `Hub.Close` returns an error that matches
+`context.DeadlineExceeded`. `scws.Listener` waits up to its own
+`CloseTimeout` (5 s) for the connections in their opening, which is within
+that bound; what it stopped waiting for is counted in
+`scws.Stats.Abandoned`.
 
 `sc.Listener` and `sc.Acceptor` are the accepting side of the transport:
 `Listen(sc.ListenRequest)` gets the TLS configuration, the subprotocol and

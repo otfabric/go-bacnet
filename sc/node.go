@@ -128,9 +128,12 @@ type NodeConfig struct {
 	// for it. The queue holds 256 facts; a fact that does not fit is
 	// dropped and counted (Node.ObservationsDropped), and the next fact
 	// delivered says how many were dropped just before it
-	// (Fact.LostBefore). Its delay, a panic or runtime.Goexit in it, and
-	// a change to its argument (the certificate included) change nothing
-	// the node does. Close delivers what was queued before it, within its
+	// (Fact.LostBefore). The facts a peer can cause again and again on
+	// one connection, and the limits it reaches (FactLimit, FactMalformed,
+	// FactNAKSent, FactNAKReceived), take 192 of the 256 places at most;
+	// the rest is left to the facts about who is connected. Its delay, a
+	// panic or runtime.Goexit in it, and a change to its argument (the
+	// certificate included) change nothing the node does. Close delivers what was queued before it, within its
 	// bound (CloseTimeout); what is left then is not delivered, counted
 	// in Abandoned. It may call Close (Node.Close).
 	Observer func(Fact)

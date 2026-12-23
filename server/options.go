@@ -81,9 +81,10 @@ const DefaultCloseTimeout = 5 * time.Second
 // WithCloseTimeout bounds how long Close waits, once it has cancelled the
 // server's context, for the application's code that the server runs: the
 // hooks, the objects, the Authorizer, the route decision, the BBMD, the
-// observer, the diagnostic function and the logger. Code still running
-// then is abandoned and counted (Server.Abandoned). The default is
-// DefaultCloseTimeout; a bound that is not positive makes New fail.
+// observer, the diagnostic function and the logger, and for the
+// transport's Close. Code still running then is abandoned and counted
+// (Server.Abandoned); for the transport's, Close returns an error that
+// matches context.DeadlineExceeded. The default is DefaultCloseTimeout; a bound that is not positive makes New fail.
 func WithCloseTimeout(d time.Duration) Option {
 	return func(c *config) {
 		if d <= 0 {
@@ -124,6 +125,13 @@ func (c *config) invalid(format string, a ...any) {
 //     diagnostic; what it allows once it returns is not applied. Until it
 //     returns, no hook is called and no decision asked for the requests of
 //     the same source, which are refused the same way (see Authorizer).
+//   - Objects: a method of an object of the application's own type, and an
+//     object's Property functions, are bounded in the same way, by object:
+//     one that has not returned by then fails the request with
+//     device/operational-problem, and until it returns the server does not
+//     call that object again for that source, whose requests about it are
+//     answered with device/busy (Server.ObjectCallsOverrun,
+//     Server.ObjectCallsSkipped). Requests about other objects are served.
 //   - Late result: a hook that returns after its context ended has its
 //     result discarded. What it allowed is not applied (the request is
 //     answered with services/service-request-denied); what it did itself
@@ -179,9 +187,9 @@ type Diagnostic struct {
 	Kind    string
 	Message string
 	Fields  map[string]any
-	// LostBefore counts the facts and diagnostics dropped just before this
-	// one because the delivery goroutine's queue was full
-	// (ObservationQueue).
+	// LostBefore counts the diagnostics dropped just before this one
+	// because their queue was full (ObservationQueue). Facts have a queue
+	// of their own (Fact.LostBefore).
 	LostBefore uint64
 }
 
@@ -232,17 +240,18 @@ func WithDecodeLimits(l bacnet.DecodeLimits) Option {
 }
 
 // WithLogger logs diagnostics. The server is silent without it. The
-// logger's handler runs on the server's delivery goroutine, like the
-// diagnostic function (WithDiagnosticFunc); a record that follows dropped
+// logger's handler runs on the delivery goroutine of the diagnostics, like
+// the diagnostic function (WithDiagnosticFunc); a record that follows dropped
 // diagnostics has the attribute lost_before.
 func WithLogger(l *slog.Logger) Option { return func(c *config) { c.logger = l } }
 
 // WithDiagnosticFunc receives every diagnostic. The goroutine of the
 // server that noticed the condition (the receive loop, a worker,
 // housekeeping, a notification) queues it without waiting, and the
-// function runs on the server's delivery goroutine, one diagnostic at a
-// time, in order, together with the observer (WithObserver) and the
-// logger's handler (WithLogger). While it is slow the queue fills
+// function runs on the delivery goroutine of the diagnostics, one
+// diagnostic at a time, in order, together with the logger's handler
+// (WithLogger). The observer (WithObserver) has a queue and a goroutine of
+// its own, and may run at the same time. While it is slow the queue fills
 // (ObservationQueue), and what does not fit is dropped and counted
 // (ObservationsDropped, Diagnostic.LostBefore). It may call Server.Close.
 // A function that does not return normally is stopped by the server and

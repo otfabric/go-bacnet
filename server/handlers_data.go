@@ -30,11 +30,12 @@ func (s *Server) readProperty(ctx context.Context, req *apdu.ConfirmedRequest, _
 		// ALL, REQUIRED and OPTIONAL are ReadPropertyMultiple selectors.
 		return fail(object.ErrUnknownProperty)
 	}
-	v, err := o.ReadProperty(ctx, r.Property)
+	id := s.canonical(r.Object)
+	v, err := s.readObject(ctx, id, o, r.Property)
 	if err != nil {
 		return fail(err)
 	}
-	payload, err := service.EncodeReadPropertyACK(service.ReadPropertyACK{Object: o.Identifier(), Property: r.Property, Value: v})
+	payload, err := service.EncodeReadPropertyACK(service.ReadPropertyACK{Object: id, Property: r.Property, Value: v})
 	if err != nil {
 		return fail(err)
 	}
@@ -70,14 +71,26 @@ func (s *Server) readPropertyMultiple(ctx context.Context, req *apdu.ConfirmedRe
 			enc.end()
 			continue
 		}
-		id := o.Identifier()
+		id := s.canonical(spec.Object)
 		if err := enc.begin(id); err != nil {
 			return s.rpmFailure(req, err)
 		}
 		for _, ref := range spec.Properties {
 			if isSpecialProperty(ref.Identifier) {
-				all, required := o.Properties()
-				for _, pid := range all {
+				// An object that does not list its properties in time has none
+				// to report: the reply names the selector with the error.
+				list, err := callObject(ctx, s, runsApplicationCode(o), id, func(context.Context) (propertyList, error) {
+					all, required := o.Properties()
+					return propertyList{all, required}, nil
+				})
+				if err != nil {
+					if err := enc.add(id, service.PropertyResult{Property: ref, Err: object.AsError(err)}); err != nil {
+						return s.rpmFailure(req, err)
+					}
+					continue
+				}
+				required := list.required
+				for _, pid := range list.all {
 					switch ref.Identifier {
 					case bacnet.PropertyRequired:
 						if !required[pid] {
@@ -89,13 +102,13 @@ func (s *Server) readPropertyMultiple(ctx context.Context, req *apdu.ConfirmedRe
 						}
 					default: // ALL
 					}
-					if err := enc.add(id, readOne(ctx, o, bacnet.PropertyReference{Identifier: pid})); err != nil {
+					if err := enc.add(id, s.readOne(ctx, id, o, bacnet.PropertyReference{Identifier: pid})); err != nil {
 						return s.rpmFailure(req, err)
 					}
 				}
 				continue
 			}
-			if err := enc.add(id, readOne(ctx, o, ref)); err != nil {
+			if err := enc.add(id, s.readOne(ctx, id, o, ref)); err != nil {
 				return s.rpmFailure(req, err)
 			}
 		}
@@ -105,6 +118,12 @@ func (s *Server) readPropertyMultiple(ctx context.Context, req *apdu.ConfirmedRe
 		return s.rpmFailure(req, errReplyTooLarge)
 	}
 	return complexACK(enc.payload)
+}
+
+// propertyList is what an object's Properties returned.
+type propertyList struct {
+	all      []bacnet.PropertyIdentifier
+	required map[bacnet.PropertyIdentifier]bool
 }
 
 var errReplyTooLarge = errors.New("server: reply exceeds the requester's buffer")
@@ -162,19 +181,6 @@ func (e *rpmEncoder) check(pending int) error {
 	return nil
 }
 
-func readOne(ctx context.Context, o object.Object, ref bacnet.PropertyReference) service.PropertyResult {
-	// An object may be the application's: nothing more of it is called
-	// once the request's context has ended.
-	if err := ctx.Err(); err != nil {
-		return service.PropertyResult{Property: ref, Err: object.AsError(err)}
-	}
-	v, err := o.ReadProperty(ctx, ref)
-	if err != nil {
-		return service.PropertyResult{Property: ref, Err: object.AsError(err)}
-	}
-	return service.PropertyResult{Property: ref, Value: v}
-}
-
 // write applies one write, through the application's BeforeWrite hook.
 func (s *Server) write(ctx context.Context, id bacnet.ObjectIdentifier, w object.Write) error {
 	o, ok := s.dev.Object(id)
@@ -186,15 +192,16 @@ func (s *Server) write(ctx context.Context, id bacnet.ObjectIdentifier, w object
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	id = s.canonical(id)
 	if h := s.cfg.hooks.BeforeWrite; h != nil {
-		if err := s.hook(ctx, "BeforeWrite", func(ctx context.Context) error { return h(ctx, o.Identifier(), w) }); err != nil {
+		if err := s.hook(ctx, "BeforeWrite", func(ctx context.Context) error { return h(ctx, id, w) }); err != nil {
 			return err
 		}
 		if s.late(ctx, "BeforeWrite", false) {
 			return errLateHook
 		}
 	}
-	return o.WriteProperty(ctx, w)
+	return s.writeObject(ctx, id, o, w)
 }
 
 // writeProperty serves WriteProperty (clause 15.9).
@@ -286,7 +293,7 @@ func (s *Server) sendIAm(p *peer) error {
 
 // whoHas serves Who-Has (clause 16.9). The I-Have follows the rule of
 // Who-Is: broadcast for a broadcast request, unicast for a unicast one.
-func (s *Server) whoHas(_ context.Context, req *apdu.UnconfirmedRequest, p peer) {
+func (s *Server) whoHas(ctx context.Context, req *apdu.UnconfirmedRequest, p peer) {
 	r, err := service.DecodeWhoHas(req.Payload, s.limits)
 	if err != nil {
 		return
@@ -306,9 +313,16 @@ func (s *Server) whoHas(_ context.Context, req *apdu.UnconfirmedRequest, p peer)
 	if !ok {
 		return
 	}
-	payload, err := service.EncodeIHave(service.IHave{
-		Device: s.dev.Identifier(), Object: o.Identifier(), Name: bacnet.CharacterString{Value: o.Name()},
+	// Object and name as the object gives them, which for one of the
+	// application's own type is its code; one that does not is not found.
+	have, err := callObject(ctx, s, !libraryObject(o), whoHasID(r), func(context.Context) (service.IHave, error) {
+		return service.IHave{Object: o.Identifier(), Name: bacnet.CharacterString{Value: o.Name()}}, nil
 	})
+	if err != nil {
+		return
+	}
+	have.Device = s.dev.Identifier()
+	payload, err := service.EncodeIHave(have)
 	if err != nil {
 		return
 	}
@@ -318,4 +332,13 @@ func (s *Server) whoHas(_ context.Context, req *apdu.UnconfirmedRequest, p peer)
 		return
 	}
 	_ = s.broadcastAPDU(&p, frame)
+}
+
+// whoHasID is the object a Who-Has names, the zero identifier when it
+// names one by its Object_Name.
+func whoHasID(r service.WhoHas) bacnet.ObjectIdentifier {
+	if r.Object != nil {
+		return *r.Object
+	}
+	return bacnet.ObjectIdentifier{}
 }

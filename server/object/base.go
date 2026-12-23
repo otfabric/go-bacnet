@@ -19,8 +19,11 @@ type Property struct {
 	// writes of the object, so it may read other objects; it must guard
 	// what it reads itself. It is not called once the context of the read
 	// has ended (the request's APDU timeout, the server's Close): the read
-	// then fails with the context's error. The same holds for Set,
-	// GetContext and SetContext.
+	// then fails with the context's error. The server waits for it until
+	// then, and 100 ms for it to return, not longer: what it returns later
+	// is not used. The same holds for Set, GetContext and SetContext; what
+	// a Set that returns later changed itself stays changed, although its
+	// write was answered with an error.
 	Get func() bacnet.ApplicationValue
 	// Set, when set, handles writes instead of the default (which stores a
 	// value of one of Kinds). It runs without the object's lock, one Set
@@ -69,6 +72,7 @@ type Base struct {
 	order     []bacnet.PropertyIdentifier
 	notify    Notifier
 	deletable bool
+	appCode   bool // a property has a Get or Set function of the application's
 }
 
 // NewBase returns a Base with the four properties every object has.
@@ -104,6 +108,20 @@ func (b *Base) put(id bacnet.PropertyIdentifier, p *Property) {
 		b.order = append(b.order, id)
 	}
 	b.props[id] = p
+	if !p.own && (p.Get != nil || p.GetContext != nil || p.setter() != nil) {
+		b.appCode = true
+	}
+}
+
+// RunsApplicationCode reports whether reading or writing the object may
+// run the application's code: whether a property defined with Define has a
+// Get or Set function. The server waits for the reads and writes of such an
+// object, and of every object of the application's own types, no longer
+// than the request's deadline.
+func (b *Base) RunsApplicationCode() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.appCode
 }
 
 // SetDeletable allows DeleteObject to remove the object.
@@ -355,6 +373,14 @@ func kindAllowed(kinds []bacnet.ValueKind, k bacnet.ValueKind) bool {
 // properties to the Device. Built-in objects use it for application-side
 // updates (a new sensor reading, for example). The lock is released also
 // when fn does not return normally.
+//
+// fn is a critical section of the caller's: it only copies values it
+// already has, and returns at once. While it runs, every read and write of
+// this object waits, on the server's request workers, COV senders, event
+// engine and housekeeping too, and the server puts no bound on that wait.
+// fn does no I/O, takes no lock another goroutine may hold while it uses
+// the object, calls no method of this object, and does not close the
+// server. Obtain a value first and store it with Update after.
 func (b *Base) Update(fn func() []bacnet.PropertyIdentifier) {
 	changed, notify := b.update(fn)
 	if len(changed) > 0 && notify != nil {
@@ -368,7 +394,9 @@ func (b *Base) update(fn func() []bacnet.PropertyIdentifier) ([]bacnet.PropertyI
 	return fn(), b.notify
 }
 
-// View runs fn with the object's lock held for reading.
+// View runs fn with the object's lock held for reading: a critical section
+// of the caller's, as in Update. While it runs, writes of the object wait,
+// and reads that arrive after such a write wait as well.
 func (b *Base) View(fn func()) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()

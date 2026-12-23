@@ -90,8 +90,11 @@ type Schedule struct {
 	oos        bool
 	pv         bacnet.ApplicationValue
 	pending    bool // Present_Value is still to be written to the references
-	maxExc     int
-	maxRefs    int
+	// left are the references the last write of Present_Value did not come
+	// to before its context ended: the next Poll goes on with them.
+	left    []DeviceObjectPropertyReference
+	maxExc  int
+	maxRefs int
 }
 
 var unspecifiedDate = bacnet.Date{Year: dateAny, Month: dateAny, Day: dateAny, Weekday: dateAny}
@@ -509,7 +512,7 @@ func (s *Schedule) writeReferences(w Write) ([]bacnet.PropertyIdentifier, error)
 	if len(refs) > s.maxRefs {
 		return nil, ErrNoSpaceToWriteProperty
 	}
-	s.refs = refs
+	s.refs, s.left = refs, nil
 	return []bacnet.PropertyIdentifier{bacnet.PropertyListOfObjectPropertyReferences}, nil
 }
 
@@ -611,7 +614,9 @@ func evaluate(ctx context.Context, now time.Time, dev *Device, eff bacnet.DateRa
 
 // Poll implements Poller: Present_Value is evaluated against the server's
 // clock unless Out_Of_Service is TRUE, and a changed (or written) value is
-// written to the references.
+// written to the references. Once ctx has ended nothing it evaluated or
+// was allowed late is applied; the references it had not come to are
+// written by the next Poll.
 func (s *Schedule) Poll(ctx context.Context, now time.Time, dev *Device) {
 	var (
 		oos        bool
@@ -626,6 +631,9 @@ func (s *Schedule) Poll(ctx context.Context, now time.Time, dev *Device) {
 	})
 	if !oos {
 		v := evaluate(ctx, now, dev, eff, &weekly, exceptions, def)
+		if ctx.Err() != nil {
+			return // a calendar read late, or not at all: the next Poll evaluates again
+		}
 		s.Update(func() []bacnet.PropertyIdentifier {
 			if s.oos || sameValue(s.pv, v) {
 				return nil
@@ -643,13 +651,24 @@ func (s *Schedule) Poll(ctx context.Context, now time.Time, dev *Device) {
 	// Copies: the BeforeWrite hook and the object written to get an
 	// ArrayIndex of their own, not the schedule's.
 	refs := cloneReferences(s.refs)
-	s.pending = false
-	s.mu.Unlock()
 	if !pending {
+		refs = s.left
+	}
+	s.pending, s.left = false, nil
+	s.mu.Unlock()
+	if len(refs) == 0 {
 		return
 	}
 	self := dev.Identifier()
-	for _, r := range refs {
+	for i, r := range refs {
+		if ctx.Err() != nil {
+			s.mu.Lock()
+			if !s.pending {
+				s.left = refs[i:]
+			}
+			s.mu.Unlock()
+			return
+		}
 		if r.Device != nil && *r.Device != self {
 			continue // another device: the server does not initiate WriteProperty
 		}

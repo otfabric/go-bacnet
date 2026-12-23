@@ -13,6 +13,7 @@ import (
 	"github.com/otfabric/go-bacnet/apdu"
 	"github.com/otfabric/go-bacnet/bip"
 	"github.com/otfabric/go-bacnet/bvlc"
+	"github.com/otfabric/go-bacnet/internal/lane"
 	"github.com/otfabric/go-bacnet/internal/virtual"
 	"github.com/otfabric/go-bacnet/npdu"
 	"github.com/otfabric/go-bacnet/server/object"
@@ -215,21 +216,21 @@ func (h *harness) flush() {
 }
 
 func flushServer(s *Server) {
-	if s.lane == nil || s.closed.Load() {
-		return
-	}
-	for {
-		done := make(chan bool, 1)
-		for !s.lane.Submit(func(uint64) { done <- s.lane.Len() == 0 }) {
-			if s.closed.Load() {
-				return
+	// The facts first: an observer that fails reports a diagnostic.
+	for _, l := range []*lane.Lane{s.facts, s.lane} {
+		for l != nil && !s.closed.Load() {
+			done := make(chan bool, 1)
+			for !l.Submit(func(uint64) { done <- l.Len() == 0 }) {
+				if s.closed.Load() {
+					return
+				}
+				time.Sleep(time.Millisecond)
 			}
-			time.Sleep(time.Millisecond)
-		}
-		// What the marker's predecessors reported in turn (a callback
-		// diagnostic) is queued behind it: flush again.
-		if <-done {
-			return
+			// What the marker's predecessors reported in turn (a callback
+			// diagnostic) is queued behind it: flush again.
+			if <-done {
+				break
+			}
 		}
 	}
 }

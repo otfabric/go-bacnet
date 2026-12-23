@@ -302,6 +302,23 @@ func (r runtimeInfo) Now() time.Time                    { return r.s.clock.Now()
 
 func (r runtimeInfo) ActiveCOVSubscriptions() []bacnet.Element { return r.s.cov.activeSubscriptions() }
 
+// Changed learns of every change of an object of the Device, on the
+// goroutine that made it, and starts what follows from it: COV
+// notifications and event detection. It never blocks.
+func (r runtimeInfo) Changed(c object.Change) {
+	if r.s.closed.Load() {
+		return
+	}
+	r.s.cov.changed(c)
+	r.s.events.changed(c)
+}
+
+// ObserverFailed reports a function of object.Device.Observe that did not
+// return normally.
+func (r runtimeInfo) ObserverFailed(how string, stack []byte) {
+	r.s.diag.Report(callbackEvent("change notifier", how, stack, nil))
+}
+
 // BeforeWrite implements object.WriteGuard with the BeforeWrite hook, so
 // that writes the Device's own objects make (a Schedule's references) are
 // checked like a remote WriteProperty.

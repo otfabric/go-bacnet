@@ -419,7 +419,8 @@ type Fact struct {
 	// Err is the fact's outcome (see the kinds).
 	Err error
 	// LostBefore is the number of facts dropped just before this one
-	// because the observer's queue was full (see NodeConfig.Observer).
+	// because the observer's queue was full, or because the facts of
+	// their kinds had taken their part of it (see NodeConfig.Observer).
 	LostBefore uint64
 }
 ```
@@ -542,7 +543,7 @@ func (h *Hub) Close() error
 
 Close stops accepting, disconnects every node (Disconnect-Request, then the Disconnect-ACK or the disconnect wait timeout) and returns when every goroutine of the hub has ended.
 
-The wait is bounded: by DisconnectWait plus CloseTimeout, from the end of the Acceptor's Close, which Close calls first (scws.Listener's waits up to its own CloseTimeout). Within it, Close also delivers the facts queued for the Observer. A goroutine of the hub that still runs the application's code then (Admit, the Observer, VerifyOptions.Revoked, an Acceptor or Conn that does not end when its context does) is abandoned: Close returns without it, Abandoned counts it until that code returns, and the hub calls none of the application's code after it, counting the observations it does not deliver. Only the goroutine running that code is left, and it ends once the code returns. An Admit the hub stopped waiting for at the connect wait timeout is such a goroutine too.
+The wait is bounded: by DisconnectWait plus CloseTimeout. The Acceptor's Close runs on a goroutine of its own meanwhile and is waited for within the same bound: one that has not returned by then is abandoned like the code below, and Close returns an error that matches context.DeadlineExceeded. Within the bound, Close also delivers the facts queued for the Observer. A goroutine of the hub that still runs the application's code then (Admit, the Observer, VerifyOptions.Revoked, an Acceptor or Conn that does not end when its context does) is abandoned: Close returns without it, Abandoned counts it until that code returns, and the hub calls none of the application's code after it, counting the observations it does not deliver. Only the goroutine running that code is left, and it ends once the code returns. An Admit the hub stopped waiting for at the connect wait timeout is such a goroutine too.
 
 Close may be called from the application's code that the hub runs: Admit, the Observer, the Acceptor, the Conn or VerifyOptions.Revoked. It then does not wait for the application's code in progress, the code that called it included: it abandons it at once, as at its bound, counted in Abandoned. The hub connections end at once, without a Disconnect-Request, and the facts still queued are not delivered. Close recognises such code by the library's function that called it on the stack, whichever node or hub called it: a Close called there of another hub abandons that hub's code at once as well. Called from a goroutine that code started, Close waits as from any other goroutine, within its bound.
 
@@ -651,8 +652,9 @@ type HubConfig struct {
 	// Observer receives the hub's security-relevant facts, as
 	// NodeConfig.Observer does: on a goroutine of the hub that does
 	// nothing else, never on the accept loop or a connection's goroutines;
-	// what does not fit its queue is dropped and counted
-	// (Hub.ObservationsDropped, Fact.LostBefore).
+	// what does not fit its queue, or the part of it the repeated kinds
+	// share, is dropped and counted (Hub.ObservationsDropped,
+	// Fact.LostBefore).
 	Observer func(Fact)
 
 	// Rand is the source of a Random-48 VMAC; crypto/rand.Reader when
@@ -951,9 +953,12 @@ type NodeConfig struct {
 	// for it. The queue holds 256 facts; a fact that does not fit is
 	// dropped and counted (Node.ObservationsDropped), and the next fact
 	// delivered says how many were dropped just before it
-	// (Fact.LostBefore). Its delay, a panic or runtime.Goexit in it, and
-	// a change to its argument (the certificate included) change nothing
-	// the node does. Close delivers what was queued before it, within its
+	// (Fact.LostBefore). The facts a peer can cause again and again on
+	// one connection, and the limits it reaches (FactLimit, FactMalformed,
+	// FactNAKSent, FactNAKReceived), take 192 of the 256 places at most;
+	// the rest is left to the facts about who is connected. Its delay, a
+	// panic or runtime.Goexit in it, and a change to its argument (the
+	// certificate included) change nothing the node does. Close delivers what was queued before it, within its
 	// bound (CloseTimeout); what is left then is not delivered, counted
 	// in Abandoned. It may call Close (Node.Close).
 	Observer func(Fact)

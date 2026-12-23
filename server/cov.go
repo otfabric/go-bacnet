@@ -322,6 +322,12 @@ func (e *covEngine) run(sub *covSub) {
 	}
 }
 
+// covIncrement is what an object's COVIncrement returned.
+type covIncrement struct {
+	inc    float32
+	analog bool
+}
+
 func (e *covEngine) evaluate(sub *covSub, initial bool) {
 	s := e.s
 	ctx := sub.ctx
@@ -347,13 +353,24 @@ func (e *covEngine) evaluate(sub *covSub, initial bool) {
 		ov := objValues{obj: t.obj}
 		inc, analog := float32(0), false
 		if r, ok := o.(object.COVReporter); ok {
-			inc, analog = r.COVIncrement()
+			if runsApplicationCode(o) {
+				got, err := callObject(ctx, s, true, t.obj, func(context.Context) (covIncrement, error) {
+					inc, analog := r.COVIncrement()
+					return covIncrement{inc, analog}, nil
+				})
+				if err != nil {
+					continue // the object did not answer: the subscription's others go on
+				}
+				inc, analog = got.inc, got.analog
+			} else {
+				inc, analog = r.COVIncrement()
+			}
 		}
 		for _, ref := range t.refs {
 			if ctx.Err() != nil {
 				return // the object may be the application's: not called after Close began
 			}
-			v, err := o.ReadProperty(ctx, ref.prop)
+			v, err := s.readObject(ctx, t.obj, o, ref.prop)
 			if err != nil {
 				continue
 			}
@@ -585,7 +602,7 @@ func (s *Server) subscribeCOV(ctx context.Context, req *apdu.ConfirmedRequest, p
 	if _, ok := o.(object.COVReporter); !ok {
 		return fail(errCOVNotSupported)
 	}
-	id := o.Identifier()
+	id := s.canonical(r.MonitoredObject)
 	key := subKey(subObject, p, r.ProcessIdentifier, id, nil)
 	if r.Cancellation {
 		s.cov.cancel(key)
@@ -627,13 +644,13 @@ func (s *Server) subscribeCOVProperty(ctx context.Context, req *apdu.ConfirmedRe
 	if !ok {
 		return fail(object.ErrUnknownObject)
 	}
-	id := o.Identifier()
+	id := s.canonical(r.MonitoredObject)
 	key := subKey(subProperty, p, r.ProcessIdentifier, id, &r.Property)
 	if r.Cancellation {
 		s.cov.cancel(key)
 		return ack()
 	}
-	if _, err := o.ReadProperty(ctx, r.Property); err != nil {
+	if _, err := s.readObject(ctx, id, o, r.Property); err != nil {
 		return fail(err)
 	}
 	if r.COVIncrement != nil && (*r.COVIncrement < 0 || math.IsNaN(float64(*r.COVIncrement))) {
@@ -641,7 +658,7 @@ func (s *Server) subscribeCOVProperty(ctx context.Context, req *apdu.ConfirmedRe
 	}
 	refs := []*covRef{{prop: r.Property, increment: r.COVIncrement}}
 	if r.Property.Identifier != bacnet.PropertyStatusFlags {
-		if _, err := o.ReadProperty(ctx, bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}); err == nil {
+		if _, err := s.readObject(ctx, id, o, bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}); err == nil {
 			refs = append(refs, &covRef{prop: bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}})
 		}
 	}
@@ -679,14 +696,14 @@ func (s *Server) subscribeCOVPropertyMultiple(ctx context.Context, req *apdu.Con
 		if !ok {
 			return fail(&covMultipleError{err: object.AsError(object.ErrUnknownObject), obj: spec.Object, prop: firstProp(spec)})
 		}
-		t := &covTarget{obj: o.Identifier()}
+		t := &covTarget{obj: s.canonical(spec.Object)}
 		for _, ref := range spec.Properties {
 			if refs++; refs > perSub {
 				// The notification of every reference must fit one APDU.
 				s.limitReached(ctx, Request{Kind: RequestConfirmed, Service: req.ServiceChoice, InvokeID: req.InvokeID}, ErrCOVLimit)
 				return fail(&covMultipleError{err: object.AsError(errCOVNoSpace), obj: spec.Object, prop: ref.Property})
 			}
-			if _, err := o.ReadProperty(ctx, ref.Property); err != nil {
+			if _, err := s.readObject(ctx, t.obj, o, ref.Property); err != nil {
 				return fail(&covMultipleError{err: object.AsError(err), obj: spec.Object, prop: ref.Property})
 			}
 			// As SubscribeCOVProperty: an increment is a distance, not

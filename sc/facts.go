@@ -253,7 +253,8 @@ type Fact struct {
 	// Err is the fact's outcome (see the kinds).
 	Err error
 	// LostBefore is the number of facts dropped just before this one
-	// because the observer's queue was full (see NodeConfig.Observer).
+	// because the observer's queue was full, or because the facts of
+	// their kinds had taken their part of it (see NodeConfig.Observer).
 	LostBefore uint64
 }
 
@@ -350,11 +351,33 @@ func (o observer) deliver(f Fact) {
 	// The copy is made on the delivery goroutine: the certificate the
 	// fact refers to is never changed, and the application gets only
 	// copies of it.
-	o.lane.Submit(func(lost uint64) {
+	entry := func(lost uint64) {
 		f.LostBefore = lost
 		f.Conn = copyInfo(f.Conn)
 		o.lane.Call(func() { o.fn(f) })
-	})
+	}
+	if repeats(f.Kind) {
+		o.lane.SubmitWithin(repeatedFacts, entry)
+		return
+	}
+	o.lane.Submit(entry)
+}
+
+// repeatedFacts is how many of the queue's lane.DefaultLimit places the
+// facts about single messages and about limits take together. There is one
+// for every message or connection refused, so the others stay free for the
+// facts that say who is connected: admitted, refused, decided, closed, and
+// a new VMAC.
+const repeatedFacts = lane.DefaultLimit * 3 / 4
+
+// repeats reports whether facts of kind k are held to repeatedFacts.
+func repeats(k FactKind) bool {
+	switch k {
+	case FactLimit, FactMalformed, FactNAKSent, FactNAKReceived:
+		return true
+	default:
+		return false
+	}
 }
 
 // copyCertificate returns a certificate that shares no memory with c, so

@@ -233,6 +233,9 @@ func (tl *TrendLog) Poll(ctx context.Context, now time.Time, dev *Device) {
 	if sf, err := o.ReadProperty(ctx, bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}); err == nil && sf.Kind == bacnet.ValueBitString {
 		flags = &sf.BitString
 	}
+	if ctx.Err() != nil {
+		return // read too late for this sample
+	}
 	_ = tl.Log(now, v, flags)
 }
 

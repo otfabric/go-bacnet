@@ -49,22 +49,25 @@ func (s *Server) readRange(ctx context.Context, req *apdu.ConfirmedRequest, _ pe
 	if !ok {
 		return fail(object.ErrUnknownObject)
 	}
+	id := s.canonical(r.Object)
 	rr, ok := o.(object.RangeReader)
 	if !ok {
 		// An unknown property keeps its own error; any other is not a
 		// list ReadRange can read.
-		if _, err := o.ReadProperty(ctx, r.Property); err != nil && object.AsError(err).Code == bacnet.ErrorCodeUnknownProperty {
+		if _, err := s.readObject(ctx, id, o, r.Property); err != nil && object.AsError(err).Code == bacnet.ErrorCodeUnknownProperty {
 			return fail(err)
 		}
 		return fail(errPropertyIsNotAList)
 	}
-	sel, err := rr.ReadRange(ctx, r.Property, object.RangeQuery{By: r.By, Index: r.ReferenceIndex, Time: r.ReferenceTime, Count: r.Count})
+	sel, err := callObject(ctx, s, runsApplicationCode(o), id, func(ctx context.Context) (object.RangeResult, error) {
+		return rr.ReadRange(ctx, r.Property, object.RangeQuery{By: r.By, Index: r.ReferenceIndex, Time: r.ReferenceTime, Count: r.Count})
+	})
 	if err != nil {
 		return fail(err)
 	}
 	n := len(sel.Records) + len(sel.Items)
 	build := func(k int) ([]byte, error) {
-		ack := service.ReadRangeACK{Object: o.Identifier(), Property: r.Property, ItemCount: uint32(k)}
+		ack := service.ReadRangeACK{Object: id, Property: r.Property, ItemCount: uint32(k)}
 		if sel.Records != nil {
 			ack.LogRecords = sel.Records[:k]
 		} else {

@@ -143,7 +143,8 @@ one injected `Transport`), one invoke-ID space, one set of caches.
 | Event dispatcher workers | `New` with `WithEventDispatcher` | `Close` |
 | Decisions, queue 64: the `Authorizer`, then what the client does with an indication it allowed | `New` | `Close` |
 | Handler calls, queue 256: the EventNotification handler (without a dispatcher) and the Who-Am-I handler | `New` | `Close` |
-| Observations, queue 256: the diagnostic function, the logger, the observer's `FactDecided` | `New` | `Close` |
+| Facts, queue 256: the observer's `FactDecided` | `New`, with an observer | `Close` |
+| Diagnostics, queue 256: the diagnostic function, the logger | `New`, with either | `Close` |
 
 `Close` waits for all of them, and for the application's callbacks they run
 up to the close timeout (`WithCloseTimeout`); the queued handler calls and
@@ -234,8 +235,8 @@ server on separate ports.
  object changes ─► COV engine (one goroutine per active notification run)
                 ─► event engine ─► Notification Class routing ─► notifications
 
- facts, diagnostics, BBMD facts ─► bounded queue ─► delivery goroutine ─►
-                observer, diagnostic function, logger handler, BBMD Observe
+ facts, BBMD facts ─► bounded queue ─► delivery goroutine ─► observer, BBMD Observe
+ diagnostics       ─► bounded queue ─► delivery goroutine ─► diagnostic function, logger handler
 ```
 
 ### Server goroutines
@@ -246,9 +247,12 @@ server on separate ports.
 | Link goroutine, queue 64: the BBMD, the `Authorizer` of BVLC functions and network layer messages, the route decision | `New`, with any of them | `Close` |
 | Workers (`WithWorkers`, default 4, queue 64) | `New` | `Close` |
 | Housekeeping: one `Poll` pass (Trend Log polling and the other objects' `Poll`) per tick the timekeeping goroutine hands it; it runs none of the application's code itself | `New` | `Close` |
-| `Poll` runner: the `Poll` calls of a pass, one at a time, each waited for up to `PollBound`; at the bound housekeeping leaves the runner to that call (it ends once the call returns), marks the object busy and starts another runner | housekeeping | `Close`, or the call it was left to returns |
+| `Poll` runner: the `Poll` calls of a pass, one at a time, each waited for up to `PollBound`, when its context ends; at the bound housekeeping leaves the runner to that call (it ends once the call returns), marks the object busy and starts another runner | housekeeping | `Close`, or the call it was left to returns |
 | Timekeeping (expiry), every second: COV and DCC expiry, stale reassemblies, the event tick (time delays), the link share's refusal count, then the tick for housekeeping; a tick that finds the previous `Poll` pass running is skipped and counted (`TicksSkipped`). It runs none of the application's code | `New` | `Close` |
-| Delivery, queue `ObservationQueue` (256): the observer, the diagnostic function, the logger's handler, a BBMD's `Observe`, one at a time, in the order queued; what does not fit is dropped and counted | `New`, with any of them | `Close`, after the queue is delivered or the close timeout passed |
+| Delivery of facts, queue `ObservationQueue` (256) and `PasswordFactQueue` (32): the observer, a BBMD's `Observe`, one at a time, in the order queued; what does not fit is dropped and counted | `New`, with either | `Close`, after the queue is delivered or the close timeout passed |
+| Delivery of diagnostics, queue `ObservationQueue` (256): the diagnostic function, the logger's handler, in the same way | `New`, with either | the same |
+| Object call: one call into an object that runs the application's code, waited for up to the request's deadline and 100 ms; at most 256 run past it | a worker, a COV notification run, the event engine | the call returns |
+| Change delivery, one per function of `Device.Observe`, queue `object.ChangeQueue` (256) | an object change | its queue is empty (it belongs to the Device, not the server) |
 | Event engine: detection of package `object`'s types, and the reporting of every transition | `New` | `Close` |
 | Event evaluation: `EvaluateEvents` of the application's types, through a runner bounded by `EvaluationBound`, as the `Poll` runner; at most `EvaluationBound` a pass | `New` | `Close` |
 | COV notification run, one per subscription with pending changes | an object change | nothing left to send, or `Close` |
@@ -257,8 +261,8 @@ server on separate ports.
 `Close` cancels the server's context, closes the transport and waits for all
 of them, up to the close timeout (`WithCloseTimeout`) for those that run the
 application's code; code still running then is abandoned and counted
-(`Abandoned`). The delivery goroutine is waited for last, within the same
-bound: what is still queued then is dropped and counted
+(`Abandoned`). The transport's `Close` is bounded in the same way. The
+delivery goroutines are waited for last, within the same bound: what is still queued then is dropped and counted
 (`ObservationsDropped`). Every confirmed request runs on a worker, read-only ones included;
 the receive loop only parses, classifies, and answers what needs no handler.
 When the queue is full a confirmed request is answered with Abort
@@ -266,8 +270,8 @@ When the queue is full a confirmed request is answered with Abort
 
 Objects are safe for concurrent use: a `Device` and its objects are read by
 workers and written by the application at the same time. Object changes are
-reported to observers (the COV and event engines) after the object's lock is
-released. The application's `Property.Get` and `Set` functions run without
+reported to the COV and event engines after the object's lock is released,
+and queued for the application's functions (`Device.Observe`). The application's `Property.Get` and `Set` functions run without
 the object's lock; one `Set` of an object runs at a time, and a write that
 meets it is refused with device/busy instead of waiting.
 
@@ -301,7 +305,8 @@ meets it is refused with device/busy instead of waiting.
 No goroutine but the delivery goroutine runs the `Observer`: the others
 queue a fact and go on; a fact that does not fit is dropped and counted
 (`ObservationsDropped`, `Fact.LostBefore`). `Close` waits for the others,
-then for the delivery of what they queued, all within `DisconnectWait` plus
+then for the delivery of what they queued, and the hub's for its
+`Acceptor`'s `Close` meanwhile, all within `DisconnectWait` plus
 `CloseTimeout`; code still running then is abandoned and counted
 (`Abandoned`), and the facts not delivered are counted as discarded.
 

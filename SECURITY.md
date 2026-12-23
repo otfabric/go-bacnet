@@ -94,8 +94,10 @@ is taken, the sources served in turn; a confirmed request that finds the queue f
 its source's share taken, gets Abort out-of-resources, an unconfirmed one
 is dropped), the wait for a hook or a decision (the request's deadline
 and 100 ms;
-the calls left running past it, one per source and 64 in all,
-[API.md](API.md#hooks)), COV subscriptions and
+the calls left running past it, one per source and 64 in all, [API.md](API.md#hooks)), the wait for a call
+into the application's objects (the same bound; the calls left running past
+it, 32 for one source, 32 for one object, 256 in all, and none for an object
+and a source that already have one), COV subscriptions and
 their lifetime (`WithCOVLimits`, default 256), the monitored references
 across all COV subscriptions (`WithCOVReferenceLimit`, default 4096; one
 SubscribeCOVPropertyMultiple holds at most as many references as fit one
@@ -328,18 +330,24 @@ func (l *lockout) observe(f server.Fact) {
 }
 ```
 
-The observer gets each fact on the server's delivery goroutine, so a
+The observer gets each fact on the delivery goroutine of the facts, so a
 failure counts once its fact is delivered; checks of requests that are
 in flight together end before their facts are delivered, as they did when
 the workers ran the observer. The password facts have
-places of their own in the observation queue (`PasswordFactQueue`, 32),
-which no other fact or diagnostic takes, so facts that any peer can cause
+places of their own in the facts' queue (`PasswordFactQueue`, 32), which
+no other fact takes, and diagnostics have another queue, so facts that any peer can cause
 (`FactLimit`, malformed datagrams, a BBMD's facts) never crowd them out
 (`server.TestPasswordCheckWithAFullQueue`). One source (an IPv4 address or
 an IPv6 /64 of the datagram's sender) holds at most 4 of them. A check
 whose fact does not fit fails whatever the password, so a check the count
 missed tells the requester nothing, and a source that floods its checks
 makes only its own fail (`server.TestPasswordCheckWithoutItsFactFails`).
+This is a deliberate property: the check requires its audit record. An
+observer that does not return thus makes the server refuse the two services
+to everyone once the 32 places are taken, until it returns; a diagnostic
+function or log handler that does not return has no such effect
+(`server.TestFactsBesideABlockedDiagnosticConsumer`). Keep the observer
+short.
 
 `e2e.TestPasswordLockoutRecipe` runs this recipe over the in-memory
 network: three failures lock out the right password too, and the period's

@@ -101,8 +101,9 @@ type HubConfig struct {
 	// Observer receives the hub's security-relevant facts, as
 	// NodeConfig.Observer does: on a goroutine of the hub that does
 	// nothing else, never on the accept loop or a connection's goroutines;
-	// what does not fit its queue is dropped and counted
-	// (Hub.ObservationsDropped, Fact.LostBefore).
+	// what does not fit its queue, or the part of it the repeated kinds
+	// share, is dropped and counted (Hub.ObservationsDropped,
+	// Fact.LostBefore).
 	Observer func(Fact)
 
 	// Rand is the source of a Random-48 VMAC; crypto/rand.Reader when
@@ -267,9 +268,11 @@ func (h *Hub) Connections() []ConnInfo {
 // the Disconnect-ACK or the disconnect wait timeout) and returns when
 // every goroutine of the hub has ended.
 //
-// The wait is bounded: by DisconnectWait plus CloseTimeout, from the end of
-// the Acceptor's Close, which Close calls first (scws.Listener's waits up
-// to its own CloseTimeout). Within it, Close also delivers the facts
+// The wait is bounded: by DisconnectWait plus CloseTimeout. The Acceptor's
+// Close runs on a goroutine of its own meanwhile and is waited for within
+// the same bound: one that has not returned by then is abandoned like the
+// code below, and Close returns an error that matches
+// context.DeadlineExceeded. Within the bound, Close also delivers the facts
 // queued for the Observer. A goroutine of the hub that still runs the
 // application's code then (Admit, the Observer, VerifyOptions.Revoked, an
 // Acceptor or Conn that does not end when its context does) is abandoned:
@@ -298,8 +301,17 @@ func (h *Hub) Close() error {
 	}
 	h.gr.Stop()
 	h.cancel()
-	err := h.acc.Close()
-	h.obs.wait(h.cfg.DisconnectWait + h.cfg.CloseTimeout)
+	d := h.cfg.DisconnectWait + h.cfg.CloseTimeout
+	bound := time.NewTimer(d)
+	defer bound.Stop()
+	// The Acceptor is the application's: its Close runs apart, while the
+	// hub's goroutines end.
+	var err error
+	closing := h.gr.Release(func() { err = h.acc.Close() })
+	h.obs.wait(d)
+	if r := closing(bound.C); !r.Returned {
+		return group.ReleaseError("sc: acceptor", r)
+	}
 	return err
 }
 

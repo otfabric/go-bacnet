@@ -24,9 +24,9 @@
 //
 // The facts it reports (Config.Observe) never run on the goroutine that
 // handed it a message: under server.WithBBMD they are queued, with the
-// server's own facts and diagnostics, for the server's delivery goroutine
+// server's own facts, for the delivery goroutine of the facts
 // (server.ObservationQueue), and one that does not fit is dropped and
-// counted there (Fact.LostBefore, Server.ObservationsDropped). The
+// counted there (Fact.LostBefore, Server.FactsDropped). The
 // application's code never runs while the BBMD holds its lock.
 package bbmd
 
@@ -70,8 +70,8 @@ type Config struct {
 	// made, refused and ended, and Distribute-Broadcast-To-Network refused.
 	// Under server.WithBBMD each fact of a message the server handed over
 	// (HandleBVLC, LocalBroadcast) is queued for the server's delivery
-	// goroutine, which runs Observe one fact at a time, in order, together
-	// with the server's observer, diagnostic function and logger; a fact
+	// goroutine of the facts, which runs Observe one fact at a time, in
+	// order, together with the server's observer; a fact
 	// may arrive after the message was answered, and one that does not fit
 	// the queue is dropped and counted (Fact.LostBefore). The facts of a
 	// call of FDT or DeleteForeignDevice, and of a context that carries no
@@ -143,8 +143,9 @@ type Fact struct {
 	TTL uint16
 	// Err is the reason of a refusal.
 	Err error
-	// LostBefore counts the facts and diagnostics the server's delivery
-	// queue dropped just before this one (server.ObservationQueue).
+	// LostBefore counts the facts, those of the server's observer included,
+	// that their queue dropped just before this one
+	// (server.ObservationQueue).
 	LostBefore uint64
 }
 

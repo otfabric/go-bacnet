@@ -140,3 +140,36 @@ func TestLaneReservedPlaces(t *testing.T) {
 		t.Fatalf("Discard %d, places %d %d %v", n, l.general, l.reserved, l.held)
 	}
 }
+
+// TestLaneSubmitWithin: the entries of SubmitWithin take at most their part
+// of the places, the others stay free for Submit, and the part is given back
+// when they are delivered or discarded.
+func TestLaneSubmitWithin(t *testing.T) {
+	l := New(4, nil)
+	var order []string
+	add := func(name string) func(uint64) {
+		return func(lost uint64) { order = append(order, fmt.Sprint(name, lost)) }
+	}
+	if !l.SubmitWithin(2, add("w1")) || !l.SubmitWithin(2, add("w2")) || l.SubmitWithin(2, add("w3")) {
+		t.Fatal("SubmitWithin beyond its part, or refused within it")
+	}
+	if !l.Submit(add("a")) || !l.Submit(add("b")) || l.Submit(add("c")) || l.SubmitWithin(9, add("w4")) {
+		t.Fatal("beyond the limit, or refused within it")
+	}
+	if l.Dropped() != 3 {
+		t.Fatalf("Dropped %d", l.Dropped())
+	}
+	l.Close()
+	l.Run()
+	if got := fmt.Sprint(order); got != "[w10 w20 a1 b0]" {
+		t.Fatalf("order %s", got)
+	}
+	if l.within != 0 || l.general != 0 {
+		t.Fatalf("places not given back: %d %d", l.within, l.general)
+	}
+	l = New(4, nil)
+	l.SubmitWithin(1, add("x"))
+	if l.Discard() != 1 || l.within != 0 {
+		t.Fatalf("places %d after Discard", l.within)
+	}
+}

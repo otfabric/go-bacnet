@@ -75,9 +75,10 @@ type Diagnostic struct {
 	Kind    string
 	Message string
 	Fields  map[string]any
-	// LostBefore is the number of diagnostics, facts and log entries the
+	// LostBefore is the number of diagnostics (with their log entries) the
 	// client dropped, because their queue was full or the client was
-	// closed, just before this one (see Client.ObservationsDropped).
+	// closed, just before this one (see Client.ObservationsDropped). Facts
+	// have a queue of their own (Fact.LostBefore).
 	LostBefore uint64
 }
 
@@ -105,9 +106,10 @@ const DefaultCloseTimeout = 5 * time.Second
 // WithCloseTimeout bounds how long Close waits for the application's
 // callbacks that are running (handlers, the event dispatcher's handler, the
 // Authorizer, the observer, the diagnostic function and the logger), and
-// for the event dispatcher to deliver what it has queued. A callback still
-// running then is abandoned and counted (Client.Abandoned). The default is
-// DefaultCloseTimeout; a bound that is not positive makes New fail.
+// for the event dispatcher to deliver what it has queued, and for the
+// transport's Close. Code still running then is abandoned and counted
+// (Client.Abandoned); for the transport's, Close returns an error that
+// matches context.DeadlineExceeded. The default is DefaultCloseTimeout; a bound that is not positive makes New fail.
 func WithCloseTimeout(d time.Duration) Option {
 	return func(c *config) {
 		if d <= 0 {
@@ -227,14 +229,15 @@ func withFDJitter(j func(time.Duration) time.Duration) Option {
 // kinds.
 //
 // The callback runs on a goroutine of its own, never on the receive loop or
-// a timer: the client queues each diagnostic, together with the observer's
-// facts and the log entries, without waiting, and delivers them one at a
+// a timer: the client queues each diagnostic, together with the log
+// entries, without waiting, and delivers them one at a
 // time in the order they were reported. The queue holds 256 entries; a
 // diagnostic that does not fit, or that is reported once the client is
 // closed, is dropped and counted (Client.ObservationsDropped), and the next
 // one delivered carries the number dropped just before it (LostBefore). A
-// callback that blocks delays only the diagnostics, facts and log entries
-// queued behind it. A panic is recovered and logged; Close may be called
+// callback that blocks delays only the diagnostics and log entries queued
+// behind it; the observer's facts (WithObserver) have a queue and a
+// goroutine of their own, so the two may run at the same time. A panic is recovered and logged; Close may be called
 // from the callback. Nil removes the callback. It may be combined with
 // WithLogger.
 func WithDiagnosticFunc(fn func(Diagnostic)) Option {

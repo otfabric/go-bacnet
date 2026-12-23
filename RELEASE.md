@@ -1,5 +1,84 @@
 # go-bacnet Releases
 
+## v0.26.0
+
+**Date:** 2026-12-23
+**Previous release:** v0.25.0
+
+Requires **Go 1.26+**. Interop pins unchanged. A minor release that moves the library to otfabric/engineering policy 1.11 (CONC-R01, CONC-R02, OBS-R03). It bounds the rest of the application's code that the library waits for, and gives the security-relevant facts a queue that nothing else takes places in:
+
+- the server waits for the application's objects until the request's deadline at most;
+- facts and diagnostics are queued and delivered apart, in the server and the client;
+- the functions of `Device.Observe` no longer run on the goroutine that changed the object;
+- `Close` waits for a transport's or acceptor's `Close` within its bound.
+
+The exported API has additions only. `scws` is unchanged and needs no release: scws/v0.6.0 requires go-bacnet v0.20.0 and works with this release.
+
+Consumers in otfabric:
+
+- **bacnetctl** `server run` uses the library's objects without `Get` or `Set` functions of its own, no observer in the server and no `Device.Observe`; its factories return at once. With a BACnet/SC node as the transport, a `Close` whose hub does not answer now ends after 5 s instead of up to 15 s; the command ignores that error.
+- **bacnet-interop `own/go-bacnet`** uses the library's objects, no observer and UDP transports.
+
+Neither needs a code change.
+
+### Breaking
+
+- **The server waits for a call into the application's objects until the request's deadline, and 100 ms, at most.** Up to v0.25.0 a request worker, a COV sender or the event engine waited for a method of an object of the application's own type, and for a `Property`'s `Get`, `Set`, `GetContext` or `SetContext`, until it returned. Code that did not return kept its worker, and with every worker kept, other requests waited until they were refused. Now:
+  - The call runs on a goroutine of its own. One that has not returned by then is answered with device/operational-problem, as any failure of an object is (clause 18; in a ReadPropertyMultiple, for that property). It is counted in `Server.ObjectCallsOverrun` and `Abandoned`, and reported as a `callback` diagnostic.
+  - Until it returns, the server does not call that object again for the same source, whose requests about it are answered with device/busy, counted in `Server.ObjectCallsSkipped`. At most 32 such calls are left running for one source and for one object, and 256 in all.
+  - What it returns later is not used. A write whose `Set` returns late may have happened although the requester got an error. An object a factory returns late is not added.
+  - GetAlarmSummary, GetEnrollmentSummary and GetEventInformation fail when an object does not give its status in time, instead of leaving it out.
+  - Code of an object that panics or calls `runtime.Goexit` still ends its request with Abort (other); the diagnostic's `callback` field is now `object`.
+
+  Who notices: an object whose code takes longer than the APDU timeout. Migration: answer from data the application already holds, or watch the context; see [docs/upgrading.md](docs/upgrading.md#v0250-to-v0260).
+- **Facts and diagnostics are queued and delivered apart.** Up to v0.25.0 the server's observer, a BBMD's `Observe`, the diagnostic function and the logger's handler shared one queue and one goroutine, as did the client's observer, diagnostic function and logger. A diagnostic function or log handler that was slow, or did not return, then delayed the facts and could cause them to be dropped; in the server, password checks failed once their facts no longer fitted. Now the facts have a queue of 256 (and the 32 places of `FactPassword`) and a goroutine of their own. Who notices:
+  - An observer and a diagnostic function that share state: they may run at the same time, and have no common order. Guard the state.
+  - A reader of `Fact.LostBefore`, `bbmd.Fact.LostBefore` or `Diagnostic.LostBefore`: each counts the drops of its own queue only.
+- **The functions of `Device.Observe` run on goroutines of their own.** Up to v0.25.0 such a function ran on the goroutine that made the change (a request worker, the event engine, a `Poll`, the application's caller), before the call returned, and one that did not return held it. Now changes are queued for each function (`object.ChangeQueue`, 256) and delivered in order; what does not fit is dropped and counted in `Device.ChangesDropped`. A function that panics loses that change only, reported by the server as a `callback` diagnostic. Who notices: code that expects the function to have run when `SetPresentValue`, `Add`, `Remove` or `Rename` returns.
+- **`Close` bounds the wait for the transport's `Close`.** Up to v0.25.0 `Server.Close` and `Client.Close` waited for the transport's `Close`, and `sc.Hub.Close` for its `Acceptor`'s, until it returned; the hub's own bound started after it. Now it is waited for within the close timeout (the hub: `DisconnectWait` plus `CloseTimeout` from the call). One that has not returned by then is abandoned, counted in `Abandoned`, and `Close` returns an error that matches `context.DeadlineExceeded`; one that panics gives an error that says so. Who notices: a server or client on a BACnet/SC node whose hub does not answer the Disconnect-Request: `Close` returns after 5 s, and the node goes on closing. Migration: `WithCloseTimeout`.
+- **The context of a `Poll` ends at `PollBound`.** Up to v0.25.0 it ended at `Close` only, so a Schedule's write that `BeforeWrite` allowed long after the bound was still made. Now such a write is not made, and a Trend Log does not record a sample read after it. The references a Schedule had not come to are written by its next `Poll`. Who notices: a `BeforeWrite` or a `Poll` that takes longer than a second.
+- **In a BACnet/SC node or hub, repeated facts take at most 192 of the 256 places.** `FactLimit`, `FactMalformed`, `FactNAKSent` and `FactNAKReceived` leave the rest to the facts about connections and decisions. Up to v0.25.0 they could take every place. Who notices: an observer that falls more than 192 such facts behind.
+
+### Added
+
+- `Server.FactsDropped`, `Client.FactsDropped`: the facts not delivered. `ObservationsDropped` remains the total.
+- `Server.ObjectCallsOverrun`, `Server.ObjectCallsSkipped`.
+- `object.ChangeQueue`, `Device.ChangesDropped`.
+- `Device.CreateContext`: `Create` that does not add an object whose factory returned after the context ended.
+- `Base.RunsApplicationCode`: whether a property has a function of the application.
+
+### Fixed
+
+- The recipients of a Notification Class are read without a lock of the event engine: a `Recipient_List` with an application's `Get` that did not return held up every notification.
+
+### Documented
+
+- The password check requires its audit record, deliberately: with an observer that does not return, DeviceCommunicationControl and ReinitializeDevice are refused once the places of `FactPassword` are taken (since v0.23.0). There is no option to pass a check without its fact. What changed is that a diagnostic function or log handler can no longer cause it.
+- The function given to `object.Base`'s `Update` or `View` is a critical section of its caller: what waits for it, and that it must return at once and not call the object.
+- OBSERVABILITY.md has the admission, saturation, delivery and shutdown of facts (OBS-R03); TESTING.md the tests of each, and rows C1 to C12 of the callback evidence complete.
+
+### Tests
+
+Fail at v0.25.0:
+
+- `server/objectcall_internal_test.go`: each method of an application's object and each `Property` function, held for six sources with four workers, with other requests, COV notifications and Who-Has served meanwhile; a late factory object.
+- `server/isolation_internal_test.go`: the transport's `Close` (`TestCloseBoundsTheTransportsClose`, `TestCloseFromTheTransportsClose`), a blocked and a failing function of `Device.Observe`, a late write of a Schedule, a recipient list read without the lock.
+- `server/observations_internal_test.go`: `TestFactsBesideABlockedDiagnosticConsumer`, `TestDiagnosticsBesideABlockedObserver`.
+- `server/object/observe_test.go`: the queue of `Device.Observe`, `CreateContext`, late samples and evaluations.
+- `client/callback_queue_test.go`: `TestObservationQueueDropsAndCounts`, `TestFactQueueDropsAndCounts`; `client/transport_close_test.go`.
+- `sc/capacity_test.go`: `TestConnectionFactsKeepTheirPlaces`, `TestHubCloseBoundsTheAcceptorsClose`.
+
+Guard the new code: `TestObjectCallLimits` (`server`), `TestRunsApplicationCode` (`server/object`), `TestLaneSubmitWithin` (`internal/lane`), `TestGroupRelease` (`internal/group`).
+
+Rewritten, because their expectation changed:
+
+- `TestLostBeforeInDiagnosticsAndLog` and `TestObservationQueueDropsAndCounts`: they blocked the observer and expected diagnostics to be dropped, or the reverse. Each now blocks the consumer of the queue it fills.
+- `TestCloseAbandonsApplicationCode`: the rows that hold a `Property` function use a longer APDU timeout, since the request's deadline would otherwise end the wait before `Close` does.
+- `TestDeviceAddRemove`, `TestDeviceRename`, `TestRenameFromANotifier`: they wait for the function of `Device.Observe`.
+- `TestBBMDFactsShareTheDeliveryQueue` is `TestBBMDFactsShareTheFactQueue`.
+
+---
+
 ## v0.25.0
 
 **Date:** 2026-12-05
