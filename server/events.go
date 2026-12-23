@@ -378,7 +378,7 @@ func (e *eventEngine) reportResults() {
 	e.results = nil
 	e.rmu.Unlock()
 	for _, tr := range trs {
-		e.report(tr)
+		e.s.guard("event notification", map[string]any{"object": tr.Object.String()}, func() { e.report(tr) })
 	}
 }
 

@@ -252,6 +252,7 @@ server on separate ports.
 | Delivery of facts, queue `ObservationQueue` (256) and `PasswordFactQueue` (32): the observer, a BBMD's `Observe`, one at a time, in the order queued; what does not fit is dropped and counted | `New`, with either | `Close`, after the queue is delivered or the close timeout passed |
 | Delivery of diagnostics, queue `ObservationQueue` (256): the diagnostic function, the logger's handler, in the same way | `New`, with either | the same |
 | Object call: one call into an object that runs the application's code, waited for up to the request's deadline and 100 ms; at most 256 run past it | a worker, a COV notification run, the event engine | the call returns |
+| BBMD call: one `HandleBVLC` or `LocalBroadcast`, waited for up to the APDU timeout and 100 ms; past it at most 64 `HandleBVLC` run, one per source, and no further `LocalBroadcast` starts | the link goroutine; for `LocalBroadcast` whoever sends a broadcast (a worker, the event engine, the link goroutine, the caller of `IAm`) | the call returns |
 | Change delivery, one per function of `Device.Observe`, queue `object.ChangeQueue` (256) | an object change | its queue is empty (it belongs to the Device, not the server) |
 | Event engine: detection of package `object`'s types, and the reporting of every transition | `New` | `Close` |
 | Event evaluation: `EvaluateEvents` of the application's types, through a runner bounded by `EvaluationBound`, as the `Poll` runner; at most `EvaluationBound` a pass | `New` | `Close` |

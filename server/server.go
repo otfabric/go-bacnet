@@ -68,6 +68,9 @@ type Server struct {
 	// overrun counts the hooks and decisions the server stopped waiting
 	// for at their bound, by source (callBounded).
 	overrun overruns
+	// bbmdCalls and bbmdLocal count the same for the BBMD's HandleBVLC, by
+	// source, and LocalBroadcast (callBBMD).
+	bbmdCalls, bbmdLocal overruns
 	// objCalls counts the same for the calls into the application's
 	// objects, by source and object (objectCalls).
 	objCalls objectCalls
@@ -136,6 +139,15 @@ func New(dev *object.Device, opts ...Option) (*Server, error) {
 		pollKick: make(chan time.Time),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.overrun.limit = overrunLimit
+	s.overrun.left = " did not return by the request's deadline: the server asks none of the application's code for its source until it does"
+	s.overrun.refused = "requests refused without the application's code: an earlier call for their source did not return by its deadline"
+	s.bbmdCalls.limit = overrunLimit
+	s.bbmdCalls.left = " did not return by its deadline: the BBMD gets no message of the source until it does"
+	s.bbmdCalls.refused = "BVLC messages refused without the BBMD: an earlier call for their source did not return by its deadline"
+	s.bbmdLocal.limit = localOverrunLimit
+	s.bbmdLocal.left = " did not return by its deadline: the server's own broadcasts are not forwarded until it does"
+	s.bbmdLocal.refused = "the server's own broadcasts not forwarded by the BBMD: an earlier call did not return by its deadline"
 	s.polls.s, s.polls.name, s.polls.bound = s, "Poller.Poll", PollBound
 	s.startObservations()
 	s.resp = newResponder(s)
@@ -340,11 +352,11 @@ func (s *Server) Close() error {
 }
 
 // Abandonment is what Close left behind (Server.Abandoned), and the hooks,
-// decisions and calls of objects the server stopped waiting for at their
-// deadline.
+// decisions and calls of objects and of the BBMD the server stopped waiting
+// for at their deadline.
 type Abandonment struct {
 	// Running counts the executions of the application's code that Close,
-	// or a request's deadline (Hooks, Authorizer, objects), stopped the server
+	// or a request's deadline (Hooks, Authorizer, objects, BBMD), stopped the server
 	// waiting for and that have not returned yet.
 	Running int
 	// Total counts the executions the server stopped waiting for, returned
@@ -357,9 +369,8 @@ type Abandonment struct {
 }
 
 // Abandoned reports what Close left behind, and the hooks, decisions and
-// calls of objects the server stopped waiting for at their deadline (see
-// Hooks). It is zero
-// until the server went on without some of the application's code.
+// calls of objects and of the BBMD the server stopped waiting for at their
+// deadline (see Hooks and WithBBMD). It is zero until the server went on without some of the application's code.
 func (s *Server) Abandoned() Abandonment {
 	running, total, discarded := s.gr.Abandonment()
 	return Abandonment{Running: running, Total: total, Discarded: discarded}

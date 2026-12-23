@@ -220,14 +220,12 @@ func (s *Server) decide(ctx context.Context, name string, a Authorizer, r Reques
 	defer cancel()
 	// The server waits for the decision until its deadline at most, not
 	// until Close: Close abandons it itself.
-	bound, release := boundOf(ctx)
+	bound, release := s.callBound(ctx)
 	defer release()
-	bound, stop := clock.ContextWithTimeout(bound, s.clock, s.cfg.apduTimeout+overrunGrace)
-	defer stop()
 	r.Payload = bytes.Clone(r.Payload) // the decision point's own copy
 	var err error
 	fields := map[string]any{"kind": r.Kind.String(), "service": r.Service, "function": int(r.Function), "network": r.Network, "request_id": r.ID}
-	switch s.callBounded(bound.Done(), sourceOf(r.Requester.Via.Addr), name, fields, func() { err = a(ctx, r) }) {
+	switch s.callBounded(&s.overrun, bound.Done(), sourceOf(r.Requester.Via.Addr), name, fields, func() { err = a(ctx, r) }) {
 	case callReturned:
 		if err == nil && (ctx.Err() != nil || s.closed.Load()) {
 			err = ErrLateDecision

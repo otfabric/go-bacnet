@@ -310,6 +310,15 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   that runs the application's code, no more until a call returned
   (device/busy). A write answered with an error at the deadline may still
   take effect when the application's `Set` returns.
+- **An application's own BBMD that is slow delays the link-layer work.** A
+  call of its `HandleBVLC` holds the link goroutine until the APDU timeout
+  and 100 ms at most, for one datagram of each source in turn, and a
+  `LocalBroadcast` holds whoever sent the broadcast as long. The message of
+  a call that took longer is dropped or answered with its NAK, although the
+  BBMD may already have acted on it. At 64 `HandleBVLC` calls that have not
+  returned, from as many sources, the BBMD gets no messages until one
+  returns. The library's own `bbmd.BBMD` does not wait for anything but the
+  transport's `Send`.
 - **A COV value that always takes longer than the deadline is not
   notified.** An evaluation that an object does not answer in time is made
   again, once a minute at the longest, until it does; the notification

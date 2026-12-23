@@ -23,9 +23,10 @@ type BBMD interface {
 	// HandleBVLC processes one inbound BVLC message that is not a plain
 	// Original-Unicast-NPDU. It returns deliver true when the NPDU it carries
 	// must also be processed by the local device, with the address of the
-	// node that originated it.
+	// node that originated it. ctx ends at the call's deadline and when it
+	// returned; see WithBBMD for a call that takes longer.
 	HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoint, send func(context.Context, bip.OutboundPacket) error) (deliver bool, origin bip.Endpoint)
-	// LocalBroadcast is called when the local device sends a local
+	// LocalBroadcast is called when the local device has sent a local
 	// broadcast, so that the BBMD forwards it to its peers and foreign
 	// devices (Annex J.4.5).
 	LocalBroadcast(ctx context.Context, npdu []byte, send func(context.Context, bip.OutboundPacket) error)
@@ -33,7 +34,29 @@ type BBMD interface {
 
 // WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the
 // server's link goroutine, the sources in turn (see Authorizer), and not on
-// the receive loop; a broadcast it delivers is served from there. With the
+// the receive loop; a broadcast it delivers is served from there.
+//
+// Each call of the BBMD runs on a goroutine of its own, which the link
+// goroutine, or whoever sends a broadcast of the local device, waits for:
+// the call's context ends at the APDU timeout (WithTransactionOptions) and
+// at Close, and when the call returned, and the server waits 100 ms longer
+// at most. What a call that took longer returns is not used, and once the
+// server has gone on its send sends nothing more. The message is dropped,
+// and a function that has a NAK is answered with it unless the BBMD
+// already answered the sender; so is one whose call panicked or called
+// runtime.Goexit. A call that has not returned by then is counted in
+// Server.Abandoned until it does and reported as a callback diagnostic.
+// Until it returns, HandleBVLC is not called for messages of the same
+// source, which are refused in the same way, and at most 64 such calls are
+// left running; after a LocalBroadcast it is LocalBroadcast that is not
+// called, and the device's broadcasts reach the local network only. A BBMD
+// that needs longer goes on with a goroutine and a context of its own: the
+// send of a call that returned in time keeps working. Calls may overlap: a
+// HandleBVLC with one left running, and with LocalBroadcast. A BBMD must be
+// safe for that, and one that keeps a lock while it waits holds up its
+// later calls as well.
+//
+// With the
 // link goroutine held and its queue full, or the sender's address holding
 // its share of it, a BVLC function that has a NAK is answered with it and
 // a broadcast is dropped (see Authorizer). The contexts the server hands
@@ -87,7 +110,7 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 				if !s.admitBVLC(msg, q.immediate) {
 					return
 				}
-				deliver, origin := s.cfg.bbmd.HandleBVLC(s.ctx, msg, q.immediate, s.sendPacket)
+				deliver, origin := s.handleBVLC(msg, q.immediate)
 				if !deliver {
 					return
 				}
@@ -111,7 +134,7 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 			from := pkt.ImmediatePeer
 			s.bbmdOnLink(msg, from, func(msg bvlc.Message) {
 				if s.admitBVLC(msg, from) {
-					s.cfg.bbmd.HandleBVLC(s.ctx, msg, from, s.sendPacket)
+					s.handleBVLC(msg, from)
 				}
 			})
 			return
@@ -212,10 +235,16 @@ func (s *Server) bbmdOnLink(msg bvlc.Message, from bip.Endpoint, handle func(bvl
 	default:
 	}
 	s.linkBusy("BVLC message", r, overShare)
-	switch msg.Function {
+	s.nak(msg.Function, from)
+}
+
+// nak answers the BVLC function fn of the B/IP node from with its NAK; the
+// two broadcasts that have none get no answer.
+func (s *Server) nak(fn bvlc.Function, from bip.Endpoint) {
+	switch fn {
 	case bvlc.FunctionForwardedNPDU, bvlc.FunctionOriginalBroadcastNPDU:
 	default:
-		s.bvlcResult(from, nakFor(msg.Function))
+		s.bvlcResult(from, nakFor(fn))
 	}
 }
 
@@ -237,11 +266,7 @@ func (s *Server) admitBVLC(msg bvlc.Message, from bip.Endpoint) bool {
 	if s.authorize(s.ctx, r) == nil {
 		return true
 	}
-	switch msg.Function {
-	case bvlc.FunctionForwardedNPDU, bvlc.FunctionOriginalBroadcastNPDU:
-	default:
-		s.bvlcResult(from, nakFor(msg.Function))
-	}
+	s.nak(msg.Function, from)
 	return false
 }
 
@@ -310,6 +335,8 @@ func (s *Server) reply(p peer, apduBytes []byte) error {
 
 // sendAPDU sends an APDU to a B/IP node, or to a remote station through it
 // when dest is a remote address.
+// A broadcast is sent on one of the server's goroutines, within guard
+// (forwardLocal).
 func (s *Server) sendAPDU(ctx context.Context, to bip.Endpoint, broadcast bool, dest bacnet.Address, expectingReply bool, apduBytes []byte) error {
 	fn := bvlc.FunctionOriginalUnicastNPDU
 	if broadcast {
@@ -319,10 +346,11 @@ func (s *Server) sendAPDU(ctx context.Context, to bip.Endpoint, broadcast bool, 
 	if err != nil {
 		return err
 	}
-	if broadcast && s.cfg.bbmd != nil {
-		s.cfg.bbmd.LocalBroadcast(ctx, raw, s.sendPacket)
+	err = s.sendPacket(ctx, bip.OutboundPacket{Data: frame, Destination: to, Broadcast: broadcast})
+	if broadcast {
+		s.forwardLocal(raw) // after it, so that a slow BBMD does not delay it
 	}
-	return s.sendPacket(ctx, bip.OutboundPacket{Data: frame, Destination: to, Broadcast: broadcast})
+	return err
 }
 
 // broadcastAPDU sends an unconfirmed APDU as a local broadcast, or as a

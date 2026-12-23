@@ -270,9 +270,24 @@ func (s *Server) IAm() error {
 	if !s.dcc.mayInitiate(s.clock.Now()) {
 		return nil
 	}
-	return s.sendIAm(nil)
+	if s.cfg.bbmd == nil {
+		return s.sendIAm(nil)
+	}
+	// The BBMD's LocalBroadcast is the application's code: it is called
+	// from a goroutine of the server, which Close waits for.
+	err := errClosed
+	done := make(chan struct{})
+	if !s.spawn(func() {
+		defer close(done)
+		s.guard("I-Am", nil, func() { err = s.sendIAm(nil) })
+	}) {
+		return errClosed
+	}
+	<-done
+	return err
 }
 
+// sendIAm answers p, or broadcasts when it is nil.
 func (s *Server) sendIAm(p *peer) error {
 	seg := uint8(3)
 	if s.cfg.segmentation {

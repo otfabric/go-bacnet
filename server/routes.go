@@ -161,6 +161,22 @@ func (t *routeTable) ask(network uint16, now time.Time, every time.Duration) boo
 	return true
 }
 
+// asking records that the question ask allowed is sent now.
+func (t *routeTable) asking(network uint16, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, pending := t.asked[network]; pending || len(t.asked) < t.limit {
+		t.asked[network] = now
+	}
+}
+
+// unasked takes back what ask recorded for a question that is not sent.
+func (t *routeTable) unasked(network uint16) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.asked, network)
+}
+
 // learnRoutes records the routes an inbound NPDU reveals; p is the peer
 // that sent it, and p.origin the router. With WithRouteDecision a route
 // that would change the table is decided first, on the link goroutine:
@@ -204,7 +220,26 @@ func (s *Server) learnRoute(network uint16, source bacnet.Address, p peer, annou
 		s.report(diag.KindRegistryEviction, "route dropped for a newer one: table full", map[string]any{"network": l.network, "limit": s.routes.limit})
 	}
 	if l.recheck && s.routes.ask(network, s.clock.Now(), s.routes.recheck) {
+		s.askRouter(network, p, onLink)
+	}
+}
+
+// askRouter is whoIsRouter for a route an NPDU from p revealed. With a
+// BBMD, whose LocalBroadcast is the application's code, it runs on the link
+// goroutine, not on the receive loop: the time for its answer then counts
+// from when it is sent, and a question refused at that queue, which is
+// reported, was not asked, so the next NPDU that calls for it asks again.
+func (s *Server) askRouter(network uint16, p peer, onLink bool) {
+	if s.cfg.bbmd == nil || onLink {
 		s.whoIsRouter(network)
+		return
+	}
+	if queued, overShare := s.toLink(p.immediate, func() {
+		s.routes.asking(network, s.clock.Now())
+		s.whoIsRouter(network)
+	}); !queued {
+		s.routes.unasked(network)
+		s.linkBusy("Who-Is-Router-To-Network", Request{Kind: RequestRoute, Network: network, Requester: Requester{Endpoint: p.origin, Via: p.immediate}, Broadcast: p.broadcast}, overShare)
 	}
 }
 
@@ -226,10 +261,8 @@ func (s *Server) whoIsRouter(network uint16) {
 	}
 	ctx, cancel := clock.ContextWithTimeout(s.ctx, s.clock, s.cfg.apduTimeout)
 	defer cancel()
-	if s.cfg.bbmd != nil {
-		s.cfg.bbmd.LocalBroadcast(ctx, raw, s.sendPacket)
-	}
 	_ = s.sendPacket(ctx, bip.OutboundPacket{Data: frame, Broadcast: true})
+	s.forwardLocal(raw)
 }
 
 // WithRouteDecision installs a decision point for the server's router
