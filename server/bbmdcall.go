@@ -68,12 +68,12 @@ func (b *bbmdSends) leave() (answered bool) {
 // of its own, waited for until the APDU timeout, when fn's context ends,
 // and overrunGrace. inTime reports that the context had not ended when the
 // wait did.
-func (s *Server) callBBMD(o *overruns, inside bool, src netip.Prefix, name string, fields map[string]any, fn func(ctx context.Context)) (out callOutcome, inTime bool) {
+func (s *Server) callBBMD(o *overruns, src netip.Prefix, name string, fields map[string]any, fn func(ctx context.Context)) (out callOutcome, inTime bool) {
 	ctx, cancel := clock.ContextWithTimeout(s.ctx, s.clock, s.cfg.apduTimeout)
 	defer cancel()
 	bound, release := s.callBound(ctx)
 	defer release()
-	out = s.callBounded(o, inside, bound.Done(), src, name, fields, func() { fn(ctx) })
+	out = s.callBounded(o, bound.Done(), src, name, fields, func() { fn(ctx) })
 	return out, ctx.Err() == nil
 }
 
@@ -88,7 +88,7 @@ func (s *Server) handleBVLC(msg bvlc.Message, from bip.Endpoint) (deliver bool, 
 	// d and o are read only once the call returned.
 	var d bool
 	var o bip.Endpoint
-	out, inTime := s.callBBMD(&s.bbmdCalls, true, sourceOf(from.Addr), "BBMD.HandleBVLC", map[string]any{"function": int(msg.Function)}, func(ctx context.Context) {
+	out, inTime := s.callBBMD(&s.bbmdCalls, sourceOf(from.Addr), "BBMD.HandleBVLC", map[string]any{"function": int(msg.Function)}, func(ctx context.Context) {
 		d, o = s.cfg.bbmd.HandleBVLC(ctx, msg, from, sends.send)
 	})
 	switch out {
@@ -108,14 +108,14 @@ func (s *Server) handleBVLC(msg bvlc.Message, from bip.Endpoint) (deliver bool, 
 
 // forwardLocal hands a broadcast of the local device to the BBMD, when
 // there is one, which sends it to its peers and foreign devices; the
-// caller has broadcast it on the local network before. inside
-// reports that the caller is one of the server's goroutines, within guard.
-func (s *Server) forwardLocal(inside bool, npdu []byte) {
+// caller has broadcast it on the local network before. It is called on
+// one of the server's goroutines, within guard.
+func (s *Server) forwardLocal(npdu []byte) {
 	if s.cfg.bbmd == nil {
 		return
 	}
 	sends := &bbmdSends{s: s}
-	out, _ := s.callBBMD(&s.bbmdLocal, inside, netip.Prefix{}, "BBMD.LocalBroadcast", nil, func(ctx context.Context) {
+	out, _ := s.callBBMD(&s.bbmdLocal, netip.Prefix{}, "BBMD.LocalBroadcast", nil, func(ctx context.Context) {
 		s.cfg.bbmd.LocalBroadcast(ctx, npdu, sends.send)
 	})
 	if out != callReturned {

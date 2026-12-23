@@ -15,6 +15,7 @@ Consumers in otfabric: **bacnetctl** and **bacnet-interop `own/go-bacnet`** pass
   - The call runs on a goroutine of its own, and its context ends at the APDU timeout, at `Close` and when the call returned. `HandleBVLC` got a context that ended at `Close` only.
   - What a call that took longer returns is not used, and what it sends afterwards is refused. Its message is dropped; a function that has a NAK is answered with it, unless the BBMD had already answered. So is one whose call panicked or called `runtime.Goexit`, which up to v0.26.0 got no answer.
   - It is counted in `Abandoned` until it returns, and reported as a `callback` diagnostic (`BBMD.HandleBVLC`, `BBMD.LocalBroadcast`). Until then the BBMD gets no message of the same source, and at 64 such calls none at all. After a `LocalBroadcast` that has not returned, the device's broadcasts reach the local network only.
+  - `HandleBVLC` may be called while an earlier call for another source still runs; up to v0.26.0 the calls never overlapped. A BBMD must be safe for that.
   - These calls are counted apart from the hooks and decisions, so a hook that does not return for a peer BBMD's address does not stop its broadcasts.
 
   Who notices: an application whose own BBMD takes longer than the APDU timeout, or keeps the context of `HandleBVLC` for a goroutine that outlives the call. Migration: [docs/upgrading.md](docs/upgrading.md#v0260-to-v0270).
@@ -22,11 +23,12 @@ Consumers in otfabric: **bacnetctl** and **bacnet-interop `own/go-bacnet`** pass
 
 ### Fixed
 
-- A Who-Is-Router-To-Network that a received NPDU causes no longer runs the BBMD's `LocalBroadcast` on the receive loop. It is queued for the link goroutine, and dropped with `ErrLinkBusy` when that queue is full.
+- `Close` waits, within its bound, for the `LocalBroadcast` of an `IAm` in progress, and counts it in `Abandoned` when it goes on without it.
+- A Who-Is-Router-To-Network that a received NPDU causes no longer runs the BBMD's `LocalBroadcast` on the receive loop. It is queued for the link goroutine. The time for its answer counts from when it is sent; one refused at that queue is reported with `ErrLinkBusy`, and the next NPDU that calls for it asks again.
 
 ### Tests
 
-`server/bbmdcall_internal_test.go`. Fail at v0.26.0: `TestSlowBBMDLeavesOtherSourcesServed`, `TestStuckBBMDCallCostsItsSourceOnly`, `TestBBMDMessageGetsOneAnswer`, `TestStuckLocalBroadcast`, `TestRouterQuestionLeavesTheReceiveLoop`. Guard the new code: `TestBBMDSendOutlivesACallInTime`, `TestBBMDBesideAStuckHookAndClose`.
+`server/bbmdcall_internal_test.go`. Fail at v0.26.0: `TestSlowBBMDLeavesOtherSourcesServed`, `TestStuckBBMDCallCostsItsSourceOnly`, `TestBBMDMessageGetsOneAnswer`, `TestStuckLocalBroadcast`, `TestRouterQuestionLeavesTheReceiveLoop`. Guard the new code: `TestBBMDSendOutlivesACallInTime`, `TestBBMDBesideAStuckHookAndClose`, `TestCloseDuringIAm`, `TestRefusedRouterQuestionIsAskedAgain`, `TestLateRouterQuestionTakesItsAnswer`.
 
 ---
 

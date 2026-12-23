@@ -87,21 +87,16 @@ const (
 // diagnostic; until it returns, the code is not called for src's requests
 // (callSkipped).
 //
-// o counts the overruns of this kind of code. inside reports that the
-// caller is a goroutine of the server within guard; it is false for the
-// application's own (IAm).
-func (s *Server) callBounded(o *overruns, inside bool, bound <-chan struct{}, src netip.Prefix, name string, fields map[string]any, fn func()) callOutcome {
+// o counts the overruns of this kind of code.
+func (s *Server) callBounded(o *overruns, bound <-chan struct{}, src netip.Prefix, name string, fields map[string]any, fn func()) callOutcome {
 	if !o.admit(src) {
 		return callSkipped
 	}
 	// state: 0 while fn runs, 1 once it returned, 2 once the server went on
 	// without it, counted in overruns until it returns.
 	var state atomic.Int32
-	call := s.gr.CallWithin
-	if inside {
-		call = s.gr.CallInlineWithin // guard put the goroutine inside Inline
-	}
-	r := call(bound, func() {
+	// Called within guard: the goroutine is inside the group's Inline.
+	r := s.gr.CallInlineWithin(bound, func() {
 		defer func() {
 			if state.Swap(1) == 2 {
 				o.mu.Lock()
@@ -265,7 +260,7 @@ func (s *Server) hook(ctx context.Context, name string, fn func(ctx context.Cont
 		fields["request_id"] = id
 	}
 	var err error
-	switch s.callBounded(&s.overrun, true, bound.Done(), requestSource(ctx), name, fields, func() { err = fn(ctx) }) {
+	switch s.callBounded(&s.overrun, bound.Done(), requestSource(ctx), name, fields, func() { err = fn(ctx) }) {
 	case callReturned:
 		return err
 	case callFailed:

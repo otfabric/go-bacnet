@@ -34,6 +34,10 @@ go func() {
 }()
 ```
 
+`HandleBVLC` may now run for one source while an earlier call for another
+has not returned: guard the BBMD's state with a lock, and do not hold that
+lock while waiting.
+
 `LocalBroadcast` is called after the server sent the broadcast on the local
 network, not before, and is bounded in the same way.
 

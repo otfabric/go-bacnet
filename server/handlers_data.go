@@ -256,7 +256,7 @@ func (s *Server) whoIs(_ context.Context, req *apdu.UnconfirmedRequest, p peer) 
 	if r.LowLimit != nil && r.HighLimit != nil && (inst < *r.LowLimit || inst > *r.HighLimit) {
 		return
 	}
-	_ = s.sendIAm(&p, true)
+	_ = s.sendIAm(&p)
 }
 
 // IAm broadcasts an I-Am for the device (at start-up, for example). It is
@@ -270,11 +270,25 @@ func (s *Server) IAm() error {
 	if !s.dcc.mayInitiate(s.clock.Now()) {
 		return nil
 	}
-	return s.sendIAm(nil, false)
+	if s.cfg.bbmd == nil {
+		return s.sendIAm(nil)
+	}
+	// The BBMD's LocalBroadcast is the application's code: it is called
+	// from a goroutine of the server, which Close waits for.
+	err := errClosed
+	done := make(chan struct{})
+	if !s.spawn(func() {
+		defer close(done)
+		s.guard("I-Am", nil, func() { err = s.sendIAm(nil) })
+	}) {
+		return errClosed
+	}
+	<-done
+	return err
 }
 
-// sendIAm answers p, or broadcasts when it is nil; inside is forwardLocal's.
-func (s *Server) sendIAm(p *peer, inside bool) error {
+// sendIAm answers p, or broadcasts when it is nil.
+func (s *Server) sendIAm(p *peer) error {
 	seg := uint8(3)
 	if s.cfg.segmentation {
 		seg = 0
@@ -289,7 +303,7 @@ func (s *Server) sendIAm(p *peer, inside bool) error {
 	if p != nil && !p.broadcast {
 		return s.reply(*p, frame)
 	}
-	return s.broadcastAPDUFrom(p, inside, frame)
+	return s.broadcastAPDU(p, frame)
 }
 
 // whoHas serves Who-Has (clause 16.9). The I-Have follows the rule of

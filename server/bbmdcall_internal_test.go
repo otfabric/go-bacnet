@@ -355,8 +355,9 @@ func TestRouterQuestionLeavesTheReceiveLoop(t *testing.T) {
 func TestBBMDBesideAStuckHookAndClose(t *testing.T) {
 	inBubble(t, func(t *testing.T) {
 		gate := make(chan struct{})
+		const closeTimeout = 100 * time.Millisecond
 		b := &appBBMD{}
-		h := newHarness(t, WithBBMD(b), WithCloseTimeout(testCloseTimeout), WithHooks(Hooks{BeforeWrite: func(context.Context, bacnet.ObjectIdentifier, object.Write) error {
+		h := newHarness(t, WithBBMD(b), WithCloseTimeout(closeTimeout), WithHooks(Hooks{BeforeWrite: func(context.Context, bacnet.ObjectIdentifier, object.Write) error {
 			<-gate
 			return nil
 		}}))
@@ -374,14 +375,126 @@ func TestBBMDBesideAStuckHookAndClose(t *testing.T) {
 		register(h, clientEP)
 		idle()
 		start := time.Now()
-		_ = h.s.Close()
-		if took := time.Since(start); took > testCloseTimeout {
-			t.Errorf("Close took %v", took)
+		_ = h.s.Close() // before the call's own bound of 300 ms
+		if took := time.Since(start); took != closeTimeout {
+			t.Errorf("Close took %v, want %v", took, closeTimeout)
+		}
+		idle()
+		if a := h.s.Abandoned(); a.Running != 2 { // the hook and the BBMD
+			t.Errorf("abandoned %+v, want 2 running", a)
+		}
+		if got := h.answers(clientEP); len(got) != 0 {
+			t.Errorf("answers %v after Close", got)
 		}
 		close(gate)
 		idle()
 		if a := h.s.Abandoned(); a.Running != 0 {
 			t.Errorf("abandoned %+v", a)
+		}
+	})
+}
+
+// Close waits for the LocalBroadcast of an IAm in progress, within its
+// bound, and counts it.
+func TestCloseDuringIAm(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		const closeTimeout = 100 * time.Millisecond
+		gate := make(chan struct{})
+		h := newHarness(t, WithCloseTimeout(closeTimeout), WithBBMD(&appBBMD{local: func(context.Context, []byte, sendFn) { <-gate }}))
+		done := make(chan error, 1)
+		go func() { done <- h.s.IAm() }()
+		idle()
+		start := time.Now()
+		_ = h.s.Close()
+		if took := time.Since(start); took != closeTimeout {
+			t.Errorf("Close took %v, want %v", took, closeTimeout)
+		}
+		_ = <-done
+		idle() // the server's goroutine that waited has ended
+		if a := h.s.Abandoned(); a.Running != 1 {
+			t.Errorf("abandoned %+v, want 1 running", a)
+		}
+		if err := h.s.IAm(); !errors.Is(err, bacnet.ErrClosed) {
+			t.Errorf("IAm after Close: %v", err)
+		}
+		close(gate)
+		idle()
+		if a := h.s.Abandoned(); a.Running != 0 {
+			t.Errorf("abandoned %+v once it returned", a)
+		}
+	})
+}
+
+// routerHarness is a server with the BBMD b whose route to network 7, by
+// the router it returns, was the answer to a question an hour ago.
+func routerHarness(t *testing.T, b *appBBMD) (*harness, bip.Endpoint) {
+	h, old := newHarness(t, WithBBMD(b)), endpointN(1)
+	h.s.routes.ask(7, h.s.clock.Now(), time.Second)
+	h.announce(old)
+	idle()
+	time.Sleep(time.Hour)
+	return h, old
+}
+
+// announce is an I-Am-Router-To-Network for network 7.
+func (h *harness) announce(router bip.Endpoint) {
+	h.injectFrom(router, bvlc.FunctionOriginalUnicastNPDU, npdu.NPDU{Version: npdu.Version1, NetworkMessage: true,
+		NetMsgType: npdu.NetMsgIAmRouterToNetwork, NetMsgData: []byte{0, 7}})
+}
+
+// A question for a router that is refused at the link goroutine's queue,
+// because its source holds its share, was not asked: the next NPDU from
+// another source asks it.
+func TestRefusedRouterQuestionIsAskedAgain(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		busy, router := endpointN(2), endpointN(3)
+		h, _ := routerHarness(t, &appBBMD{handle: func(context.Context, bvlc.Message, bip.Endpoint, sendFn) (bool, bip.Endpoint) {
+			<-gate
+			return false, bip.Endpoint{}
+		}})
+		for range linkShare {
+			register(h, busy)
+		}
+		h.remoteRead(busy, 7, 1)
+		h.remoteRead(router, 7, 2)
+		close(gate)
+		idle()
+		if n := h.broadcasts(); n != 1 {
+			t.Fatalf("%d questions, want 1", n)
+		}
+		h.announce(router)
+		idle()
+		if r, ok := h.s.routes.lookup(7); !ok || r != router {
+			t.Errorf("route %v %v, want %v", r, ok, router)
+		}
+	})
+}
+
+// The answer to a question that waited in the queue for longer than an
+// answer may take is an answer all the same.
+func TestLateRouterQuestionTakesItsAnswer(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		router := endpointN(3)
+		h, _ := routerHarness(t, &appBBMD{handle: func(context.Context, bvlc.Message, bip.Endpoint, sendFn) (bool, bip.Endpoint) {
+			time.Sleep(150 * time.Millisecond)
+			return false, bip.Endpoint{}
+		}})
+		for i := range 4 {
+			register(h, endpointN(10+i))
+		}
+		start := time.Now()
+		h.remoteRead(router, 7, 1)
+		for h.broadcasts() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		if took := time.Since(start); took <= h.s.answerWindow() {
+			t.Fatalf("asked after %v, want more than %v", took, h.s.answerWindow())
+		}
+		h.announce(router)
+		idle()
+		if r, ok := h.s.routes.lookup(7); !ok || r != router {
+			t.Errorf("route %v %v, want %v", r, ok, router)
 		}
 	})
 }

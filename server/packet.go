@@ -51,7 +51,10 @@ type BBMD interface {
 // left running; after a LocalBroadcast it is LocalBroadcast that is not
 // called, and the device's broadcasts reach the local network only. A BBMD
 // that needs longer goes on with a goroutine and a context of its own: the
-// send of a call that returned in time keeps working.
+// send of a call that returned in time keeps working. Calls may overlap: a
+// HandleBVLC with one left running, and with LocalBroadcast. A BBMD must be
+// safe for that, and one that keeps a lock while it waits holds up its
+// later calls as well.
 //
 // With the
 // link goroutine held and its queue full, or the sender's address holding
@@ -332,14 +335,9 @@ func (s *Server) reply(p peer, apduBytes []byte) error {
 
 // sendAPDU sends an APDU to a B/IP node, or to a remote station through it
 // when dest is a remote address.
-//
-// The caller is one of the server's goroutines, within guard (forwardLocal).
+// A broadcast is sent on one of the server's goroutines, within guard
+// (forwardLocal).
 func (s *Server) sendAPDU(ctx context.Context, to bip.Endpoint, broadcast bool, dest bacnet.Address, expectingReply bool, apduBytes []byte) error {
-	return s.sendAPDUFrom(ctx, true, to, broadcast, dest, expectingReply, apduBytes)
-}
-
-// sendAPDUFrom is sendAPDU; inside is forwardLocal's.
-func (s *Server) sendAPDUFrom(ctx context.Context, inside bool, to bip.Endpoint, broadcast bool, dest bacnet.Address, expectingReply bool, apduBytes []byte) error {
 	fn := bvlc.FunctionOriginalUnicastNPDU
 	if broadcast {
 		fn = bvlc.FunctionOriginalBroadcastNPDU
@@ -350,7 +348,7 @@ func (s *Server) sendAPDUFrom(ctx context.Context, inside bool, to bip.Endpoint,
 	}
 	err = s.sendPacket(ctx, bip.OutboundPacket{Data: frame, Destination: to, Broadcast: broadcast})
 	if broadcast {
-		s.forwardLocal(inside, raw) // after it, so that a slow BBMD does not delay it
+		s.forwardLocal(raw) // after it, so that a slow BBMD does not delay it
 	}
 	return err
 }
@@ -358,17 +356,12 @@ func (s *Server) sendAPDUFrom(ctx context.Context, inside bool, to bip.Endpoint,
 // broadcastAPDU sends an unconfirmed APDU as a local broadcast, or as a
 // broadcast on the remote network of p when the request came from one.
 func (s *Server) broadcastAPDU(p *peer, apduBytes []byte) error {
-	return s.broadcastAPDUFrom(p, true, apduBytes)
-}
-
-// broadcastAPDUFrom is broadcastAPDU; inside is forwardLocal's.
-func (s *Server) broadcastAPDUFrom(p *peer, inside bool, apduBytes []byte) error {
 	ctx, cancel := clock.ContextWithTimeout(s.ctx, s.clock, s.cfg.apduTimeout)
 	defer cancel()
 	if p != nil && p.source.Scope() == bacnet.AddressRemoteStation {
 		return s.sendAPDU(ctx, p.immediate, false, bacnet.RemoteBroadcast(p.source.Network()), false, apduBytes)
 	}
-	return s.sendAPDUFrom(ctx, inside, bip.Endpoint{}, true, bacnet.Address{}, false, apduBytes)
+	return s.sendAPDU(ctx, bip.Endpoint{}, true, bacnet.Address{}, false, apduBytes)
 }
 
 func (s *Server) sendReject(p peer, invokeID, reason uint8) {
