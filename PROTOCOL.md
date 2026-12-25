@@ -1,144 +1,127 @@
-# BACnet protocol primer
+# BACnet protocol introduction
 
-Short orientation for readers new to BACnet who want to use `go-bacnet`.
-This is not a substitute for ANSI/ASHRAE 135; it explains the vocabulary and
-stack shape this library assumes.
+For readers who do not know BACnet yet. It explains the words and the shape
+of the protocol that the other documents of `go-bacnet` assume. It does not
+replace ANSI/ASHRAE 135.
 
-## Table of contents
+## What it is
 
-- [What BACnet is](#what-bacnet-is)
-- [Objects and properties](#objects-and-properties)
-- [Stack layers on BACnet/IP](#stack-layers-on-bacnetip)
-- [Confirmed vs unconfirmed](#confirmed-vs-unconfirmed)
-- [Discovery and addressing](#discovery-and-addressing)
-- [Segmentation (BACnet/IP)](#segmentation)
-- [What to read next](#what-to-read-next)
+BACnet, the Building Automation and Control Network, connects the technical
+systems of a building: heating, ventilation, cooling, lighting, access control
+and meters. ASHRAE publishes it as ANSI/ASHRAE 135, and it is also ISO
+16484-5.
 
-## What BACnet is
+Devices describe themselves with typed **objects** and their **properties**,
+not with bare register numbers. Software can therefore find out what a device
+has.
 
-BACnet (Building Automation and Control Network) is an open protocol for
-building and industrial control systems: HVAC, lighting, meters, and similar
-devices. Peers exchange typed **application values** about **objects** and
-their **properties**, rather than raw register maps.
+`go-bacnet` is a client and a server over BACnet/IP and BACnet/SC. It
+implements no routing, MS/TP or BACnet/IPv6, and is not BTL listed;
+[LIMITATIONS.md](LIMITATIONS.md) has the details.
 
-Typical supervisory work looks like:
+## Roles and data model
 
-1. Find devices on the network (**Who-Is** / **I-Am**).
-2. Read or write object properties (**ReadProperty**, **WriteProperty**, …).
-3. Optionally subscribe to change-of-value (**COV**) notifications.
+A supervisory system asks, and a controller in the field answers; the
+standard calls them **client** and **server**. One device can be both.
 
-This library is a **BACnet/IP client and server** over IPv4/UDP
-(default port **47808** / `0xBAC0`): package `client` talks to devices,
-package `server` is a device. Package `sc` runs both over BACnet/SC (a node
-connected to a hub function, Annex AB) and is a hub function itself;
-LIMITATIONS.md lists what of BACnet/SC is not implemented. It does not implement routing, MS/TP or BACnet/IPv6, and
-is not BTL listed.
+Everything a device has is an object with a type and an instance number, such
+as `analog-input, 3`. The object `device, 1001` stands for the device itself,
+and its number is unique in the whole network. Objects have properties:
 
-## Objects and properties
+| Property | Example |
+|---|---|
+| `object-name` | "Supply air temperature" |
+| `present-value` | 21.5 |
+| `units` | degrees Celsius |
+| `status-flags` | in alarm, fault, overridden, out of service |
 
-Everything interesting on a BACnet device is an **object** with a type and
-instance number (for example `analog-input, 3` or `device, 1001`). Each object
-exposes **properties** such as `present-value`, `object-name`, or
-`units`.
+A value that can be commanded has a **priority array** with 16 places. Several
+programs may write, the lowest number wins, and writing NULL gives the place
+back. This is why a written value sometimes has no effect.
 
-Reads and writes name:
+In this library an object is an `ObjectIdentifier`, a property a
+`PropertyReference`, and a value a `bacnet.Value`.
 
-- an object identifier (`ObjectIdentifier`);
-- a property reference (`PropertyReference`);
-- optionally an array index or write priority.
-
-Application data uses BACnet **application tags** (null, boolean, unsigned,
-real, enumerated, character string, object identifier, and so on). In this
-repo those land in the root `bacnet.Value` helpers.
-
-## Stack layers on BACnet/IP
-
-On the wire, a UDP datagram is peeled from the outside in:
+## On the wire
 
 ```text
-UDP datagram
-  └─ BVLC     BACnet Virtual Link Control (BACnet/IP framing)
-       └─ NPDU     Network Protocol Data Unit (routing / hop control)
-            └─ APDU     Application Protocol Data Unit (service PDU)
-                 └─ service payload   (Who-Is, ReadProperty, …)
+UDP port 47808 (0xBAC0)
+  └─ BVLC     BACnet Virtual Link Control: BACnet/IP framing
+       └─ NPDU     network layer: routing between BACnet networks
+            └─ APDU     application layer: the service and its data
 ```
 
-| Layer | Role | Package here |
-|-------|------|----------------|
-| UDP / endpoint | IPv4 host:port peer | `bip` |
-| BVLC | Original-Unicast/Broadcast, Forwarded-NPDU, foreign-device register, … | `bvlc` |
-| NPDU | Local vs routed (`DNET`/`DADR`), hop count, message type | `npdu` |
-| APDU | Confirmed/unconfirmed request, ACK, error, reject, abort, segment ACK | `apdu` |
-| Service | Encode/decode of service payloads | `service` |
-| Client | Sockets, transactions, discovery, routing, COV | `client` |
+| Layer | Role | Package |
+|---|---|---|
+| UDP | the address of a peer | `bip` |
+| BVLC | unicast, broadcast, forwarded messages | `bvlc`, `bbmd` |
+| NPDU | local or routed address, hop count | `npdu` |
+| APDU | request, answer, error, segment | `apdu` |
+| Service | the content of each service | `service` |
+| Roles | client and server | `client`, `server` |
+| BACnet/SC | WebSockets with TLS in place of UDP | `sc` |
 
-Receive composition in the runtime is:
+A service is **unconfirmed**, sent without an answer (Who-Is, I-Am), or
+**confirmed**, with an **invoke ID** that ties the answer to the request
+(ReadProperty, WriteProperty, SubscribeCOV).
 
-`UDP → bvlc.Parse → npdu.Parse → apdu.Parse →` the per-service decoder (for example `service.DecodeReadProperty`)
+Broadcasts do not cross an IP router. A **BBMD** in each subnet passes them on,
+and a client in a subnet without one registers with a BBMD as a **foreign
+device**.
 
-## Confirmed vs unconfirmed
+## A typical exchange
 
-- **Unconfirmed** services (for example Who-Is, I-Am, some COV notifications)
-  are fire-and-forget. There is no invoke ID and no application ACK.
-- **Confirmed** services (ReadProperty, WriteProperty, SubscribeCOV, …) carry
-  an **invoke ID**. The client waits for a matching ComplexACK, SimpleACK,
-  Error, Reject, or Abort (subject to timeout / segmentation).
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant D as Device 1001
+    C->>D: Who-Is (broadcast)
+    D-->>C: I-Am: device 1001, message size, segmentation
+    C->>D: ReadProperty device 1001, object-list
+    D-->>C: list of objects
+    C->>D: ReadProperty analog-input 3, present-value
+    D-->>C: 21.5
+    C->>D: SubscribeCOV analog-input 3
+    D-->>C: accepted
+    D-->>C: COV notification: 21.8
+```
 
-`go-bacnet`’s transaction manager owns invoke IDs, timeouts, and optional
-exact-APDU retransmission for confirmed requests.
+- A device that refuses answers with an **Error**, a **Reject** or an
+  **Abort**, each for a different kind of reason.
+- With **COV**, change of value, the device reports changes and the client
+  does not have to poll. A subscription ends after its lifetime unless it is
+  renewed.
 
-## Discovery and addressing
+## Terms
 
-**Who-Is** asks devices in a range (or all devices) to announce themselves.
-**I-Am** replies with device instance, max APDU length, segmentation support,
-and vendor ID. The client records observations so later reads can target a
-device without hard-coding every capability.
+| Term | Meaning |
+|---|---|
+| Object, property | a thing in a device, and one of its attributes |
+| Device instance | the number of a device, unique in the network |
+| Present value | the current value of an input, output or variable |
+| COV | change of value: notification in place of polling |
+| Priority array | the 16 places from which a commanded value is chosen |
+| BBMD | broadcast management device: passes broadcasts between IP subnets |
+| Foreign device | a client registered with a BBMD of another subnet |
+| Network number, DNET | the number of a BACnet network behind a router |
+| MS/TP | BACnet over RS-485, common in small controllers |
+| Segmentation | splitting one long message into several |
+| BIBB, PICS | building blocks of functions, and a vendor's statement of what a device supports |
+| BTL | BACnet Testing Laboratories: tests and lists devices |
 
-Addresses in BACnet are not always “just an IP”:
+## Security
 
-- **Local station** — IP:port style peer on the same BACnet/IP network.
-- **Remote station** — device reached via a BACnet router (`DNET` + `DADR`).
-- **Broadcast / global broadcast** — used for discovery and some network
-  messages.
-
-BACnet/IP also uses:
-
-- **BBMD** (BACnet Broadcast Management Device) — forwards broadcasts across
-  IP subnets; This library receives **Forwarded-NPDU** and can act as a foreign
-  device toward a BBMD.
-- **Foreign device registration** — optional registration with a BBMD so a
-  client on another subnet receives broadcasts.
-- **Routers** — forward NPDUs between BACnet network numbers; this library
-  maintains a router cache for routed confirmed traffic.
-
-## Segmentation
-
-Large ComplexACKs may arrive as **segments**. The client reassembles segmented
-ComplexACK responses and exchanges SegmentACK as required (default receive
-window 1). When a confirmed request exceeds the remote max APDU and peer
-evidence shows the device accepts segmented requests (`segmented-both` or
-`segmented-receive`), the client sends windowed segmented confirmed requests
-(default proposed window 16; actual window follows SegmentACK) before waiting
-for the service response.
-
-## Framing policy (BACnet/IP)
-
-APDU and NPDU parsers are **strict by default**: reserved header bits,
-undefined MaxAPDU codes, MoreFollows without SegmentedMessage, zero or
-out-of-range segment windows, global broadcast with a non-zero DADR, and
-malformed router network lists are rejected as malformed rather than
-normalized away. There is no separate compatibility profile in this library.
+BACnet/IP has none in practice: whoever reaches UDP port 47808 can read, and
+mostly also write. **BACnet/SC**, Secure Connect, replaces UDP with WebSockets
+over TLS and gives every device a certificate; the devices meet at a central
+**hub**. Keep BACnet/IP away from the internet. [SECURITY.md](SECURITY.md) has
+the settings of this library.
 
 ## What to read next
 
-| Document | When |
-|----------|------|
-| [README.md](README.md) | Install and first client example |
-| [API.md](API.md) | Ownership, discovery, routing, FD, RPM, COV contracts |
-| [ERRORS.md](ERRORS.md) | Local vs remote errors, outcome-unknown writes |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Import boundaries and layering |
-| [docs/STANDARD_BASELINE.md](docs/STANDARD_BASELINE.md) | ASHRAE edition / revision baseline |
-| [INTEROP.md](INTEROP.md) | Peer oracle evidence and `-tags=interop` |
-
-For normative detail, use a licensed copy of ANSI/ASHRAE 135 and this repo’s
-baseline notes — do not treat this primer as conformance language.
+- [README.md](README.md): install and a first client
+- [API.md](API.md): discovery, routing, foreign device, COV
+- [ERRORS.md](ERRORS.md): local and remote errors, writes with an unknown outcome
+- [LIMITATIONS.md](LIMITATIONS.md): what is not implemented
+- [docs/STANDARD_BASELINE.md](docs/STANDARD_BASELINE.md): the edition of the standard; ANSI/ASHRAE 135
+  is sold by [ASHRAE](https://www.ashrae.org/)
