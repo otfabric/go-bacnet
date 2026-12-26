@@ -308,7 +308,9 @@ func TestBacnetStackAuditLogQueryACK(t *testing.T) {
 //   - bacnet-stack, BACnet4J and System.IO.BACnet: Reject unrecognized-service;
 //   - the Worldiety adapter: Reject with reason other;
 //   - BACpypes3 0.0.110: no answer at all, so the request ends as
-//     outcome-unknown after the APDU timeout.
+//     outcome-unknown after the APDU timeout;
+//   - BACpypes3 0.2.2 (bacnet-interop v0.18.0): Reject invalid-tag. It has
+//     the service, and refuses these parameters.
 //
 // Pinned so that a peer that starts to serve AuthRequest is noticed.
 func TestAuthRequestUnrecognizedService(t *testing.T) {
@@ -317,6 +319,9 @@ func TestAuthRequestUnrecognizedService(t *testing.T) {
 		"bacnet4j":     bacnet.RejectReasonUnrecognizedService,
 		sysioAdapter:   bacnet.RejectReasonUnrecognizedService,
 		"worldiety":    bacnet.RejectReasonOther,
+	}
+	if !bacpypes3Before022() {
+		want[bacpypes3Peer().name] = bacnet.RejectReasonInvalidTag
 	}
 	for _, p := range append(allPeers(), sysioPeer()) {
 		forPeers(t, []interopPeer{p}, func(t *testing.T, _ deviceFixture, peer *peerHandle) {

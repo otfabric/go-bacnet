@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -610,6 +611,7 @@ func goContainerArgs(network string) ([]string, string, error) {
 		"-e", "GOWORK=off",
 		"-e", "GOCACHE=/tmp/gocache",
 		"-e", "GOMODCACHE=/tmp/gomodcache",
+		"-e", bacpypes3Before022Env + "=" + strconv.FormatBool(bacpypes3Before022()),
 	}, image, nil
 }
 
