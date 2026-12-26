@@ -39,7 +39,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md).
 `apdu.Parse` and `npdu.Parse` are strict: reserved bits, undefined MaxAPDU
 codes, MoreFollows without SegmentedMessage, invalid segment windows, global
 broadcast with non-zero DADR, and malformed router network lists return
-`ErrMalformed`. See [PROTOCOL.md](PROTOCOL.md).
+`ErrMalformed` and are not normalized away. There is no separate compatibility
+profile.
 
 ## Address and MAC
 

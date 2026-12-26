@@ -5,6 +5,7 @@
 package interop
 
 import (
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -27,10 +28,20 @@ func requireAdapterVersion(t *testing.T, image, min string) {
 	if image == "none" {
 		t.Skipf("no image for this peer in the pinned bacnet-interop release; this scenario needs %s or newer", min)
 	}
+	if v, older := adapterOlderThan(image, min); older {
+		t.Skipf("adapter image %s is release %s; this scenario needs bacnet-interop %s or newer", image, v, min)
+	}
+}
+
+// adapterOlderThan reports whether image is a published bacnet-interop
+// adapter release older than release, and which. An image that was not
+// pulled (startPeer reports that), or was built from a bacnet-interop
+// working tree, is not.
+func adapterOlderThan(image, release string) (version string, older bool) {
 	out, err := exec.Command("docker", "image", "inspect", "--format",
 		"{{range .Config.Env}}{{println .}}{{end}}", image).Output()
 	if err != nil {
-		return // not pulled or no Docker: startPeer reports that
+		return "", false
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		v, ok := strings.CutPrefix(strings.TrimSpace(line), "ADAPTER_VERSION=")
@@ -38,13 +49,29 @@ func requireAdapterVersion(t *testing.T, image, min string) {
 			continue
 		}
 		have, okHave := parseRelease(v)
-		want, okWant := parseRelease(min)
-		if okHave && okWant && releaseLess(have, want) {
-			t.Skipf("adapter image %s is release %s; this scenario needs bacnet-interop %s or newer", image, v, min)
-		}
-		return
+		want, okWant := parseRelease(release)
+		return v, okHave && okWant && releaseLess(have, want)
 	}
+	return "", false
 }
+
+// bacpypes3At022 is the first bacnet-interop release whose BACpypes3 adapter
+// runs BACpypes3 0.2.2 (0.0.110 before), which answers some requests
+// differently.
+const bacpypes3At022 = "0.18.0"
+
+// bacpypes3Before022 reports whether the BACpypes3 image is of an older
+// release. A test run again in a container has no Docker to ask: the outer
+// run passes its answer on (goContainerArgs).
+func bacpypes3Before022() bool {
+	if v := os.Getenv(bacpypes3Before022Env); v != "" {
+		return v == "true"
+	}
+	_, older := adapterOlderThan(bacpypes3Peer().image, bacpypes3At022)
+	return older
+}
+
+const bacpypes3Before022Env = "BACNET_INTEROP_BACPYPES3_BEFORE_022"
 
 // parseRelease parses "v1.2.3" or "1.2.3". Anything else (a commit, "dev")
 // is not a release.

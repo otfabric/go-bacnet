@@ -29,6 +29,12 @@ type messagingPeer struct {
 }
 
 func messagingPeers() []messagingPeer {
+	bacpypes3Ops := []string{"time-synchronization", "utc-time-synchronization", "unconfirmed-text-message", "confirmed-text-message", "unconfirmed-private-transfer", "confirmed-private-transfer"}
+	// BACpypes3 0.2.2 cannot decode a conforming WriteGroup (upstream defect:
+	// the group channel value has the wrong tags) and drops it.
+	if bacpypes3Before022() {
+		bacpypes3Ops = append(bacpypes3Ops, "write-group")
+	}
 	return []messagingPeer{
 		{
 			name:  "bacnet4j",
@@ -41,7 +47,7 @@ func messagingPeers() []messagingPeer {
 		{
 			name:          "bacpypes3",
 			image:         getEnv("BACPYPES3_IMAGE", defaultBACpypes3Image),
-			ops:           []string{"time-synchronization", "utc-time-synchronization", "unconfirmed-text-message", "confirmed-text-message", "unconfirmed-private-transfer", "confirmed-private-transfer", "write-group"},
+			ops:           bacpypes3Ops,
 			confirmedPT:   true,
 			confirmedText: true,
 		},

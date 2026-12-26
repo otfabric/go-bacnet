@@ -47,6 +47,8 @@ type wpmFailure struct {
 	// plainError: the peer answers with an ordinary Error, so the failed
 	// element is not known to the client.
 	plainError bool
+	// abort: the peer answers with an Abort of this reason and no Error.
+	abort uint8
 }
 
 var wpmMissingObject = bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeAnalogValue, Instance: 4000}
@@ -116,6 +118,26 @@ func runWritePropertyMultipleFirstFailed(t *testing.T, p interopPeer, cases []wp
 				}
 			}
 
+			checkValues := func() {
+				t.Helper()
+				// The write before the failing one is applied, the one after it is not.
+				if got := readAV(); math.Abs(float64(got-written)) > 0.01 {
+					t.Fatalf("%v present-value = %v after the failed request, want %v (the write before the failing one applied)",
+						av, got, written)
+				}
+				if got := readBV(); got != 0 {
+					t.Fatalf("%v present-value = %d: the write after the failing one was executed", bv, got)
+				}
+				restore := []service.WriteAccessSpecification{{Object: av, Properties: []service.WritePropertyValue{
+					{Property: pv, Value: bacnet.RealValue(baseline), Priority: &prio}}}}
+				if err := c.WritePropertyMultiple(ctx, peer.target, restore); err != nil {
+					t.Fatalf("restore: %v", err)
+				}
+				if got := readAV(); math.Abs(float64(got-baseline)) > 0.01 {
+					t.Fatalf("%v present-value = %v after the restore, want %v", av, got, baseline)
+				}
+			}
+
 			err := c.WritePropertyMultiple(ctx, peer.target, specs)
 			if err == nil {
 				t.Fatal("WritePropertyMultiple succeeded, want the failing element refused")
@@ -123,6 +145,14 @@ func runWritePropertyMultipleFirstFailed(t *testing.T, p interopPeer, cases []wp
 			var unknown *bacnet.OutcomeUnknownError
 			if errors.As(err, &unknown) {
 				t.Fatalf("a definite Error reported as outcome-unknown: %v", err)
+			}
+			if tc.abort != 0 {
+				var ab *bacnet.AbortError
+				if !errors.As(err, &ab) || ab.Reason != tc.abort {
+					t.Fatalf("got %T %v, want Abort %s", err, err, bacnet.AbortReasonName(tc.abort))
+				}
+				checkValues()
+				return
 			}
 			var er *bacnet.ErrorResponse
 			if !errors.As(err, &er) {
@@ -152,23 +182,7 @@ func runWritePropertyMultipleFirstFailed(t *testing.T, p interopPeer, cases []wp
 				}
 			}
 
-			// The write before the failing one is applied, the one after it is not.
-			if got := readAV(); math.Abs(float64(got-written)) > 0.01 {
-				t.Fatalf("%v present-value = %v after the failed request, want %v (the write before the failing one applied)",
-					av, got, written)
-			}
-			if got := readBV(); got != 0 {
-				t.Fatalf("%v present-value = %d: the write after the failing one was executed", bv, got)
-			}
-
-			restore := []service.WriteAccessSpecification{{Object: av, Properties: []service.WritePropertyValue{
-				{Property: pv, Value: bacnet.RealValue(baseline), Priority: &prio}}}}
-			if err := c.WritePropertyMultiple(ctx, peer.target, restore); err != nil {
-				t.Fatalf("restore: %v", err)
-			}
-			if got := readAV(); math.Abs(float64(got-baseline)) > 0.01 {
-				t.Fatalf("%v present-value = %v after the restore, want %v", av, got, baseline)
-			}
+			checkValues()
 		})
 	}
 }
@@ -203,11 +217,17 @@ func TestBACnet4JWritePropertyMultipleFirstFailed(t *testing.T) {
 // Error. The client therefore gets a *bacnet.ErrorResponse and cannot tell
 // which write failed. BACpypes3 accepts a write to Object_Type, so the failing
 // element here is an object that does not exist.
+//
+// From bacnet-interop v0.18.0 the stack itself (0.2.2) executes the request.
+// It answers an unknown object with Abort application-exceeded-reply-time,
+// an upstream defect (bacnet-interop, adapters/bacpypes3/README.md).
 func TestBACpypes3WritePropertyMultipleFirstFailed(t *testing.T) {
-	runWritePropertyMultipleFirstFailed(t, bacpypes3Peer(), []wpmFailure{
-		{name: "unknown object", unknownObject: true, plainError: true,
-			class: bacnet.ErrorClassObject, code: bacnet.ErrorCodeUnknownObject},
-	})
+	tc := wpmFailure{name: "unknown object", unknownObject: true, plainError: true,
+		class: bacnet.ErrorClassObject, code: bacnet.ErrorCodeUnknownObject}
+	if !bacpypes3Before022() {
+		tc = wpmFailure{name: "unknown object", unknownObject: true, abort: bacnet.AbortReasonApplicationExceededReplyTime}
+	}
+	runWritePropertyMultipleFirstFailed(t, bacpypes3Peer(), []wpmFailure{tc})
 }
 
 // Adapter shim: the Worldiety adapter's handler and its
