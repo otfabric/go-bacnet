@@ -1,17 +1,17 @@
 {
-  "ref": "v0.14.0",
-  "release": "https://github.com/otfabric/bacnet-interop/releases/tag/v0.14.0",
+  "ref": "v0.18.0",
+  "release": "https://github.com/otfabric/bacnet-interop/releases/tag/v0.18.0",
   "images": {
-    "bacnet-stack": "ghcr.io/otfabric/bacnet-interop-bacnet-stack@sha256:32ef96b955d6d2a5799fce734571d6e618d7ec4e5035b20dfe136251a62bb69a",
-    "bacpypes3": "ghcr.io/otfabric/bacnet-interop-bacpypes3@sha256:c3306164d69270f20e425d908c9a389b26b452c71fb77b26bdfaff668145d8df",
-    "bacnet4j": "ghcr.io/otfabric/bacnet-interop-bacnet4j@sha256:ba9c3c4faa4b813dcea4c0ea13b7d109633b654181021f7e8a869570586da7fc",
-    "worldiety": "ghcr.io/otfabric/bacnet-interop-worldiety@sha256:01834def5d023195559d5b27aaffd959530c7a8d02071d49639c6de6df5239ef",
-    "sysiobacnet": "ghcr.io/otfabric/bacnet-interop-sysiobacnet@sha256:1d38d9044f862b1f7954887b1b25f249f8f93db107771827dae48d394b685959",
-    "cbsigma": "ghcr.io/otfabric/bacnet-interop-cbsigma@sha256:f5f2d27b0e472960c53364774ab9fb65bba5bc5e344601c7b1679da1bc034b9e",
-    "bacpypes": "ghcr.io/otfabric/bacnet-interop-bacpypes@sha256:51e0822226a724c58abb30b3c4fa160480f693a3ff09636d621aeb75cab960d7",
-    "ulbios": "ghcr.io/otfabric/bacnet-interop-ulbios@sha256:94a0e233a20c8d08c15ba1b2c9fc8471d9c8def95ee65d7df932c1a642816dd0",
-    "bacnet-js": "ghcr.io/otfabric/bacnet-interop-bacnet-js@sha256:d92537fc6b08df87fc084cc7949a899825b01d3973dc878064e6bd1cf6bf89d6",
-    "bip-router": "ghcr.io/otfabric/bacnet-interop-bip-router@sha256:3ac38fdbf5ed56d988d7c2cf5e36022cf6745b74a5e6a653687fee7305eba114",
-    "bacnet-stack-router": "ghcr.io/otfabric/bacnet-interop-bacnet-stack-router@sha256:5922d92825fa27013de2acfe14557baa5d0dcaf2c8087a9902b92ac22f9e38ae"
+    "bacnet-stack": "ghcr.io/otfabric/bacnet-interop-bacnet-stack@sha256:69293687d7ac3719d0fd43412aced12a85d9e759b114a1892c4bb84acb91da97",
+    "bacpypes3": "ghcr.io/otfabric/bacnet-interop-bacpypes3@sha256:247f2842c6add52049b75913ac8be800d9859f42323761a3bafc4bf5483a4c9e",
+    "bacnet4j": "ghcr.io/otfabric/bacnet-interop-bacnet4j@sha256:ed401bab8abf25536ab7d98fb13dcb419a32a5012c83df23286842eef850715f",
+    "worldiety": "ghcr.io/otfabric/bacnet-interop-worldiety@sha256:14da81b3903e5cb84a50ec19c375f116a9648ab87dbb78a52b33b220aedbebcc",
+    "sysiobacnet": "ghcr.io/otfabric/bacnet-interop-sysiobacnet@sha256:af0a2bd7f53f52745fbb102c9ddda829d6720d7e295c94862c10945c7471fe9c",
+    "cbsigma": "ghcr.io/otfabric/bacnet-interop-cbsigma@sha256:befe02c645cd22cdff937a4044794b405fd06a6eb337e0a7e46c7e42a3352e1a",
+    "bacpypes": "ghcr.io/otfabric/bacnet-interop-bacpypes@sha256:bbacbde2ea49247edacc8586a9a996a756bf1a920a3797756217a41c3b230973",
+    "ulbios": "ghcr.io/otfabric/bacnet-interop-ulbios@sha256:0fde6db90b13d94b6f083ee1edfdf2087ca8c32a3185bc8adb66a1aaaa893538",
+    "bacnet-js": "ghcr.io/otfabric/bacnet-interop-bacnet-js@sha256:1e9291f57c4db0d4174a39b7e2639c5660c473bdcb73d488d681e986ff3ce6da",
+    "bip-router": "ghcr.io/otfabric/bacnet-interop-bip-router@sha256:152bf0478e49d1e7c2b08442df0d34c8ee2d4e037cf89ecd945de6906ec2213c",
+    "bacnet-stack-router": "ghcr.io/otfabric/bacnet-interop-bacnet-stack-router@sha256:53a25874a4a9d6b4edd9251ef1b0fbcc36cd7250bebc73eea92cfaf716115745"
   }
 }

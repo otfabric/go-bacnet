@@ -8,17 +8,17 @@ Behavioural contracts are in [API.md](../API.md#server) and
 [CLIENT_SUPPORT.md](CLIENT_SUPPORT.md).
 
 **Library version:** v0.10.0  
-**Last pinned run:** 2026-11-12, bacnet-interop v0.14.0: the six client tests
-pass; their scenarios 401 pass, 0 fail, 121 skip (unsupported by or a known
+**Last pinned run:** 2026-12-31, bacnet-interop v0.18.0: the six client tests
+pass; their scenarios 408 pass, 0 fail, 114 skip (unsupported by or a known
 difference of the client stack, each with its reason in
-[the results](../interop/results/pinned-v0.14.0.json)); the self-interop
+[the results](../interop/results/pinned-v0.18.0.json)); the self-interop
 client test is not part of the pinned run.  
 **Independent clients:** six, each an unmodified upstream stack in a
-bacnet-interop client-mode image (bacnet-interop v0.12.0 and later; pin v0.14.0,
+bacnet-interop client-mode image (bacnet-interop v0.12.0 and later; pin v0.18.0,
 `interop/server_clients_test.go`,
 [INTEROP.md](../INTEROP.md#independent-clients-against-the-server)):
-the bacnet-stack 1.6.1 command-line tools, BACnet4J 6.1.1, BACpypes3
-0.0.110, @bacnet-js/client 3.3.2 (bacnet-js) and legacy BACpypes 0.19.0
+the bacnet-stack 1.8.0 command-line tools, BACnet4J 6.1.3, BACpypes3
+0.2.2, @bacnet-js/client 3.3.2 (bacnet-js) and legacy BACpypes 0.19.0
 (PyPI `bacpypes`, BACpypes3's predecessor by the same author). They run four scenario files against the server:
 `server-baseline-v1` (discovery, reads and writes), `server-services-v1`
 (COV, ReadRange, device management, files, lists, object creation, alarms,
@@ -75,7 +75,7 @@ bacnet-stack agreeing with those codes is partly by construction.
 | ReadRange | 15.8 | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | Trend Log Log_Buffer by position, sequence number and time; the reply is the largest prefix that fits, with MORE_ITEMS. ReadProperty of Log_Buffer gives property/read-access-denied, as bacnet-stack (trendlog.c) |
 | Who-Is / I-Am | 16.10 | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js, ulbios without range) | Range filter; a Who-Is from a remote network is answered by remote broadcast through the router it came from |
 | Who-Has / I-Have | 16.9 | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | By name and by identifier |
-| WriteGroup | 15.11 | Hook | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes) | `Hooks.WriteGroup` |
+| WriteGroup | 15.11 | Hook | Internal e2e, Independent client (bacnet-stack, BACnet4J, legacy BACpypes; BACpypes3 0.0.110 at v0.14.0, not 0.2.2) | `Hooks.WriteGroup` |
 
 ## Lists and objects
 
@@ -98,7 +98,7 @@ bacnet-stack agreeing with those codes is partly by construction.
 |---|---|---|---|---|
 | SubscribeCOV | 13.14 | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | Lifetime, cancellation, confirmed and unconfirmed notifications |
 | SubscribeCOVProperty | 13.15 | Implemented | Internal e2e, Unit, Independent client (BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | COV increment; Status_Flags carried when the object has it |
-| SubscribeCOVPropertyMultiple | 13.16 | Implemented | Internal e2e, Unit, Independent client (BACnet4J) | One subscription per subscriber and process identifier; the error names the first failed subscription. A COV increment that is negative or not a number is property/value-out-of-range, as for SubscribeCOVProperty |
+| SubscribeCOVPropertyMultiple | 13.16 | Implemented | Internal e2e, Unit, Independent client (BACnet4J; BACpypes3 0.2.2 without the cancellation) | One subscription per subscriber and process identifier; the error names the first failed subscription. A COV increment that is negative or not a number is property/value-out-of-range, as for SubscribeCOVProperty |
 | COV notifications | 13.6, 13.7, 13.17 | Implemented | Internal e2e, Unit, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) (unconfirmed) | Confirmed notifications use the server's own requester with the configured APDU timeout and retries |
 | Active_COV_Subscriptions | 12.11 | Implemented | Internal e2e, Unit | One entry per monitored property |
 
@@ -201,8 +201,8 @@ Without a BBMD the server answers every BBMD function with its NAK.
 
 | Capability | Clause | Support | Evidence | Notes |
 |---|---|---|---|---|
-| Node with hub connector as the server's transport | AB.5.2, AB.6 | Partial | Independent peer (SC), Internal e2e, Unit | `server.WithTransport(node)`; primary and failover hub, heartbeat, disconnect, VMAC collision. The server is read by a go-bacnet client through bacnet-stack 1.7.0's hub function (`sc.node-to-peer-hub.node-to-node`, [INTEROP.md](../INTEROP.md#bacnetsc)); no independent BACnet/SC client has read it |
-| Hub function | AB.5.3, AB.6.2 | Partial | Independent peer (SC), Internal e2e, Unit, Fuzz | `sc.Hub` over `scws.Listener`: forwarding unicast and broadcast, duplicate VMAC and Device UUID rules, admission decision (`HubConfig.Admit`), idle timeout, connection and queue limits. bacnet-stack 1.7.0's node connects to it, is read through it, and its heartbeat, disconnect, reconnection and certificate refusals are asserted ([INTEROP.md](../INTEROP.md#bacnetsc)) |
+| Node with hub connector as the server's transport | AB.5.2, AB.6 | Partial | Independent peer (SC), Internal e2e, Unit | `server.WithTransport(node)`; primary and failover hub, heartbeat, disconnect, VMAC collision. The server is read by a go-bacnet client through bacnet-stack 1.8.0's hub function (`sc.node-to-peer-hub.node-to-node`, [INTEROP.md](../INTEROP.md#bacnetsc)); no independent BACnet/SC client has read it |
+| Hub function | AB.5.3, AB.6.2 | Partial | Independent peer (SC), Internal e2e, Unit, Fuzz | `sc.Hub` over `scws.Listener`: forwarding unicast and broadcast, duplicate VMAC and Device UUID rules, admission decision (`HubConfig.Admit`), idle timeout, connection and queue limits. bacnet-stack 1.8.0's node connects to it, is read through it, and its heartbeat, disconnect, reconnection and certificate refusals are asserted ([INTEROP.md](../INTEROP.md#bacnetsc)) |
 | Direct connections, node switch | AB.4 | Not implemented | — | |
 | Network Port object of a BACnet/SC port | 12.56 | Not implemented | — | The node and the hub are configured in code only |
 
