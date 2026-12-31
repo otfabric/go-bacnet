@@ -124,7 +124,7 @@ accepts nodes and forwards among them. Tested against scripted hub
 functions and scripted nodes over an in-memory TLS 1.3 pipe and over
 `scws` on loopback, and with the client and the server end to end through
 `sc.Hub` over `scws`; and against one independent implementation,
-bacnet-stack 1.7.0 as hub function and as node (INTEROP.md "BACnet/SC":
+bacnet-stack 1.8.0 as hub function and as node (INTEROP.md "BACnet/SC":
 connection, forwarding, heartbeat, disconnect, failover, recovery and
 certificate refusals in both directions). No other independent
 implementation, and no device, has been run against them. Within the node
@@ -161,8 +161,8 @@ and the hub:
   (`sc.NodeConfig.LegacyHello`, `sc.HubConfig.LegacyHello`) omits the
   Hello option from the node's Connect-Request or from the hub's
   Connect-Accept; nothing else differs. It is meant only for a peer that
-  predates the Hello option (protocol revision 29), such as bacnet-stack
-  1.7.0, which the interoperability suite runs in this mode. Neither side
+  does not have the Hello option (protocol revision 29), such as bacnet-stack
+  1.8.0, which the interoperability suite runs in this mode. Neither side
   falls back to it on its own, whatever a connection attempt meets.
 - Address-Resolution is answered with OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED
   by the node and by the hub: there are no direct connections to resolve
@@ -248,7 +248,7 @@ and the hub:
 - TLS 1.3 only. Addendum 135-2020cd, AB.7.4 (printed p. 2), and
   135-2024, AB.7.4 (printed pp. 1488-1489), make other
   versions a local matter; a peer that offers TLS 1.2 only cannot connect.
-  bacnet-stack 1.7.0 negotiates TLS 1.3 with go-bacnet (it also accepts
+  bacnet-stack 1.8.0 negotiates TLS 1.3 with go-bacnet (it also accepts
   TLS 1.2: a capability difference, INTEROP.md).
 
 ## Decision points and facts
@@ -382,12 +382,12 @@ and ReadFileRecords (codec or unit evidence).
 ## Server evidence
 
 Six independent clients drive the server, each an unmodified upstream
-stack in a bacnet-interop client-mode image (from v0.12.0; the pin is v0.14.0): the bacnet-stack 1.6.1
-command-line tools, BACnet4J 6.1.1, BACpypes3 0.0.110, legacy BACpypes 0.19.0,
+stack in a bacnet-interop client-mode image (from v0.12.0; the pin is v0.18.0): the bacnet-stack 1.8.0
+command-line tools, BACnet4J 6.1.3, BACpypes3 0.2.2, legacy BACpypes 0.19.0,
 @bacnet-js/client 3.3.2 and ulbios/bacnet `227d6227` (Who-Is, ReadProperty
 and WriteProperty only). Between them they
 cover discovery, reads and writes and their error cases, SubscribeCOV,
-SubscribeCOVProperty, SubscribeCOVPropertyMultiple (BACnet4J only),
+SubscribeCOVProperty, SubscribeCOVPropertyMultiple (BACnet4J, and BACpypes3 without the cancellation),
 ReadRange, DeviceCommunicationControl, ReinitializeDevice, stream, record and
 segmented AtomicReadFile and AtomicWriteFile, AddListElement and
 RemoveListElement, CreateObject and DeleteObject, GetEventInformation,

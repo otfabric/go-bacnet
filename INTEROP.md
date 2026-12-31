@@ -57,33 +57,39 @@ skips with a message naming the bacnet-interop version it needs
 
 ## Peers
 
-Pin: [`bacnet-interop` v0.14.0](https://github.com/otfabric/bacnet-interop/releases/tag/v0.14.0),
+Pin: [`bacnet-interop` v0.18.0](https://github.com/otfabric/bacnet-interop/releases/tag/v0.18.0),
 all eleven images by digest (`interop/bacnet-interop-pin.json`). Against the
 published images nothing fails; the skips are things a stack does not have
 and scenarios that need a newer adapter release.
 
-Last full run: `make interop-pinned` on 2026-11-12 against bacnet-interop
-v0.14.0 (go-bacnet `67ff46a`, darwin/arm64, Docker 29.9.3, 53 minutes):
-279 tests pass, 0 fail, 14 skip; with subtests 821 pass, 0 fail, 135 skip.
+Last full run: `make interop-pinned` on 2026-12-31 against bacnet-interop
+v0.18.0 (go-bacnet `7a5c0b0`, darwin/arm64, Docker 29.10.2, 25 minutes):
+279 tests pass, 0 fail, 14 skip; with subtests 828 pass, 0 fail, 128 skip.
 Each test and the reason of each skip:
+[`interop/results/pinned-v0.18.0.json`](interop/results/pinned-v0.18.0.json).
+The run before it, against v0.14.0, is kept in
 [`interop/results/pinned-v0.14.0.json`](interop/results/pinned-v0.14.0.json).
+Of the same 956 tests and subtests, eight that skipped now pass, all with
+the BACpypes3 client, and one that passed now skips (its `wg.group1`,
+[below](#independent-clients-against-the-server)); no other outcome
+changed.
 
 | Peer | Upstream | Language | Role |
 |---|---|---|---|
-| bacnet-stack | 1.6.1 | C | Device (+ BBMD) |
-| BACpypes3 | 0.0.110 | Python | Device (+ BBMD) |
-| BACnet4J | 6.1.1 | Java | Device (+ BBMD) |
+| bacnet-stack | 1.8.0 | C | Device (+ BBMD) |
+| BACpypes3 | 0.2.2 | Python | Device (+ BBMD) |
+| BACnet4J | 6.1.3 | Java | Device (+ BBMD) |
 | Worldiety | `3cb2aa80` | Go | Native transport and APDU layer; adapter object model |
 | System.IO.BACnet | 4.0.0 | C# | Device; the stack behind YABE |
 | cB-Sigma (`cbsigma`) | bacnet `v0.2.0` device role, bacnet-sim `v0.1.0` | Go | Device; a simulator with fault switches ([below](#cb-sigma)) |
 | bacnet-js (`bacnet-js`) | `@bacnet-js/client` 3.3.2 | TypeScript (Node.js) | Device (adapter object model) and client ([below](#bacnet-js)) |
 | ulbios (`ulbios`) | ulbios/bacnet `227d6227` (no tags upstream) | Go | Device and client; Who-Is, ReadProperty and WriteProperty only ([below](#ulbios)) |
 | Legacy BACpypes (`bacpypes`) | PyPI `bacpypes` 0.19.0 | Python | Device (+ BBMD) and client ([below](#legacy-bacpypes)) |
-| bacnet-stack-router | bacnet-stack 1.6.1 `apps/router` | C | Native BACnet/IP router |
+| bacnet-stack-router | bacnet-stack 1.8.0 `apps/router` | C | Native BACnet/IP router |
 | bip-router | — | Python | Topology aid written for the tests; not evidence about a stack |
 
-BACnet/SC has a peer and a pin of its own: bacnet-interop v0.17.0's
-`bacnet-stack-sc` (bacnet-stack 1.7.0, C, hub function and node;
+BACnet/SC has a peer and a pin of its own: bacnet-interop v0.18.0's
+`bacnet-stack-sc` (bacnet-stack 1.8.0, C, hub function and node;
 [below](#bacnetsc)).
 
 Columns below: **stack** = bacnet-stack, **BP3** = BACpypes3, **4J** =
@@ -114,8 +120,8 @@ BACnet4J, **Wy** = Worldiety, **SIO** = System.IO.BACnet.
 | device.ReadSnapshot | ✅ | ✅ | ✅ | A | ✅ | |
 | WriteProperty + readback | ✅ | ✅ | ✅ | A | ✅ | |
 | WritePriority / RelinquishPriority | — | ✅ | ✅ | ⚠ | ✅ | The bacnet-stack and Worldiety adapters' Analog Value is not commandable (Worldiety takes the write as a plain one and refuses the relinquish); System.IO.BACnet reads a commanded slot back as a string |
-| WritePropertyMultiple + readback | ✅ | A | ✅ | A | A | |
-| WritePropertyMultiple failing on a later element | ✅ | ⚠ | ✅ | A | ⚠ | Every peer applies the writes before the failure and none after. The BACpypes3 adapter and System.IO.BACnet answer a plain Error without the failed element |
+| WritePropertyMultiple + readback | ✅ | ✅ | ✅ | A | A | |
+| WritePropertyMultiple failing on a later element | ✅ | ⚠ | ✅ | A | ⚠ | Every peer applies the writes before the failure and none after. For an unknown object BACpypes3 sends Abort application-exceeded-reply-time (an upstream defect of 0.2.2); System.IO.BACnet answers a plain Error without the failed element |
 | ReadRange by position | ✅ | — | ✅ | A | A | |
 | ReadRange by sequence number and by time | ✅ | — | ✅ | A | A | Exact records, flags and first sequence number; the stacks differ for a reference outside the buffer |
 | ReadRangeAll paging to LAST_ITEM | ✅ | — | ✅ | A | A | By position and by sequence number |
@@ -155,7 +161,7 @@ BACnet4J, **Wy** = Worldiety, **SIO** = System.IO.BACnet.
 | TimeSynchronization / UTCTimeSynchronization | ✅ | ✅ | ✅ | — | A | |
 | TextMessage | — | ✅ | ✅ | — | — | |
 | PrivateTransfer | ✅ | ✅ | ✅ | — | — | Confirmed: BACpypes3 and BACnet4J |
-| WriteGroup | ✅ | ✅ | — | — | — | |
+| WriteGroup | ✅ | — | — | — | — | BACpypes3 0.2.2 tags the group channel value otherwise than clause 21 and drops a conforming request (an upstream defect; 0.0.110 took it, bacnet-interop v0.14.0). Also received by legacy BACpypes |
 | LifeSafetyOperation | ✅ | — | ✅ | — | — | |
 | VT-Open / VT-Data / VT-Close | — | D | — | — | — | Requests and the VT-Open and VT-Data ACKs; no session exists |
 | AuthRequest | W | W | W | W | W | No stable stack implements it; each peer's refusal is asserted |
@@ -167,7 +173,7 @@ BACnet4J, **Wy** = Worldiety, **SIO** = System.IO.BACnet.
 | Error: unknown-property, unknown-object | ✅ | ✅ | ✅ | A | ✅ | |
 | Error: write-access-denied on a read-only property | ✅ | ⚠ | ✅ | A | A | BACpypes3 accepts the write |
 | Error with a foreign error-choice | | | ✅ | | | BACnet4J sends 127; the client still delivers the Error |
-| Plain Error in answer to WritePropertyMultiple | | ✅ | | | ✅ | Delivered as `*ErrorResponse` |
+| Plain Error in answer to WritePropertyMultiple | | | | | ✅ | Delivered as `*ErrorResponse` |
 | Reject: unrecognized-service | ✅ | — | ✅ | | ✅ | |
 | Abort | ✅ | ✅ | | | ✅ | segmentation-not-supported; System.IO.BACnet sends Abort without the server bit |
 | No answer: read times out after timeout × attempts, write ends outcome-unknown, a context deadline is honoured | ✅ | | ✅ | | | Against an unused port, and against BACnet4J muted with DeviceCommunicationControl |
@@ -190,7 +196,7 @@ An empty cell means the scenario is not run against that peer.
 
 `scws/interop` (build tag `interop`) runs go-bacnet's node and hub function
 (package `sc` over the `scws` transport) against bacnet-interop's
-`bacnet-stack-sc` image: upstream bacnet-stack 1.7.0 (`03acade`)
+`bacnet-stack-sc` image: upstream bacnet-stack 1.8.0 (`2b3179b`)
 `apps/sc-hub` and `apps/server`, built unpatched for the BACnet/SC datalink
 and linked with libwebsockets v4.3.10, an implementation independent of
 go-bacnet. The suite is in the `scws` module because the core module has
@@ -198,24 +204,24 @@ no WebSocket ([docs/adr/0001](docs/adr/0001-bacnet-sc-transport-and-security.md)
 `make interop-sc` builds it against this working tree of both modules (a
 temporary `go.work`), not against the release `scws` requires.
 
-bacnet-stack 1.7.0 predates the Hello header option (protocol revision
-29), so the go-bacnet node and hub function run in the legacy
-compatibility mode against it (`sc.NodeConfig.LegacyHello`,
+bacnet-stack 1.8.0 sends no Hello header option (protocol revision 29;
+observed in both directions, as with 1.7.0), so the go-bacnet node and
+hub function run in the legacy compatibility mode against it (`sc.NodeConfig.LegacyHello`,
 `sc.HubConfig.LegacyHello`), which omits the option, as
 [LIMITATIONS.md](LIMITATIONS.md#bacnetsc) documents. The evidence is
 therefore split:
 
 | Behaviour | Evidence |
 |---|---|
-| bacnet-stack 1.7.0: legacy-mode BACnet/SC interoperability | The independent scenarios below, go-bacnet in the legacy compatibility mode, in both directions (go-bacnet node to the bacnet-stack hub, bacnet-stack device to the go-bacnet hub) |
+| bacnet-stack 1.8.0: legacy-mode BACnet/SC interoperability | The independent scenarios below, go-bacnet in the legacy compatibility mode, in both directions (go-bacnet node to the bacnet-stack hub, bacnet-stack device to the go-bacnet hub) |
 | Default Hello behaviour (the Hello option in every Connect-Request and Connect-Accept, AB.2.3.1.2) | go-bacnet's own node and hub (`sc.TestHelloNodeAndHub`, `sc.TestHubHelloCapabilities`, `sc.TestNodeHelloCapabilities`, `sc.TestHelloNoFallback`, and the regression scenario `sc.regression.node-to-own-hub` over `scws`) and wire-level conformance tests of the encoded option; no independent peer yet |
 
 No independent implementation has exchanged the Hello option with
 go-bacnet: go-bacnet claims no Hello interoperability.
 
-Pin: [`bacnet-interop` v0.17.0](https://github.com/otfabric/bacnet-interop/releases/tag/v0.17.0),
+Pin: [`bacnet-interop` v0.18.0](https://github.com/otfabric/bacnet-interop/releases/tag/v0.18.0),
 the image by digest in `scws/interop/bacnet-interop-sc-pin.json`, apart from
-the BACnet/IP pin (still v0.14.0). The fixture is bacnet-interop
+the BACnet/IP pin (the same release). The fixture is bacnet-interop
 `fixtures/topology/topology-sc-v1.json`. CI runs it in the job "BACnet/SC
 pinned release peer" of `interop.yml`, and in the bacnet-interop `main`
 lane against the image built from source.
@@ -232,10 +238,11 @@ inside Docker. Every go-bacnet connection is recorded message by message
 (decoded by `internal/bvlcsc`), and the assertions are on those messages
 and on the `sc.Fact`s the node and the hub report.
 
-Last run: `make interop-sc-pinned` on 2026-12-02 (go-bacnet `611b4f5`, scws on go-bacnet v0.20.0, darwin/arm64,
-Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc.direct-connect`, outcome unsupported); the regression scenario passes. Each scenario with its outcome:
-[`scws/interop/results/pinned-v0.17.0.json`](scws/interop/results/pinned-v0.17.0.json)
-(interop-result-v1).
+Last run: `make interop-sc-pinned` on 2026-12-31 (go-bacnet `7a5c0b0`, both modules from the working tree, darwin/arm64,
+Docker 29.10.2, 109 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc.direct-connect`, outcome unsupported); the regression scenario passes. Each scenario with its outcome:
+[`scws/interop/results/pinned-v0.18.0.json`](scws/interop/results/pinned-v0.18.0.json)
+(interop-result-v1). Every outcome is that of the run against v0.17.0
+([results](scws/interop/results/pinned-v0.17.0.json)).
 
 | Scenario | Hub | Nodes | Result | What is asserted |
 |---|---|---|:---:|---|
@@ -268,7 +275,7 @@ Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc
 - **TLS versions.** Addendum 135-2020cd, AB.7.4 (printed p. 2), requires
   TLS 1.3 and makes other versions a local matter, listed in the PICS.
   go-bacnet negotiates TLS 1.3 only (`sc.TLSConfigWith`). The bacnet-stack
-  1.7.0 hub negotiates TLS 1.2 as well and completes a BACnet/SC
+  1.8.0 hub negotiates TLS 1.2 as well and completes a BACnet/SC
   connection over it (`sc.tls.peer-hub-tls12-capability`); its
   configuration has no TLS version setting (the `BACNET_SC_*` variables of
   `src/bacnet/datalink/dlenv.c`, and `ports/linux/websocket-cli.c` and
@@ -291,7 +298,7 @@ Docker 29.9.3, 108 s): 21 independent scenarios pass, 0 fail, 1 not covered (`sc
 Not covered: direct connections and address resolution (go-bacnet has
 none), header options other than none (the Hello option go-bacnet sends by
 default is tested only between go-bacnet's own node and hub and at the
-wire level: bacnet-stack 1.7.0 predates it), the
+wire level: bacnet-stack 1.8.0 sends none), the
 Network Port object (go-bacnet has none), Advertisement and
 Advertisement-Solicitation (the peer sends neither to a hub connection in
 these topologies).
@@ -346,14 +353,14 @@ Each result line becomes a subtest: `pass` passes, `fail` and `infra-error`
 fail, and `unsupported` and `known-difference` skip. For a scenario whose
 expectation is that a request was sent (an unconfirmed service), the
 server's hooks report what arrived and the test checks it. The images are
-those of the pin (bacnet-interop v0.14.0; client mode exists from v0.12.0),
+those of the pin (bacnet-interop v0.18.0; client mode exists from v0.12.0),
 with each stack unmodified.
 
 | Client | `server-baseline-v1` (23) | `server-services-v1` (36) | `server-bbmd-v1` (5) | `server-extended-v1` (23) |
 |---|---|---|---|---|
-| bacnet-stack 1.6.1, command-line tools | All pass | 35 pass; `rle.nc1` known difference | All pass | Not run: built without segmentation, no tools for these services |
-| BACnet4J 6.1.1, `LocalDevice` | All pass | All pass | 2 pass; Read-BDT, Read-FDT, Write-BDT unsupported (no client for them) | 22 pass; `scovpm.unknown-object-second` known difference |
-| BACpypes3 0.0.110, `Application` | All pass | 35 pass; `ale.unknown-object` known difference | All pass | 15 pass; 5 known differences; the 3 `scovpm` scenarios unsupported |
+| bacnet-stack 1.8.0, command-line tools | All pass | 35 pass; `rle.nc1` known difference | All pass | Not run: built without segmentation, no tools for these services |
+| BACnet4J 6.1.3, `LocalDevice` | All pass | All pass | 2 pass; Read-BDT, Read-FDT, Write-BDT unsupported (no client for them) | 22 pass; `scovpm.unknown-object-second` known difference |
+| BACpypes3 0.2.2, `Application` | All pass | 35 pass; `wg.group1` unsupported | All pass | 22 pass; `scovpm.cancel` unsupported |
 | bacnet-js 3.3.2, `BACnetClient` | 21 pass; `wpm.unknown-object-second`, `wpm.wrong-type` known differences | 29 pass; 5 unsupported (`ale.nc1`, `ale.unknown-object`, `rle.nc1`, `co.not-creatable`, `wg.group1`), 2 not tested (their read-backs) | 2 pass; Read-BDT, Read-FDT, Write-BDT unsupported | 13 pass; 9 unsupported (segmented request, `scovpm`, filtered GetEnrollmentSummary, text messages), 1 not tested |
 | ulbios `227d6227` | 5 pass, 5 known differences, 13 unsupported | 4 known differences, 32 unsupported | 1 known difference, 4 unsupported | 2 known differences, 21 unsupported |
 | Legacy BACpypes 0.19.0, `Application` | All pass | All pass | All pass | 20 pass; the 3 `scovpm` scenarios unsupported (no APDU) |
@@ -380,11 +387,14 @@ PEER_SUPPORT.md, each with the octets the server sent:
   files), where the bacnet-stack and BACnet4J devices acknowledge it and the
   BACpypes3 device sends Reject invalid-tag. Clause 15.9.1.1.3 has
   one value of the property's datatype, so the server's answer stands.
-- BACpypes3 cannot decode a ChangeList-Error (`ale.unknown-object`), an
-  Error of SubscribeCOVProperty (`scovp.unknown-object`,
-  `scovp.unknown-property`) or an empty GetAlarmSummary or
-  GetEnrollmentSummary ACK (`gas.normal`, `gas.av2.after-normal`,
-  `ges.offnormal-filter.normal`), and has no SubscribeCOVPropertyMultiple.
+- BACpypes3 0.2.2 cannot encode a conforming WriteGroup (`wg.group1`: the
+  tags of its group channel value differ from clause 21) nor the
+  cancellation of SubscribeCOVPropertyMultiple (`scovpm.cancel`: its
+  request requires issueConfirmedNotifications, which clause 13.16 leaves
+  out there). 0.0.110 (bacnet-interop v0.14.0) sent the WriteGroup, but
+  could not decode a ChangeList-Error, an Error of SubscribeCOVProperty or
+  an empty GetAlarmSummary or GetEnrollmentSummary ACK, and had no
+  SubscribeCOVPropertyMultiple.
 - bacnet-js decodes a WritePropertyMultiple-Error with its plain Error
   decoder (`client.ts _processError`), so the first failed write is lost
   and class and code come out wrong (`wpm.unknown-object-second`,

@@ -8,8 +8,8 @@ transport the client uses lives in package `bip` from v0.6.0
 (`client.Transport` is an alias); the client's behaviour is unchanged.
 
 **Library version:** v0.10.0 (previous release [v0.9.1](https://github.com/otfabric/go-bacnet/releases/tag/v0.9.1))  
-**Interop pin:** bacnet-interop v0.14.0 (nine peer stacks; see [INTEROP.md](../INTEROP.md))  
-**Last pinned run:** 2026-11-12, bacnet-interop v0.14.0: 279 tests pass, 0 fail, 14 skip (with subtests 821 / 0 / 135; [results](../interop/results/pinned-v0.14.0.json))
+**Interop pin:** bacnet-interop v0.18.0 (nine peer stacks; see [INTEROP.md](../INTEROP.md))  
+**Last pinned run:** 2026-12-31, bacnet-interop v0.18.0: 279 tests pass, 0 fail, 14 skip (with subtests 828 / 0 / 128; [results](../interop/results/pinned-v0.18.0.json))
 
 | Client support | Meaning |
 |---|---|
@@ -44,7 +44,7 @@ transport the client uses lives in package `bip` from v0.6.0
 | Delete-Foreign-Device-Table-Entry | Implemented | Multi-peer | Register → delete → absence; legacy BACpypes also NAKs an absent entry (0x0050) |
 | BBMD server | Not implemented | — | Out of scope |
 | BACnet/IPv6 | Not implemented | — | |
-| BACnet/SC node (hub connector) | Partial | Single-peer | `sc.Node` as the client's transport (`client.WithTransport`), over the module `scws`: primary and failover hub, heartbeat, disconnect, VMAC collision. Against bacnet-stack 1.7.0's hub function: connect, Who-Is/I-Am and ReadProperty of its device, heartbeat, disconnect, failover, reconnection after a hub restart, certificate refusals ([INTEROP.md](../INTEROP.md#bacnetsc)); VMAC collision only against scripted hubs. No direct connections, no Network Port object ([LIMITATIONS.md](../LIMITATIONS.md#bacnetsc)) |
+| BACnet/SC node (hub connector) | Partial | Single-peer | `sc.Node` as the client's transport (`client.WithTransport`), over the module `scws`: primary and failover hub, heartbeat, disconnect, VMAC collision. Against bacnet-stack 1.8.0's hub function: connect, Who-Is/I-Am and ReadProperty of its device, heartbeat, disconnect, failover, reconnection after a hub restart, certificate refusals ([INTEROP.md](../INTEROP.md#bacnetsc)); VMAC collision only against scripted hubs. No direct connections, no Network Port object ([LIMITATIONS.md](../LIMITATIONS.md#bacnetsc)) |
 
 ## NPDU and network-layer services
 
@@ -133,7 +133,7 @@ transport the client uses lives in package `bip` from v0.6.0
 | PrivateTransfer | Implemented | Multi-peer | Confirmed path peer-dependent |
 | TextMessage | Implemented | Multi-peer | |
 | TimeSynchronization / UTCTimeSynchronization | Implemented | Multi-peer | To a device behind a router: `InvokeUnconfirmed` with the encoded request (unit-tested DNET/DADR; Wireshark decodes the DNET; internal e2e to the go-bacnet server) |
-| WriteGroup | Implemented | Multi-peer | Not on BACnet4J at pin |
+| WriteGroup | Implemented | Multi-peer | bacnet-stack and legacy BACpypes at the pin; not BACnet4J, nor BACpypes3 0.2.2 (upstream defect; 0.0.110 received it) |
 | AuditLogQuery | Implemented | Codec evidence | BACpypes3 decodes the query; records from bacnet-stack and BACpypes3 encoders decoded |
 | Audit notifications (receive) | Implemented | Codec evidence | bacnet-stack and BACpypes3 encoders |
 | AuthRequest | Partial | Codec/unit | Opaque parameters inside context tag [0]; no stable stack implements the service: all five peers refuse it (three Reject unrecognized-service, Worldiety Reject other, BACpypes3 does not answer) |
