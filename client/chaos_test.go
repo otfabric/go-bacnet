@@ -787,6 +787,11 @@ func TestChaosConcurrentRequests(t *testing.T) {
 // time an "immediate" reply arrives later than the APDU timeout and the
 // quarantine together (40 ms each), and the reads time out or meet the
 // answer to an earlier one.
+//
+// The requests start a microsecond apart, and their contexts end between the
+// client's timers: when timers of one bubble run at the same time, the race
+// detector of Go 1.26 ends the process ("ThreadSanitizer: CHECK failed",
+// https://go.dev/issue/78156; not seen with Go 1.27).
 func TestChaosInvokeIDExhaustion(t *testing.T) {
 	chaosSeeds(t, func(t *testing.T, seed int64) {
 		synctest.Test(t, func(t *testing.T) {
@@ -795,8 +800,9 @@ func TestChaosInvokeIDExhaustion(t *testing.T) {
 			var instance atomic.Uint32
 			var tally chaosTally
 
-			chaosGo(t, "requests", 600, 60*time.Second, func(int) {
-				ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+			chaosGo(t, "requests", 600, 60*time.Second, func(i int) {
+				time.Sleep(time.Duration(i) * time.Microsecond)
+				ctx, cancel := context.WithTimeout(context.Background(), 402*time.Millisecond+500*time.Nanosecond)
 				defer cancel()
 				if err := chaosRead(t, ctx, w, c, instance.Add(1), &tally); err == nil {
 					t.Error("a read succeeded against a device that never answers")
@@ -806,7 +812,8 @@ func TestChaosInvokeIDExhaustion(t *testing.T) {
 			chaosIdle(t, c)
 
 			w.mix.Store(&chaosHonest)
-			chaosGo(t, "recovery", 300, 60*time.Second, func(int) {
+			chaosGo(t, "recovery", 300, 60*time.Second, func(i int) {
+				time.Sleep(time.Duration(i) * time.Microsecond)
 				if err := chaosRead(t, context.Background(), w, c, instance.Add(1), &tally); err != nil {
 					t.Errorf("read after the devices came back: %v", err)
 				}
