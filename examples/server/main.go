@@ -36,6 +36,9 @@ func main() {
 	instance := flag.Uint("instance", 1234, "device instance (0..4194302)")
 	name := flag.String("name", "go-bacnet-example", "device Object_Name")
 	flag.Parse()
+	if *instance >= bacnet.MaxObjectInstance { // before the conversion to uint32
+		log.Fatalf("instance %d out of range", *instance)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
