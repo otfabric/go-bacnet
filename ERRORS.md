@@ -138,6 +138,12 @@ These represent peer PDUs, not local validation failures:
 A remote error is a **definite** answer: the device received the request and
 refused it. It is never wrapped in `OutcomeUnknownError`.
 
+An `*AbortError` with `Server` false was not sent by the device: the client
+ended the transaction itself. While it receives a segmented response the
+reason is tsm-timeout (a segment is overdue), or a limit on the reply. The
+device had then begun its ComplexACK, so it had carried out the request, and
+only its answer is incomplete: do not read this error as a refusal.
+
 ```go
 var remote *bacnet.ErrorResponse
 if errors.As(err, &remote) {
