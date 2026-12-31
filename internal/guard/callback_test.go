@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"runtime"
 	"testing"
 )
 
@@ -47,20 +48,35 @@ func TestOnCallback(t *testing.T) {
 	if !inline || !inlineDeep {
 		t.Errorf("inside Inline: %v, deep inside: %v; want true", inline, inlineDeep)
 	}
-	if OnCallback() {
-		t.Fatal("true on the test's goroutine after Inline returned")
+	var released, onRelease bool
+	r = Release(func() { released, onRelease = OnCallback(), OnRelease() })
+	if !r.Returned || released || !onRelease {
+		t.Errorf("inside Release: %v, OnRelease %v, %+v; want false, true", released, onRelease, r)
+	}
+	if OnCallback() || OnRelease() {
+		t.Fatal("true on the test's goroutine after Inline and Release returned")
 	}
 }
 
-// TestFramesNotInlined pins the //go:noinline directives of callback and
-// Inline: OnCallback compares frame entries with theirs, which an inlined
-// function would not have.
+// Release contains a panic and runtime.Goexit as Call does.
+func TestReleaseContains(t *testing.T) {
+	if r := Release(func() { panic("x") }); r.Returned || r.Goexit || r.Value != "x" || len(r.Stack) == 0 {
+		t.Errorf("panic: %+v", r)
+	}
+	if r := Release(runtime.Goexit); r.Returned || !r.Goexit {
+		t.Errorf("Goexit: %+v", r)
+	}
+}
+
+// TestFramesNotInlined pins the //go:noinline directives of callback,
+// Inline and release: OnCallback and OnRelease compare frame entries with
+// theirs, which an inlined function would not have.
 func TestFramesNotInlined(t *testing.T) {
 	f, err := parser.ParseFile(token.NewFileSet(), "guard.go", nil, parser.ParseComments)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"callback": false, "Inline": false}
+	want := map[string]bool{"callback": false, "Inline": false, "release": false}
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
 		if !ok || fn.Recv != nil {

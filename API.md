@@ -372,7 +372,9 @@ transparently retried on another route.
   reports LAST_ITEM or a limit (`MaxItems` in items kept, `MaxBytes`,
   `MaxPages`) is reached; `Partial` and `StoppedReason` say which. A page
   counts as the larger of the device's ItemCount and the items decoded, and
-  a page beyond `MaxItems` is cut to it.
+  a page beyond `MaxItems` is cut to it. An item is one record or one
+  top-level element, however many values it holds, so set `MaxBytes` (off by
+  default) as well when the device is not trusted with the client's memory.
 - `device.ReadSnapshot` reads a device's identity and objects through a
   `PropertyReader` (the client does not import `device`). It keeps only the
   requested properties of the requested objects, at most `MaxProperties`
@@ -1043,7 +1045,9 @@ failover hub (AB.5.2). `Close` sends a Disconnect-Request, waits for the
 Disconnect-ACK or the disconnect wait timeout, closes the WebSocket with
 status 1000 and returns when every goroutine of the node has ended: the
 hub connector and each connection's reader, heartbeat and writer. A
-client or server given the node closes it with its own `Close`.
+client or server given the node closes it with its own `Close`, within its
+own close timeout: set `WithCloseTimeout` above `DisconnectWait` to wait for
+a hub that does not answer.
 
 `Close` may be called from the application's code that the node runs on
 its own goroutines: the `Observer`, the `Dialer`, the `Conn` and

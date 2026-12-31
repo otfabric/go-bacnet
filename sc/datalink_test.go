@@ -44,10 +44,12 @@ func (r *relay) serve(c *sctest.Conn) {
 	}
 	req, _ := bvlcsc.ParseConnect(m.Payload)
 	self := VMAC(req.VMAC)
-	r.send(c, bvlcsc.Message{Function: bvlcsc.FunctionConnectAccept, MessageID: m.MessageID,
-		Payload: bvlcsc.Connect{VMAC: bvlcsc.VMAC(hubVMAC), DeviceUUID: hubUUID, MaxBVLCLength: 1600, MaxNPDULength: 1497}.Append(nil)})
+	// In the table before the node knows that it is connected: what it sends
+	// from then on, and the answers, find both nodes.
 	r.mu.Lock()
 	r.nodes[self] = c
+	r.send(c, bvlcsc.Message{Function: bvlcsc.FunctionConnectAccept, MessageID: m.MessageID,
+		Payload: bvlcsc.Connect{VMAC: bvlcsc.VMAC(hubVMAC), DeviceUUID: hubUUID, MaxBVLCLength: 1600, MaxNPDULength: 1497}.Append(nil)})
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()

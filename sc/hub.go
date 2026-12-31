@@ -295,7 +295,7 @@ func (h *Hub) Connections() []ConnInfo {
 // that code started, Close waits as from any other goroutine, within its
 // bound.
 func (h *Hub) Close() error {
-	if guard.OnCallback() {
+	if guard.OnCallback() || h.gr.OnRelease() {
 		// The code that called Close is not waited for, nor any other
 		// the hub runs.
 		h.gr.Abandon()
