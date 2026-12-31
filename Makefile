@@ -25,12 +25,12 @@ test-race: ## Run tests with race detector
 # The tests that rely on recognising the application's code by its frame on
 # the stack (internal/guard OnCallback): Close called from a callback of each
 # component, without inlining and without optimisations.
-FRAME_TESTS = ^(TestOnCallback|TestFramesNotInlined|TestCloseFromApplicationCode|TestCloseFromTwoHooks|TestCloseFromCallback|TestNodeCloseFromApplicationCode|TestHubCloseFromApplicationCode|TestLateHookAllowAfterClose)$$
+FRAME_TESTS = ^(TestOnCallback|TestGroupReleaseOnCallback|TestFramesNotInlined|TestCloseFromApplicationCode|TestCloseFromTwoHooks|TestCloseFromCallback|TestNodeCloseFromApplicationCode|TestHubCloseFromApplicationCode|TestHubCloseFromAcceptorClose|TestCloseOverNodeDisconnects|TestCloseOverNodeFromCallback|TestLateHookAllowAfterClose)$$
 
 frames: ## Close from the application's code, recognised by its frame: built without inlining and without optimisations
 	@echo "Running frame recognition tests (-gcflags=all=-l, all=-N -l)..."
-	@go test -count=1 -gcflags=all=-l -run '$(FRAME_TESTS)' ./internal/guard ./server ./client ./sc
-	@go test -count=1 -gcflags='all=-N -l' -run '$(FRAME_TESTS)' ./internal/guard ./server ./client ./sc
+	@go test -count=1 -gcflags=all=-l -run '$(FRAME_TESTS)' ./internal/guard ./internal/group ./server ./client ./sc
+	@go test -count=1 -gcflags='all=-N -l' -run '$(FRAME_TESTS)' ./internal/guard ./internal/group ./server ./client ./sc
 
 chaos: ## Client and server chaos tests under the race detector, at 5x load, repeated
 	@echo "Running chaos tests (BACNET_CHAOS_SEED=<n> pins a seed)..."

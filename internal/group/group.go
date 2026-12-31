@@ -47,6 +47,8 @@ type Group struct {
 	running    atomic.Int64
 	total      atomic.Uint64
 	discarded  atomic.Uint64
+	// releasing counts the calls of Release that have not ended.
+	releasing atomic.Int32
 }
 
 // Go runs fn on a new goroutine counted in g. It reports false, and starts
@@ -260,13 +262,25 @@ func (g *Group) call(fn func(), deadline <-chan struct{}) guard.Result {
 // wait once, with what bounds the wait: a call that has not ended when
 // timeout fires is counted as abandoned (Abandonment) until it ends, and
 // the Result has Abandoned set.
+//
+// Call it on the goroutine of the owner's Close. fn may close another
+// component of the library, such as a BACnet/SC node that is a client's
+// transport: that Close waits as usual, unless the owner's own Close was
+// called from the application's code (guard.OnCallback); then it does not
+// wait either.
 func (g *Group) Release(fn func()) (wait func(timeout <-chan time.Time) guard.Result) {
 	// state: 0 while fn runs, 1 once it ended, 2 once the owner stopped
 	// waiting for it.
 	var state atomic.Int32
 	ended := make(chan guard.Result, 1)
+	run := guard.Release
+	if guard.OnCallback() {
+		run = guard.Call // seen as the application's code there too
+	}
+	g.releasing.Add(1)
 	go func() {
-		r := guard.Call(fn)
+		r := run(fn)
+		g.releasing.Add(-1)
 		if state.Swap(1) == 2 {
 			g.running.Add(-1)
 		}
@@ -288,6 +302,11 @@ func (g *Group) Release(fn func()) (wait func(timeout <-chan time.Time) guard.Re
 		return guard.Result{Abandoned: true}
 	}
 }
+
+// OnRelease reports whether the calling goroutine runs the code of a
+// Release while one of g's runs: the owner's Close, called from the Close
+// of what the owner releases, does not wait for the code that called it.
+func (g *Group) OnRelease() bool { return g.releasing.Load() > 0 && guard.OnRelease() }
 
 // ReleaseError is the error of a Close whose Release of what (a transport,
 // an acceptor) ended in r without returning. One that did not end within

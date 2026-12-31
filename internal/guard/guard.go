@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"slices"
 )
 
 // Result is how a call ended.
@@ -54,12 +55,14 @@ func CallWithin(fn func(), stop, deadline <-chan struct{}) Result {
 	}
 }
 
-// callback is the goroutine of a call of CallWithin: it calls fn and
-// records how it ended in r. OnCallback finds it on the stack, so it is
-// never inlined.
+// callback is the goroutine of a call of CallWithin. OnCallback finds it
+// on the stack, so it is never inlined.
 //
 //go:noinline
-func callback(r *Result, done chan<- struct{}, fn func()) {
+func callback(r *Result, done chan<- struct{}, fn func()) { contain(r, done, fn) }
+
+// contain calls fn and records how it ended in r.
+func contain(r *Result, done chan<- struct{}, fn func()) {
 	defer close(done)
 	defer func() {
 		if r.Returned {
@@ -73,16 +76,36 @@ func callback(r *Result, done chan<- struct{}, fn func()) {
 	r.Returned = true
 }
 
+// Release is Call for the Close of what a component holds, such as its
+// transport, run by the component's own Close: it contains fn as Call
+// does, but OnCallback does not find it. What it closes may be a component
+// of the library too, whose Close was not called from the application's
+// code and waits as usual.
+func Release(fn func()) Result {
+	r := new(Result)
+	done := make(chan struct{})
+	go release(r, done, fn)
+	<-done
+	return *r
+}
+
+// release is the goroutine of a call of Release. OnRelease finds it on the
+// stack, so it is never inlined.
+//
+//go:noinline
+func release(r *Result, done chan<- struct{}, fn func()) { contain(r, done, fn) }
+
 // Inline runs fn, the application's code, on the calling goroutine.
 // OnCallback finds it on the stack, so it is never inlined.
 //
 //go:noinline
 func Inline(fn func()) { fn() }
 
-// Entries of callback and Inline.
+// Entries of callback, Inline and release.
 var (
 	callbackEntry = reflect.ValueOf(callback).Pointer()
 	inlineEntry   = reflect.ValueOf(Inline).Pointer()
+	releaseEntry  = reflect.ValueOf(release).Pointer()
 )
 
 // OnCallback reports whether the calling goroutine runs the application's
@@ -98,7 +121,15 @@ var (
 // the code another runs answers true as well. A miss is safe: the Close
 // then waits as for a call from any other goroutine, within its bound, and
 // counts what it abandons. The stack walk stays in this package.
-func OnCallback() bool {
+func OnCallback() bool { return onStack(callbackEntry, inlineEntry) }
+
+// OnRelease reports whether a call of Release is on the calling
+// goroutine's stack, at any depth, as OnCallback does for the others.
+func OnRelease() bool { return onStack(releaseEntry) }
+
+// onStack reports whether a function with one of the entries is on the
+// calling goroutine's stack.
+func onStack(entries ...uintptr) bool {
 	pcs := make([]uintptr, 64)
 	for {
 		n := runtime.Callers(1, pcs)
@@ -111,7 +142,7 @@ func OnCallback() bool {
 	frames := runtime.CallersFrames(pcs)
 	for {
 		f, more := frames.Next()
-		if f.Entry == callbackEntry || f.Entry == inlineEntry {
+		if slices.Contains(entries, f.Entry) {
 			return true
 		}
 		if !more {
