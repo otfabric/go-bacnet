@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/otfabric/go-bacnet"
@@ -780,31 +781,46 @@ func TestChaosConcurrentRequests(t *testing.T) {
 
 // More requests than there are invoke IDs, against devices that never
 // answer: every call waits its turn and ends, and the IDs come back.
+//
+// It runs on synctest's time. With 300 requests for 255 invoke IDs, an ID is
+// used again as soon as its quarantine ends; on a loaded machine and real
+// time an "immediate" reply arrives later than the APDU timeout and the
+// quarantine together (40 ms each), and the reads time out or meet the
+// answer to an earlier one.
+//
+// The requests start a microsecond apart, and their contexts end between the
+// client's timers: when timers of one bubble run at the same time, the race
+// detector of Go 1.26 ends the process ("ThreadSanitizer: CHECK failed",
+// https://go.dev/issue/78156; not seen with Go 1.27).
 func TestChaosInvokeIDExhaustion(t *testing.T) {
 	chaosSeeds(t, func(t *testing.T, seed int64) {
-		w := newChaosWorld(seed, chaosSilent)
-		c := w.client(t)
-		var instance atomic.Uint32
-		var tally chaosTally
+		synctest.Test(t, func(t *testing.T) {
+			w := newChaosWorld(seed, chaosSilent)
+			c := w.client(t)
+			var instance atomic.Uint32
+			var tally chaosTally
 
-		chaosGo(t, "requests", 600, 60*time.Second, func(int) {
-			ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-			defer cancel()
-			if err := chaosRead(t, ctx, w, c, instance.Add(1), &tally); err == nil {
-				t.Error("a read succeeded against a device that never answers")
-			}
-		})
-		t.Logf("outcomes %v", tally.counts)
-		chaosIdle(t, c)
+			chaosGo(t, "requests", 600, 60*time.Second, func(i int) {
+				time.Sleep(time.Duration(i) * time.Microsecond)
+				ctx, cancel := context.WithTimeout(context.Background(), 402*time.Millisecond+500*time.Nanosecond)
+				defer cancel()
+				if err := chaosRead(t, ctx, w, c, instance.Add(1), &tally); err == nil {
+					t.Error("a read succeeded against a device that never answers")
+				}
+			})
+			t.Logf("outcomes %v", tally.counts)
+			chaosIdle(t, c)
 
-		w.mix.Store(&chaosHonest)
-		chaosGo(t, "recovery", 300, 60*time.Second, func(int) {
-			if err := chaosRead(t, context.Background(), w, c, instance.Add(1), &tally); err != nil {
-				t.Errorf("read after the devices came back: %v", err)
-			}
+			w.mix.Store(&chaosHonest)
+			chaosGo(t, "recovery", 300, 60*time.Second, func(i int) {
+				time.Sleep(time.Duration(i) * time.Microsecond)
+				if err := chaosRead(t, context.Background(), w, c, instance.Add(1), &tally); err != nil {
+					t.Errorf("read after the devices came back: %v", err)
+				}
+			})
+			chaosIdle(t, c)
+			chaosClose(t, c)
 		})
-		chaosIdle(t, c)
-		chaosClose(t, c)
 	})
 }
 

@@ -222,11 +222,12 @@ func TestSegmentedWrongSequenceNegativeACK(t *testing.T) {
 	invokeID, _ := waitConfirmedInvokeID(t, env.ClientTr, time.Second)
 	before := len(env.ClientTr.Outbox())
 	injectSegmentedComplexACK(t, env, invokeID, 0, true, apdu.ServiceReadProperty, []byte("a"))
-	time.Sleep(10 * time.Millisecond)
 	injectSegmentedComplexACK(t, env, invokeID, 3, true, apdu.ServiceReadProperty, []byte("b"))
-	time.Sleep(10 * time.Millisecond)
 
-	_, gotNegative := outboxSegmentACK(t, env.ClientTr, before, invokeID)
+	gotNegative := false
+	for end := time.Now().Add(5 * time.Second); !gotNegative && time.Now().Before(end); time.Sleep(time.Millisecond) {
+		_, gotNegative = outboxSegmentACK(t, env.ClientTr, before, invokeID)
+	}
 	if !gotNegative {
 		t.Fatal("expected negative SegmentACK for out-of-window sequence")
 	}
