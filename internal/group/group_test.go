@@ -491,6 +491,28 @@ func TestGroupRelease(t *testing.T) {
 	})
 }
 
+// The code Release runs is not seen as called from the application's code,
+// unless Release was called from it, on another goroutine too; OnRelease
+// is true there for the group that releases only.
+func TestGroupReleaseOnCallback(t *testing.T) {
+	var g, other Group
+	in := func() (callback, own, foreign bool) {
+		g.Release(func() { callback, own, foreign = guard.OnCallback(), g.OnRelease(), other.OnRelease() })(nil)
+		return callback, own, foreign
+	}
+	if callback, own, foreign := in(); callback || !own || foreign {
+		t.Errorf("OnCallback %v, OnRelease %v, of another group %v; want false, true, false", callback, own, foreign)
+	}
+	guard.Call(func() {
+		if callback, _, _ := in(); !callback {
+			t.Error("OnCallback false in a Release called from a callback")
+		}
+	})
+	if g.OnRelease() {
+		t.Error("OnRelease on the test's goroutine")
+	}
+}
+
 // Pending: code whose wait ended before it started never runs; code whose
 // wait ended while it ran is held (hold) until it ends (release), in that
 // order however it ends; code that ended before the wait did is neither.

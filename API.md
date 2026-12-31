@@ -1045,7 +1045,9 @@ failover hub (AB.5.2). `Close` sends a Disconnect-Request, waits for the
 Disconnect-ACK or the disconnect wait timeout, closes the WebSocket with
 status 1000 and returns when every goroutine of the node has ended: the
 hub connector and each connection's reader, heartbeat and writer. A
-client or server given the node closes it with its own `Close`.
+client or server given the node closes it with its own `Close`, within its
+own close timeout: set `WithCloseTimeout` above `DisconnectWait` to wait for
+a hub that does not answer.
 
 `Close` may be called from the application's code that the node runs on
 its own goroutines: the `Observer`, the `Dialer`, the `Conn` and
