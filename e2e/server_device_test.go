@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -218,6 +219,7 @@ func TestServerBBMDTables(t *testing.T) {
 		client.WithLocalAddr("127.0.0.1:0"),
 		client.WithTransactionOptions(300*time.Millisecond, 0, time.Second),
 		client.WithForeignDevice(client.ForeignDeviceConfig{BBMD: s.Local(), TTL: time.Minute}),
+		client.WithNetworkManagementEnabled(client.NetworkManagementConfirm),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -234,8 +236,9 @@ func TestServerBBMDTables(t *testing.T) {
 		t.Fatalf("Read-FDT: %v %+v", err, fdt)
 	}
 	// The BBMD's BDT is configuration, not writable over the network: NAK.
-	if err := c.WriteBroadcastDistributionTable(ctx, s.Local(), bdt); err == nil {
-		t.Fatal("Write-BDT accepted")
+	var refused *client.BVLCOperationError
+	if err := c.WriteBroadcastDistributionTable(ctx, s.Local(), bdt); !errors.As(err, &refused) || refused.Code != bvlc.ResultWriteBroadcastDistributionTableNAK {
+		t.Fatalf("Write-BDT: %v, want the NAK", err)
 	}
 	if err := c.DeleteForeignDeviceTableEntry(ctx, s.Local(), c.LocalEndpoint()); err != nil {
 		t.Fatal(err)

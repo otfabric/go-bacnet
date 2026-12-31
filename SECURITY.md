@@ -31,7 +31,7 @@ What the client sends is the application's to restrict in one place:
 `client.WithAllowedUnconfirmedServices` list the services it may send, on
 every path (typed helpers, `InvokeConfirmed`, `InvokeUnconfirmed`, COV
 renewals), beside the operation classes that gate device and network
-management. A service not listed fails with `client.ErrServiceNotAllowed`
+management, on the typed helpers and `InvokeConfirmed`. A service not listed fails with `client.ErrServiceNotAllowed`
 before anything is sent and is reported as a `client.FactSendRefused`.
 Unset, there is no such table; set with no service, nothing of that kind is
 sent ([API.md](API.md#confirmed-service-policy-registry)).
@@ -51,15 +51,20 @@ otherwise. Its access control:
   [LIMITATIONS.md](LIMITATIONS.md#decision-points-and-facts), and its
   decisions, the password checks, malformed input and the limits reached
   are reported to `WithObserver` ([OBSERVABILITY.md](OBSERVABILITY.md#security-relevant-facts)).
-- `WithRouteDecision` is asked before the router table records a router
-  for a network, whether the route was learnt from the SNET/SADR of any
-  received NPDU or from an I-Am-Router-To-Network, so that a node that
-  claims a network cannot take the server's notifications for it unless
-  the application allows. The table is used only for the server's own
-  requests (event notifications to remote recipients): a request from a
-  refused network is still answered through the router it came from.
-  Without it every route is recorded, as before.
-
+- `WithRouteDecision` is asked before the router table records a router for a
+  network, whether the route was learnt from the SNET/SADR of any received
+  NPDU or from an I-Am-Router-To-Network, so that the server does not send its
+  notifications for a network to a node that claims it unless the application
+  allows. This covers device recipients on remote networks too. It does not
+  keep notifications secret: without an allowed route an unconfirmed
+  notification is broadcast on the local network with its DNET, where every
+  node, a refused one included, can read it. Nor does it decide which address
+  a device recipient has: a node that announces the device as a local station,
+  or as another station of a network with an allowed router, is for the
+  `Authorizer` to refuse. The table is used only for the server's own requests
+  (event notifications to remote recipients): a request from a refused network
+  is still answered through the router it came from. Without it every route is
+  recorded, as before.
 - `Hooks.BeforeWrite` sees every client write to an existing object
   (WriteProperty, each write of WritePropertyMultiple, AddListElement,
   RemoveListElement) and can refuse it with a BACnet error; `BeforeDelete`
@@ -85,12 +90,54 @@ otherwise. Its access control:
   it only on a host whose processes are trusted.
 - The `bbmd` package configures its BDT locally only:
   Write-Broadcast-Distribution-Table is refused. Foreign-device registration
-  is accepted from any peer unless `RejectRegistrations` is set, except
-  from a BDT peer or the BBMD itself; a registered foreign device can have
-  its broadcasts distributed. A Forwarded-NPDU is passed on (to the local
-  network and the FDT) only when it comes from a BDT peer; from any other
-  node it is delivered locally only. It is never sent back to its sender or
-  to a BDT peer through the FDT.
+  is accepted from any address unless `RejectRegistrations` is set, except
+  from a BDT peer, the BBMD itself, or a broadcast address known to reach
+  one of them; a registered foreign device can have its broadcasts
+  distributed. A Forwarded-NPDU is passed on (to the local network and the
+  FDT) only when it comes from a BDT peer; from any other node it is
+  delivered to the device only. It is not sent back to its sender, nor
+  through the FDT to an address known to reach a BDT peer.
+- The BBMD knows a peer by its BDT entry only: its address and, from the
+  mask, the broadcast addresses of its subnet. With an all-ones mask it does
+  not know those broadcast addresses, and with any mask it does not know a
+  further unicast address of a BBMD. It cannot recognise a registration from
+  such an address, and sends forwarded broadcasts there. Two rules keep
+  them from going round without end: the foreign devices get what a peer
+  forwards only while it comes by the peer by which that broadcast came
+  first, and at most 8 copies of it in the 10 seconds from the first. Until the registration
+  ends or is deleted (`DeleteForeignDevice`) the BBMDs concerned still get
+  the broadcast more than once, more often with many such registrations. A
+  node that forges a peer's source address can start copies up to that limit,
+  or keep further equal copies from the foreign devices for the rest of the 10
+  seconds. A cycle that began in such a way, or with a copy under way for longer
+  than the 10 seconds, does not end when one turn takes more than about a
+  second: it goes on at no more than that rate. The BBMD remembers at least the
+  last 4,096 broadcasts, and the limit holds for these. All this is for BBMDs
+  of this library; a cycle of other BBMDs is not ended by it. Where registrations
+  can come from untrusted networks, set `RejectRegistrations`, or allow known addresses
+  only with `server.WithAuthorizer`. Do not change a mask for this purpose:
+  it selects how broadcasts are distributed, and the BDTs of both BBMDs must
+  agree.
+- The BBMD distributes an Original-Broadcast-NPDU from any IPv4 sender that
+  reaches its UDP port, to every BDT peer and registered foreign device. It
+  does not check that the sender is on the local subnet or that the datagram
+  was sent as a broadcast, which the transport does not report.
+  `RejectRegistrations` does not prevent this: it refuses registrations, and
+  with them Distribute-Broadcast-To-Network, only. An `Authorizer` can: it is
+  asked with `RequestBVLC` and `bvlc.FunctionOriginalBroadcastNPDU`,
+  `Requester.Via` is the datagram's source, and a refused message is neither
+  distributed nor delivered. A Forwarded-NPDU from a node that is not a peer
+  is still delivered to the device, whose broadcast answer (an I-Am) goes to
+  the peers; to prevent that, refuse `bvlc.FunctionForwardedNPDU` as well,
+  except from the peers. Source addresses can be forged: also filter the
+  BACnet/IP port at the network boundary.
+- The COV limits are totals: one source can hold every subscription
+  (`WithCOVLimits`, 256) and every reference (`WithCOVReferenceLimit`, 4096),
+  and by default a subscription may be without an end. Other subscribers are
+  then refused. Where peers are not trusted, set a maximum lifetime
+  (`WithCOVLimits`), and count or refuse subscriptions by `Requester.Via` in
+  an `Authorizer`; `ErrCOVLimit` in the facts shows that a limit was
+  reached, and `Server.CancelSubscriptions` frees the places.
 
 Server resource bounds: request workers and their queue (`WithWorkers`,
 default 4 and 64; one source runs on an eighth of the workers at most,
@@ -137,16 +184,27 @@ write beyond either is answered with object/file-full before anything is
 stored. AtomicReadFile asks the file for at most one octet, or one record,
 more than the reply to that requester can carry.
 
-What the server sends on its own account: one destination holds at most
-eight (`WithRecipientLimits`) of the 256 invoke IDs of the server's
-confirmed requests, so that a
-destination that does not answer leaves the others to their notifications
-(further COV notifications for it wait their turn, further event
-notifications are dropped and diagnosed). An AcknowledgeAlarm is reported
-to the recipients only when it acknowledges a transition. A device
-recipient that is not bound gets one Who-Is, and a network without a known
-router one Who-Is-Router-To-Network, per answer window (APDU timeout times
-attempts), however many notifications need them.
+What the server sends on its own account: one destination holds at most eight
+(`WithRecipientLimits`) of the 256 invoke IDs of the server's confirmed
+requests; further COV notifications for it wait their turn, further event
+notifications are dropped and diagnosed. One node can appear as many
+destinations, the ports of its address or the stations it claims to route for,
+so COV notifications together hold at most 224 of the IDs and those to one
+B/IP address at most 192; the others wait. A silent address therefore neither
+stops event notifications by its COV subscriptions nor delays the COV
+subscribers at other addresses. Several silent addresses can delay them, by up
+to attempts times APDU timeout for every 224 notifications ahead, or part
+of that (192 behind one address). An answer
+counts only from the station its request went to, and an invoke ID is not used
+again for that station within one APDU timeout while an answer may still come,
+unless every free ID is
+held back so or requests to more than eight stations ended with that ID
+meanwhile. These checks compare claimed addresses;
+they authenticate nobody. An AcknowledgeAlarm is reported to the recipients
+only when it acknowledges a transition. A device recipient that is not bound
+gets one Who-Is, and a network without a known router one
+Who-Is-Router-To-Network, per answer window (APDU timeout times attempts),
+however many notifications need them.
 
 The address tables filled from received traffic, both sized by
 `WithRecipientLimits`: the device address cache (default 256 entries)
@@ -280,7 +338,18 @@ device's Device UUID and so replace that device's connection
 reconnects leaves a stale connection behind, and the certificate is the
 only thing that tells two devices apart. The hub puts the sender's VMAC
 in every message it forwards, so a node cannot pose as another node
-towards the rest.
+towards the rest. What a replaced connection sends after its VMAC was
+released is not forwarded; a message the hub was already forwarding may
+still go out.
+
+`MaxConnections` is a total for all nodes. One certificate can hold every
+place, each connection with a Device UUID and VMAC of its own, and other
+nodes then cannot connect until places are free; those already connected
+stay so. `Admit` can count and refuse the connections of a certificate, but
+is not asked for a connection that sends no Connect-Request, which holds a
+place for `ConnectWait` at most. A limit that covers both is an
+`sc.Listener` around the transport's that counts by certificate
+([API.md](API.md)); a failover hub keeps nodes reachable meanwhile.
 
 The hub bounds what nodes can make it hold: at most `MaxConnections`
 connections, those waiting for their Connect-Request included (one more
@@ -298,7 +367,9 @@ at most `MaxHandshakes` connections in their opening and
 prefix of an IPv6 address), one more closed at once; at most `AcceptQueue` connections
 waiting for the hub (one more is closed with status 1013); the
 Connect-Request and the admission decision bounded by `ConnectWait`;
-messages longer than `MaxBVLCLength` end the connection; a bounded send
+messages longer than `MaxBVLCLength` end the connection; a message is
+forwarded only to the nodes whose declared Max-BVLC-Length holds it, so that
+a node cannot end another node's connection with a message too long for it; a bounded send
 queue per connection, whose overflow drops the forwarded message rather
 than slowing the sender or the other nodes; writes bounded by
 `WriteTimeout`; and a connection silent for `IdleTimeout` closed. A

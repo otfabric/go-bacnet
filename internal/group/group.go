@@ -203,7 +203,7 @@ func (g *Group) callInline(fn func(), deadline <-chan struct{}) guard.Result {
 	if g.abandoning.Load() {
 		g.mu.Unlock()
 		g.discarded.Add(1)
-		return guard.Result{Abandoned: true}
+		return guard.Result{Abandoned: true, Skipped: true}
 	}
 	if g.inline <= 0 {
 		// No goroutine is inside Inline: neither is the caller.
@@ -235,7 +235,7 @@ func (g *Group) CallWithin(deadline <-chan struct{}, fn func()) guard.Result {
 
 func (g *Group) call(fn func(), deadline <-chan struct{}) guard.Result {
 	if g.Skip() {
-		return guard.Result{Abandoned: true}
+		return guard.Result{Abandoned: true, Skipped: true}
 	}
 	// state: 0 while fn runs, 1 once it ended, 2 once the caller stopped
 	// waiting for it: fn is then counted as abandoned until it ends (one

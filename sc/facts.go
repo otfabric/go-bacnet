@@ -44,8 +44,10 @@ var (
 	// ErrReplaced is a hub connection ended because the same device
 	// connected again (AB.6.2.3).
 	ErrReplaced = errors.New("sc: replaced by a new connection of the device")
-	// ErrTooLong is an NPDU longer than the node's Max-NPDU-Length.
-	ErrTooLong = errors.New("sc: NPDU longer than Max-NPDU-Length")
+	// ErrTooLong is an NPDU longer than the node's own Max-NPDU-Length (or
+	// than an Annex J frame carries), or a message longer than the
+	// Max-BVLC-Length the receiving peer declared.
+	ErrTooLong = errors.New("sc: longer than Max-NPDU-Length or Max-BVLC-Length")
 	// ErrUnsupportedFunction is an Annex J frame a node cannot send as a
 	// BACnet/SC message.
 	ErrUnsupportedFunction = errors.New("sc: BVLC function not supported over BACnet/SC")
@@ -207,7 +209,12 @@ const (
 	FactMalformed
 	// FactLimit is a message or connection a limit refused: Err is
 	// ErrQueueFull (a send or receive queue was full), ErrTooLong, or
-	// ErrTooManyConnections (a hub's connection limit).
+	// ErrTooManyConnections (a hub's connection limit). For a message a
+	// hub did not forward to one or more nodes because it exceeds the
+	// Max-BVLC-Length they declared (ErrTooLong), there is one fact: Conn
+	// is the connection the message came from, which is no evidence of
+	// misbehaviour, since a node may declare any limit; the error's text
+	// names one of the nodes that did not get it.
 	FactLimit
 	// FactDecided is the result of the hub's admission decision
 	// (HubConfig.Admit): Err is nil when it admitted the connection, else

@@ -29,7 +29,7 @@ func (c *Client) WritePropertyMultiple(ctx context.Context, target Target, specs
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceWritePropertyMultiple, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }

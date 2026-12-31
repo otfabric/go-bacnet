@@ -143,8 +143,10 @@ func runWritePropertyMultipleFirstFailed(t *testing.T, p interopPeer, cases []wp
 				t.Fatal("WritePropertyMultiple succeeded, want the failing element refused")
 			}
 			var unknown *bacnet.OutcomeUnknownError
-			if errors.As(err, &unknown) {
-				t.Fatalf("a definite Error reported as outcome-unknown: %v", err)
+			// The write before the failing one is applied (checkValues), so
+			// an Abort is no refusal of the request.
+			if errors.As(err, &unknown) != (tc.abort != 0) {
+				t.Fatalf("outcome-unknown is for an Abort only: %v", err)
 			}
 			if tc.abort != 0 {
 				var ab *bacnet.AbortError

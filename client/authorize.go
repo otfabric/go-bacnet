@@ -189,8 +189,8 @@ const (
 	// FactSendRefused is a request of the application that the allow-list
 	// refused (WithAllowedConfirmedServices,
 	// WithAllowedUnconfirmedServices): Outbound says which, Err is the
-	// error the call returns (ErrServiceNotAllowed). It is reported on the
-	// goroutine of the call, before the call returns; nothing was sent.
+	// error the call returns (ErrServiceNotAllowed). It is reported before
+	// the call returns; nothing was sent.
 	FactSendRefused
 )
 
@@ -230,7 +230,8 @@ type Fact struct {
 // (Client.FactsDropped, Fact.LostBefore). Diagnostics and log entries
 // (WithDiagnosticFunc) neither delay a fact nor take its place. A
 // FactSendRefused is delivered on a goroutine of its own while the
-// application's call that was refused waits. Its return, a panic or
+// application's call that was refused waits; one of a call refused once
+// Close has begun is dropped and counted (Client.FactsDropped). Its return, a panic or
 // runtime.Goexit in it (reported as a callback diagnostic) and a change to
 // its argument change nothing the client does; Close may be called from
 // it. A nil function is invalid.
@@ -347,11 +348,32 @@ func (c *Client) observeDecision(ind Indication, err error) {
 	}
 	ind.Payload = nil
 	c.facts.Submit(func(lostBefore uint64) {
-		f := Fact{Kind: FactDecided, Indication: ind, Err: err, LostBefore: lostBefore}
-		if r := c.gr.Call(func() { fn(f) }); !r.Returned {
-			c.callbackFailed("observer", r)
-		}
+		c.callObserver(Fact{Kind: FactDecided, Indication: ind, Err: err, LostBefore: lostBefore})
 	})
+}
+
+// observeRefusal hands a FactSendRefused to the observer and waits for it.
+// The call was made by the application, on a goroutine Close does not wait
+// for: the observer is called from one of the client's, so that Close waits
+// for it within its bound and then abandons and counts it. Once Close has
+// begun it is not called.
+func (c *Client) observeRefusal(f Fact) {
+	done := make(chan struct{})
+	if !c.gr.Go(func() {
+		defer close(done)
+		c.callObserver(f)
+	}) {
+		c.refusalsUnobserved.Add(1)
+		return
+	}
+	<-done
+}
+
+func (c *Client) callObserver(f Fact) {
+	fn := c.cfg.observer
+	if r := c.gr.Call(func() { fn(f) }); !r.Returned {
+		c.callbackFailed("observer", r)
+	}
 }
 
 // runHandler runs an application handler on a goroutine of its own

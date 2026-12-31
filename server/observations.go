@@ -47,7 +47,11 @@ func (s *Server) startObservations() {
 	cfg := s.cfg
 	s.diag = diag.Discard{}
 	if cfg.observer != nil || cfg.bbmd != nil {
-		s.facts = lane.New(ObservationQueue, func(fn func()) { s.deliveryCall(fn) })
+		s.facts = lane.New(ObservationQueue, func(fn func()) {
+			if s.deliveryCall(fn).skipped {
+				s.facts.Undelivered()
+			}
+		})
 		s.facts.Reserve(PasswordFactQueue)
 		s.ctx = lane.WithContext(s.ctx, s.facts)
 		s.factsDone = run(s.facts)
@@ -56,7 +60,11 @@ func (s *Server) startObservations() {
 		s.lane = lane.New(ObservationQueue, func(fn func()) { s.deliveryCall(fn) })
 		deliver := newDiagDelivery(cfg.logger, cfg.diagFn, s.deliveryCall)
 		s.diag = diag.Func(func(e diag.Event) {
-			s.lane.Submit(func(lost uint64) { deliver(e, lost) })
+			s.lane.Submit(func(lost uint64) {
+				if !deliver(e, lost) {
+					s.lane.Undelivered()
+				}
+			})
 		})
 		s.laneDone = run(s.lane)
 	}
@@ -77,15 +85,17 @@ func run(l *lane.Lane) chan struct{} {
 // to, on a goroutine of its own that Close stops waiting for at its bound.
 func (s *Server) deliveryCall(fn func()) (r callResult) {
 	g := s.gr.Call(fn)
-	return callResult{returned: g.Returned, abandoned: g.Abandoned, how: g.String(), stack: g.Stack}
+	return callResult{returned: g.Returned, abandoned: g.Abandoned, skipped: g.Skipped, how: g.String(), stack: g.Stack}
 }
 
 // callResult is how the application's code an observation was delivered
 // to ended.
 type callResult struct {
 	returned, abandoned bool
-	how                 string
-	stack               []byte
+	// skipped: not called, because Close had abandoned the server's code.
+	skipped bool
+	how     string
+	stack   []byte
 }
 
 // failed reports whether the code did not return normally (and was not
@@ -152,7 +162,7 @@ func droppedOf(l *lane.Lane) uint64 {
 // through call, on a goroutine of its own, so one that panics or calls
 // runtime.Goexit is stopped there: the function's failure goes to the
 // logger, the handler's to nobody.
-func newDiagDelivery(l *slog.Logger, fn func(Diagnostic), call func(func()) callResult) func(diag.Event, uint64) {
+func newDiagDelivery(l *slog.Logger, fn func(Diagnostic), call func(func()) callResult) func(diag.Event, uint64) bool {
 	log := func(e diag.Event, lost uint64) {
 		level := slog.LevelDebug
 		switch e.Kind {
@@ -179,17 +189,22 @@ func newDiagDelivery(l *slog.Logger, fn func(Diagnostic), call func(func()) call
 		}
 		l.LogAttrs(context.Background(), level, e.Message, attrs...)
 	}
-	return func(e diag.Event, lost uint64) {
+	return func(e diag.Event, lost uint64) (called bool) {
 		if fn != nil {
-			if r := call(func() {
+			r := call(func() {
 				fn(Diagnostic{Kind: string(e.Kind), Message: e.Message, Fields: e.Fields, LostBefore: lost})
-			}); r.failed() && l != nil {
+			})
+			called = !r.skipped
+			if r.failed() && l != nil {
 				failed := callbackEvent("diagnostic function", r.how, r.stack, nil)
 				_ = call(func() { log(failed, 0) })
 			}
 		}
 		if l != nil {
-			_ = call(func() { log(e, lost) })
+			if r := call(func() { log(e, lost) }); !r.skipped {
+				called = true
+			}
 		}
+		return called
 	}
 }

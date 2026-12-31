@@ -3,6 +3,7 @@
 package server
 
 import (
+	"math"
 	"net/netip"
 	"slices"
 	"sync"
@@ -18,7 +19,9 @@ import (
 type fairQueue[W any] struct {
 	mu sync.Mutex
 	// limit is how many works wait at most, beyond those the goroutines
-	// waiting in next take at once; share how many one source
+	// waiting in next take at once (not those of a source that runs its
+	// running share, which wait whatever goroutine is free, but for the
+	// first of them while a goroutine is idle: push); share how many one source
 	// holds at most once bindAt works wait: queued ones, and running ones
 	// too when withRunning is set. runShare is how many works of one source
 	// run at most at a time (0: no limit). A source that is not valid holds
@@ -26,8 +29,9 @@ type fairQueue[W any] struct {
 	limit, share, bindAt, runShare int
 	withRunning                    bool
 	queued                         int
-	// idle counts the goroutines waiting in next: as many works as there
-	// are of them are taken at once, and hold no share while queued.
+	// idle counts the goroutines waiting in next: as many works that may
+	// be taken (takeableLocked) as there are of them are taken at once, and
+	// hold no share while queued.
 	idle    int
 	sources map[netip.Prefix]*fairSource[W]
 	// turn are the sources with queued work, the next turn first.
@@ -65,12 +69,60 @@ func (q *fairQueue[W]) push(src netip.Prefix, w W) (queued, overShare bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	fs := q.sources[src]
-	if fs != nil && src.IsValid() && q.queued >= q.idle && q.queued >= q.bindAt && q.heldLocked(fs) >= q.share {
-		return false, true
+	// The queued works that waiting goroutines take at once do not wait; w
+	// is one more of them if a goroutine is left and w may run, or is the
+	// first to wait behind the running works of src: those may have been
+	// answered, and w sent for that, before their goroutine calls finish. At
+	// most one work a source with its running share waits that way.
+	taken := q.takeableLocked(q.idle)
+	if taken == q.idle || fs != nil && len(fs.queue) > 0 && q.mayRunLocked(src, fs) <= len(fs.queue) {
+		waiting := q.queued - taken
+		if fs != nil && src.IsValid() && waiting >= q.bindAt && q.heldLocked(fs) >= q.share {
+			return false, true
+		}
+		if waiting >= q.limit {
+			return false, false
+		}
 	}
-	if q.queued >= q.limit+q.idle {
-		return false, false
+	q.appendLocked(src, w)
+	return true, false
+}
+
+// mayRunLocked returns how many more works of src may run now.
+func (q *fairQueue[W]) mayRunLocked(src netip.Prefix, fs *fairSource[W]) int {
+	if q.runShare == 0 || !src.IsValid() {
+		return math.MaxInt
 	}
+	return max(0, q.runShare-fs.running)
+}
+
+// takeableLocked returns how many of the queued works may be taken now, at
+// most limit.
+func (q *fairQueue[W]) takeableLocked(limit int) int {
+	n := 0
+	for _, s := range q.turn {
+		if n >= limit {
+			return limit
+		}
+		fs := q.sources[s]
+		n += min(len(fs.queue), q.mayRunLocked(s, fs))
+	}
+	return min(n, limit)
+}
+
+// again queues w, the rest of a work of src that runs: it waits behind the
+// other sources' work. The caller is the running work, which ends next, so
+// w keeps the place that work holds: it is not refused, and at most one
+// work per goroutine waits beyond the limit for it.
+func (q *fairQueue[W]) again(src netip.Prefix, w W) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.appendLocked(src, w)
+}
+
+// appendLocked queues w behind the works of src.
+func (q *fairQueue[W]) appendLocked(src netip.Prefix, w W) {
+	fs := q.sources[src]
 	if fs == nil {
 		fs = &fairSource[W]{}
 		q.sources[src] = fs
@@ -81,7 +133,6 @@ func (q *fairQueue[W]) push(src netip.Prefix, w W) (queued, overShare bool) {
 	fs.queue = append(fs.queue, w)
 	q.queued++
 	q.signalLocked()
-	return true, false
 }
 
 func (q *fairQueue[W]) heldLocked(fs *fairSource[W]) int {

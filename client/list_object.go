@@ -33,7 +33,7 @@ func (c *Client) listElement(ctx context.Context, target Target, choice uint8, r
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(choice, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }
@@ -49,9 +49,10 @@ func (c *Client) CreateObject(ctx context.Context, target Target, req service.Cr
 		return service.CreateObjectACK{}, err
 	}
 	if pdu.Type != apdu.TypeComplexACK || pdu.ComplexACK == nil {
-		return service.CreateObjectACK{}, bacnet.ErrProtocolViolation
+		return service.CreateObjectACK{}, unusableAnswer(apdu.ServiceCreateObject, bacnet.ErrProtocolViolation)
 	}
-	return service.DecodeCreateObjectACK(pdu.ComplexACK.Payload, c.limits)
+	ack, err := service.DecodeCreateObjectACK(pdu.ComplexACK.Payload, c.limits)
+	return ack, unusableAnswer(apdu.ServiceCreateObject, err)
 }
 
 // DeleteObject performs a confirmed DeleteObject.
@@ -65,12 +66,14 @@ func (c *Client) DeleteObject(ctx context.Context, target Target, req service.De
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceDeleteObject, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }
 
 // CreateObjectAndReadback creates an object then reads a property for verification.
+// When the read fails, the object exists nevertheless: the ACK is returned with
+// the error.
 func (c *Client) CreateObjectAndReadback(ctx context.Context, target Target, req service.CreateObjectRequest, prop bacnet.PropertyReference) (service.CreateObjectACK, bacnet.ApplicationValue, error) {
 	ack, err := c.CreateObject(ctx, target, req)
 	if err != nil {

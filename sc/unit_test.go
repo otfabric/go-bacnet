@@ -105,6 +105,7 @@ func TestNodeQueues(t *testing.T) {
 		defer func() { _ = n.Close() }()
 		c := newStuckConn()
 		p := newPeer(c, ConnInfo{ID: 1}, 1, time.Hour, nil)
+		p.peerMaxBVLC, p.peerMaxNPDU = 1600, 1497 // of its Connect-Accept
 		n.setCurrent(p, HubPrimary)
 		frame, _ := bvlc.Append(nil, bvlc.Message{Function: bvlc.FunctionOriginalBroadcastNPDU, Payload: npdu})
 		ctx := context.Background()

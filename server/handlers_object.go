@@ -76,7 +76,8 @@ func (s *Server) removeListElement(ctx context.Context, req *apdu.ConfirmedReque
 // createObject serves CreateObject (clause 15.3) with the application's
 // factories. Initial values are written in order; when one fails the
 // object is removed again and the error names that value, as bacnet-stack
-// does (create_object.c).
+// does (create_object.c). It is also removed when the application's code
+// does not return normally.
 func (s *Server) createObject(ctx context.Context, req *apdu.ConfirmedRequest, _ peer) result {
 	r, err := service.DecodeCreateObject(req.Payload, s.limits)
 	if err != nil {
@@ -122,6 +123,14 @@ func (s *Server) createObject(ctx context.Context, req *apdu.ConfirmedRequest, _
 		return fail(createFailure(err, 0))
 	}
 	o, id := made.o, made.id
+	// Whatever ends this before the object is complete, also code of the
+	// application that panics, takes the object away again.
+	complete := false
+	defer func() {
+		if !complete {
+			_ = s.removeObject(ctx, id, o)
+		}
+	}()
 	for i, pv := range r.InitialValues {
 		switch pv.Property.Identifier {
 		case bacnet.PropertyObjectName:
@@ -130,13 +139,11 @@ func (s *Server) createObject(ctx context.Context, req *apdu.ConfirmedRequest, _
 			// Fixed at creation; a matching value is accepted.
 			cur, err := s.readObject(ctx, id, o, pv.Property)
 			if unanswered(err) != nil {
-				_ = s.removeObject(ctx, id)
 				return fail(createFailure(err, uint32(i+1)))
 			}
 			if sameApp(cur, pv.Value) {
 				continue
 			}
-			_ = s.removeObject(ctx, id)
 			return fail(createFailure(object.ErrWriteAccessDenied, uint32(i+1)))
 		default:
 			// Written below.
@@ -146,7 +153,6 @@ func (s *Server) createObject(ctx context.Context, req *apdu.ConfirmedRequest, _
 			w.Priority = *pv.Priority
 		}
 		if err := s.writeObject(ctx, id, o, w); err != nil {
-			_ = s.removeObject(ctx, id)
 			return fail(createFailure(err, uint32(i+1)))
 		}
 	}
@@ -154,6 +160,7 @@ func (s *Server) createObject(ctx context.Context, req *apdu.ConfirmedRequest, _
 	if err != nil {
 		return fail(err)
 	}
+	complete = true
 	return complexACK(payload)
 }
 
@@ -163,17 +170,21 @@ type created struct {
 	id bacnet.ObjectIdentifier
 }
 
-// removeObject removes the object id from the Device. Taking it out of the
-// table calls nothing of the object, so it does not depend on whether the
-// object's code returns, nor on the request's context. Taking the notifier
-// out of the object is its code, for one of the application's own type: that
-// is bounded by the APDU timeout, and made also while an earlier call of the
-// object has not returned.
-func (s *Server) removeObject(ctx context.Context, id bacnet.ObjectIdentifier) error {
-	o, err := s.dev.Detach(id)
+// removeObject removes o, the object id, from the Device; another object
+// that has the identifier by now stays (ErrUnknownObject). Taking it out of
+// the table calls nothing of the object, so it does not depend on whether
+// the object's code returns, nor on the request's context. Taking the
+// notifier out of the object is its code, for one of the application's own
+// type: that is bounded by the APDU timeout, and made also while an earlier
+// call of the object has not returned.
+func (s *Server) removeObject(ctx context.Context, id bacnet.ObjectIdentifier, o object.Object) error {
+	o, err := s.detach(id, o)
 	if err != nil {
 		return err
 	}
+	// The Device told the server it is bound to, which is this one unless
+	// it was given to another since.
+	s.cov.objectRemoved(id, o)
 	n, ok := o.(object.Notifying)
 	if !ok {
 		return nil
@@ -231,9 +242,8 @@ func (s *Server) deleteObject(ctx context.Context, req *apdu.ConfirmedRequest, _
 			return fail(errLateHook)
 		}
 	}
-	if err := s.removeObject(ctx, id); err != nil {
+	if err := s.removeObject(ctx, id, o); err != nil {
 		return fail(err)
 	}
-	s.cov.objectRemoved(id)
 	return ack()
 }

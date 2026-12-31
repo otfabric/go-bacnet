@@ -57,6 +57,9 @@ type Client struct {
 	// undecided counts the indications Close discarded before the
 	// Authorizer was asked about them.
 	undecided atomic.Uint64
+	// refusalsUnobserved counts the FactSendRefused facts not delivered
+	// because Close had begun (FactsDropped).
+	refusalsUnobserved atomic.Uint64
 	// overrun is set while a decision the client stopped waiting for at
 	// its deadline still runs; decisionsOverrun and decisionsSkipped
 	// count those decisions and the indications refused meanwhile.
@@ -297,14 +300,14 @@ func (c *Client) Abandoned() Abandonment {
 // after a drop from the same queue carries the number dropped just before
 // it (LostBefore). FactsDropped counts the facts among them.
 func (c *Client) ObservationsDropped() uint64 {
-	return c.facts.Dropped() + c.obs.Dropped() + c.handlers.Dropped()
+	return c.FactsDropped() + c.obs.Dropped() + c.handlers.Dropped()
 }
 
 // FactsDropped returns how many facts the client did not deliver to the
 // observer because the queue of the facts was full or the client was
 // closed. Diagnostics, log records and handler calls have queues of their
 // own: they are not counted here and never cause a fact to be dropped.
-func (c *Client) FactsDropped() uint64 { return c.facts.Dropped() }
+func (c *Client) FactsDropped() uint64 { return c.facts.Dropped() + c.refusalsUnobserved.Load() }
 
 // Devices returns the device observation registry snapshot.
 func (c *Client) Devices() []DeviceObservation {

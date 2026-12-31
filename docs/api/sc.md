@@ -134,8 +134,10 @@ var (
 	// ErrReplaced is a hub connection ended because the same device
 	// connected again (AB.6.2.3).
 	ErrReplaced = errors.New("sc: replaced by a new connection of the device")
-	// ErrTooLong is an NPDU longer than the node's Max-NPDU-Length.
-	ErrTooLong = errors.New("sc: NPDU longer than Max-NPDU-Length")
+	// ErrTooLong is an NPDU longer than the node's own Max-NPDU-Length (or
+	// than an Annex J frame carries), or a message longer than the
+	// Max-BVLC-Length the receiving peer declared.
+	ErrTooLong = errors.New("sc: longer than Max-NPDU-Length or Max-BVLC-Length")
 	// ErrUnsupportedFunction is an Annex J frame a node cannot send as a
 	// BACnet/SC message.
 	ErrUnsupportedFunction = errors.New("sc: BVLC function not supported over BACnet/SC")
@@ -474,7 +476,12 @@ const (
 	FactMalformed
 	// FactLimit is a message or connection a limit refused: Err is
 	// ErrQueueFull (a send or receive queue was full), ErrTooLong, or
-	// ErrTooManyConnections (a hub's connection limit).
+	// ErrTooManyConnections (a hub's connection limit). For a message a
+	// hub did not forward to one or more nodes because it exceeds the
+	// Max-BVLC-Length they declared (ErrTooLong), there is one fact: Conn
+	// is the connection the message came from, which is no evidence of
+	// misbehaviour, since a node may declare any limit; the error's text
+	// names one of the nodes that did not get it.
 	FactLimit
 	// FactDecided is the result of the hub's admission decision
 	// (HubConfig.Admit): Err is nil when it admitted the connection, else
@@ -635,7 +642,9 @@ type HubConfig struct {
 	CloseTimeout time.Duration
 
 	// MaxBVLCLength and MaxNPDULength are the limits sent in the
-	// Connect-Accept. A longer message received ends the connection.
+	// Connect-Accept. A message received that is longer than
+	// MaxBVLCLength ends the connection; the hub does not compare an NPDU
+	// it forwards with MaxNPDULength.
 	// Defaults DefaultMaxBVLCLength and DefaultMaxNPDULength, which carry
 	// an NPDU of 1497 octets with 4192 octets of header options
 	// (AB.5.1).
@@ -646,7 +655,9 @@ type HubConfig struct {
 	MaxConnections int
 	// SendQueue bounds the messages waiting for each connection's
 	// transport; a message forwarded to a full queue is dropped
-	// (FactLimit, ErrQueueFull). Default DefaultQueue.
+	// (FactLimit, ErrQueueFull). Default DefaultQueue. A message longer
+	// than the Max-BVLC-Length the receiving node declared in its
+	// Connect-Request is not queued for it either (FactLimit, ErrTooLong).
 	SendQueue int
 
 	// Observer receives the hub's security-relevant facts, as
@@ -856,7 +867,7 @@ Recv returns the next NPDU received, as an Annex J frame from the endpoint of th
 func (n *Node) Send(ctx context.Context, pkt bip.OutboundPacket) error
 ```
 
-Send sends an Annex J frame as an Encapsulated-NPDU (AB.3.4): an Original-Unicast-NPDU to the VMAC its destination carries (or to all nodes when the destination is the broadcast VMAC or pkt.Broadcast is set), an Original-Broadcast-NPDU to all nodes, through the hub. Other functions are ErrUnsupportedFunction. It queues the message and does not wait for the transport; ErrNotConnected while there is no hub connection, ErrQueueFull when the send queue is full. It implements bip.Transport.
+Send sends an Annex J frame as an Encapsulated-NPDU (AB.3.4): an Original-Unicast-NPDU to the VMAC its destination carries (or to all nodes when the destination is the broadcast VMAC or pkt.Broadcast is set), an Original-Broadcast-NPDU to all nodes, through the hub. Other functions are ErrUnsupportedFunction. It queues the message and does not wait for the transport; ErrNotConnected while there is no hub connection, ErrQueueFull when the send queue is full, ErrTooLong for an NPDU over NodeConfig.MaxNPDULength, or one whose message is longer than the Max-BVLC-Length the hub declared in its Connect-Accept. It implements bip.Transport.
 
 #### func (Node) Status
 
@@ -937,7 +948,8 @@ type NodeConfig struct {
 	// MaxBVLCLength and MaxNPDULength are the node's limits, sent in its
 	// Connect-Request and Advertisements (AB.2.8.1, AB.2.10.1). A longer
 	// message received ends the connection (the transport's read limit);
-	// a longer NPDU is not sent (ErrTooLong). Defaults
+	// a longer NPDU is not sent (ErrTooLong), nor is one whose message
+	// is longer than the Max-BVLC-Length the hub declared. Defaults
 	// DefaultMaxBVLCLength and DefaultMaxNPDULength.
 	MaxBVLCLength, MaxNPDULength int
 

@@ -82,8 +82,8 @@ bacnet-stack agreeing with those codes is partly by construction.
 | Service | Clause | Support | Evidence | Notes |
 |---|---|---|---|---|
 | AddListElement / RemoveListElement | 15.1, 15.2 | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes) | Notification Class Recipient_List; atomic; ChangeList-Error names the first failed element. bacnet-stack `bacrle` registers its reply handlers for AddListElement and prints nothing for RemoveListElement (apps/remove-list-element/main.c); the removal is verified by reading Recipient_List back with `bacrp` |
-| CreateObject | 15.3 | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | Types with a registered `object.Factory`; initial values written in order and the object removed when one fails (bacnet-stack, create_object.c) |
-| DeleteObject | 15.4 | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | Objects that implement `object.Deletable`; never the Device; `Hooks.BeforeDelete`; COV subscriptions on the object end |
+| CreateObject | 15.3 | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | Types with a registered `object.Factory`; initial values written in order and the object removed when one fails or the application's code does not return normally (bacnet-stack, create_object.c, for a value that fails) |
+| DeleteObject | 15.4 | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | Objects that implement `object.Deletable`; never the Device; `Hooks.BeforeDelete`; COV subscriptions on the object end, as they do when the application removes it (`Device.Remove`, `Device.Detach`) |
 
 ## Files
 
@@ -115,7 +115,7 @@ reply the server can send.
 | Service | Clause | Support | Evidence | Notes |
 |---|---|---|---|---|
 | Intrinsic reporting | 13.3 | Partial | Internal e2e, Unit, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) (analog high limit) | Analog points: out-of-range (high and low limit, deadband, Limit_Enable). Binary points: change-of-state on Alarm_Value. Multi-state Input and Value: change-of-state on Alarm_Values (13.3.2), Fault_Values set Reliability to multi-state-fault (13.4.5). Any point: change-of-reliability to FAULT. Time_Delay holds. Transition rules follow bacnet-stack (ai.c, bi.c) |
-| Event notifications | 13.8, 13.9 | Implemented | Internal e2e | Routed by the Notification Class Recipient_List (valid days, times, transitions). A device recipient is resolved from received I-Am; while it is unknown the server sends a Who-Is (one per recipient and answer window) and skips that notification (bacnet-stack, nc.c). A remote-station recipient is sent through the router learnt from received SNET and I-Am-Router-To-Network (6.4.2); while none is known the server sends Who-Is-Router-To-Network (6.4.1, one per network and answer window), skips a confirmed notification and sends an unconfirmed one as a local broadcast with DNET. One destination has at most eight confirmed notifications waiting for an answer (`WithRecipientLimits`) |
+| Event notifications | 13.8, 13.9 | Implemented | Internal e2e | Routed by the Notification Class Recipient_List (valid days, times, transitions). A device recipient is resolved from received I-Am; while it is unknown the server sends a Who-Is (one per recipient and answer window) and skips that notification (bacnet-stack, nc.c). A remote-station recipient is sent through the router learnt from received SNET and I-Am-Router-To-Network (6.4.2); while none is known the server sends Who-Is-Router-To-Network (6.4.1, one per network and answer window), skips a confirmed notification and sends an unconfirmed one as a local broadcast with DNET. With `WithRouteDecision` the same holds for a device recipient on a remote network: the router table's route, else the question, the skipped confirmed notification and the local broadcast of an unconfirmed one. Without it, it is sent through the node its I-Am came from. One destination has at most eight confirmed notifications waiting for an answer (`WithRecipientLimits`) |
 | AcknowledgeAlarm | 13.5 | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | Time-stamp and event-state checks as bacnet-stack (ai.c); the ack notification follows the SimpleACK when the request acknowledged a transition (a request for an acknowledged transition is answered and not reported again) |
 | GetAlarmSummary | 13.10 | Implemented | Internal e2e, Independent client (BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | Objects in an off-normal state with notify type alarm |
 | GetEventInformation | 13.12 | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | Paging by last received object; MoreEvents when truncated to the reply budget. bacnet-stack `bacge` cannot decode an empty list of event summaries (it fails the same way against a bacnet-stack device), so only a non-empty reply is checked with it |
@@ -127,7 +127,9 @@ Limits:
   confirmed request is a transaction with one peer (clause 5.4).
   bacnet-stack sends it anyway. A diagnostic reports it.
 - The router table holds at most 64 networks; when it is full the route
-  heard from longest ago makes room for a network that shows up. The router
+  heard from longest ago makes room for a network that shows up. Of two routers that announce a
+  network the one heard last is kept (by when the datagram arrived, not when
+  it was decided), unless one answered the server's own question. The router
   that answered the server's own Who-Is-Router-To-Network keeps its route
   against routes observed later (another node then makes the server ask
   again, at most once in five minutes per network). The device address
@@ -164,7 +166,7 @@ Limits:
 |---|---|---|---|---|
 | Segmented ComplexACK | 5.2, 5.4.5 | Implemented | Unit, Internal e2e, Independent client (BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | Window from the requester's SegmentACK; NAK and timeout resend; Abort tsm-timeout after the retries; Abort segmentation-not-supported or buffer-overflow when the requester cannot take the reply |
 | Segmented request reassembly | 5.4.5 | Implemented | Unit, Internal e2e, Independent client (BACnet4J, BACpypes3, legacy BACpypes) | Segment 0 acknowledged at once, later windows counted from it; window capped at the server's; an APDU longer than Max_APDU_Length_Accepted is accepted within the datagram limit (BACpypes3 0.0.110 sends 1482-octet segments to a 1476-octet device; `WithDecodeLimits` can refuse them); out-of-order NAK; Abort buffer-overflow beyond `WithSegmentation` segments or the decode limits; a segment of an unknown transaction gets Abort invalid-apdu-in-this-state |
-| Repeated requests | 5.4.5 | Implemented | Unit | Dropped while executing; after the response a request with the same invoke ID is a new request (clause 5.4.5) |
+| Repeated requests | 5.4.5 | Implemented | Unit | Dropped while executing; once the response is sent another request with the same invoke ID is served, also before the transaction ended; after that a request with the same invoke ID is a new request (clause 5.4.5) |
 | Bounded workers | — | Implemented | Unit, chaos | A confirmed request that finds the queue full gets Abort out-of-resources |
 | Reject of malformed requests | 18.8 | Implemented | Unit | invalid-tag, too-many-arguments, buffer-overflow, undefined-enumeration (decoded enumerations outside the defined values) |
 
@@ -188,14 +190,60 @@ Limits:
 
 | Capability | Clause | Support | Evidence | Notes |
 |---|---|---|---|---|
-| Register-Foreign-Device, FDT | J.5.2 | Implemented | Internal e2e, Unit, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | TTL plus 30 s grace; table bounded (`MaxForeignDevices`) |
+| Register-Foreign-Device, FDT | J.5.2 | Implemented | Internal e2e, Unit, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | TTL plus 30 s grace; table bounded (`MaxForeignDevices`); refused from a BDT peer, the BBMD itself, or a broadcast address that reaches one of them, as far as the BDT masks tell it |
 | Read-BDT / Read-FDT / Delete-FDT-Entry | J.2 | Implemented | Internal e2e, Unit, Independent client (bacnet-stack, BACpypes3, legacy BACpypes) (Read-BDT, Read-FDT) | |
 | Write-BDT | J.4.4.2 | Implemented | Internal e2e, Unit, Independent client (bacnet-stack, BACpypes3, legacy BACpypes) | Answered with a NAK (bacnet-stack, h_bbmd.c) |
-| Forwarded-NPDU distribution | J.4.5 | Implemented | Internal e2e, Unit | Two-hop by directed broadcast (IP OR inverted mask); a Forwarded-NPDU from a one-hop peer is rebroadcast locally; not back to the originating foreign device |
+| Forwarded-NPDU distribution | J.4.5 | Implemented | Internal e2e, Unit | One-hop by directed broadcast (IP OR inverted mask); a Forwarded-NPDU from a two-hop peer is rebroadcast locally; not back to the originating foreign device; an Original-Broadcast-NPDU is distributed from any sender; **deviates from J.4.5** by holding back repeated copies: [Broadcast suppression](#broadcast-suppression) |
 | Distribute-Broadcast-To-Network | J.4.5 | Implemented | Internal e2e, Unit, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | From a registered foreign device only; otherwise a NAK. bacnet-stack does not check registration; this follows the clause text |
 | Broadcast confirmed requests | — | Implemented | Unit | Discarded, as bacnet-stack |
 
 Without a BBMD the server answers every BBMD function with its NAK.
+
+### Broadcast suppression
+
+**Policy.** What a BDT peer forwards goes to the registered foreign devices
+only while it comes by the peer by which that broadcast came first, and at
+most 8 times in 10 seconds from the first copy. Copies are equal when origin
+address and NPDU are. The values are fixed. The rebroadcast on the local
+network, the delivery to the device, and what the BBMD distributes for its own
+network and its own foreign devices are not limited.
+
+**Deviation.** J.4.5 has a BBMD send every Forwarded-NPDU of a peer to each
+foreign device. This one does not send every one. The clauses were read in
+the addenda that ASHRAE publishes (135-1995a, 135-2008o), not in the 2024
+edition.
+
+**Reason.** A foreign device registration can lead back to a BBMD that already
+has the broadcast, under an address that neither the message nor the BDT shows
+to be a BBMD's. The broadcast would then go round between the BBMDs without
+end. J.4.3 (Addendum 135-2008o) leaves it to the configuration to avoid
+forwarding loops; a registration comes from the network, not from the
+configuration.
+
+**Interoperability.** Nothing changes on the wire, and peers and foreign
+devices need no change. With one way to each subnet and senders that do not
+repeat equal broadcasts more than 8 times in 10 seconds every copy is
+delivered. A foreign device can miss a broadcast when:
+
+- its origin repeats the same octets more often than that, for example a
+  Who-Is without limits every second;
+- the first copy was lost, or it registered after that, and the next copy
+  comes by another peer: an origin that moved to another BBMD or is registered
+  with two of them, or a loop in the BDTs;
+- somebody forges a peer's address, or registers further addresses of a BBMD,
+  so that each sending counts as several copies.
+
+The next broadcast with other octets, or the same after 10 seconds, reaches
+it. This was tested between BBMDs of this library on a simulated network; the
+independent stacks were run as clients of the BBMD, not as its peers.
+
+**What is left.** A cycle that began with a forged peer address, or with a copy
+under way for longer than 10 seconds, and takes 1.25 seconds or more for one
+turn is not ended, only limited to that rate; a cycle that passes no BBMD of this library
+is not affected; more than 4,096 other broadcasts in 10 seconds can suspend
+the limit while they last. See [SECURITY.md](../SECURITY.md) for how to refuse
+registrations. A replacement that sends every copy as J.4.5 says is planned
+([PLAN.md](../PLAN.md)).
 
 ## BACnet/SC (`sc`)
 

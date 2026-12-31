@@ -147,7 +147,7 @@ func testSubscribeCOVPropertyMultiple(t *testing.T) {
 	h.expectType(apdu.TypeReject)
 
 	// Deleting the object ends a subscription that has nothing left.
-	h.s.cov.objectRemoved(av1)
+	h.s.cov.objectRemoved(av1, h.av)
 	if h.s.cov.count() != 0 {
 		t.Fatal("subscription kept after its object was removed")
 	}

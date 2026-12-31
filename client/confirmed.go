@@ -18,13 +18,26 @@ import (
 )
 
 // wrapOutcomeUnknown marks side-effecting confirmed services whose request may
-// have executed remotely when no definitive response was observed after send.
+// have executed remotely when no definitive response (an acknowledgement, an
+// Error or a Reject) was observed after send.
 func wrapOutcomeUnknown(serviceChoice uint8, cause error) error {
 	p, ok := ConfirmedServicePolicyFor(serviceChoice)
 	if !ok || !p.OutcomeUnknownAfterSend {
 		return cause
 	}
 	return &bacnet.OutcomeUnknownError{Operation: p.Name, Cause: cause}
+}
+
+// unusableAnswer is the error for a positive answer to service choice that
+// the client cannot use (another type of acknowledgement, content that does
+// not decode), nil for a nil cause. The device said that it carried the
+// request out, so for a state-changing service this is no refusal: the
+// outcome is unknown.
+func unusableAnswer(serviceChoice uint8, cause error) error {
+	if cause == nil {
+		return nil
+	}
+	return wrapOutcomeUnknown(serviceChoice, cause)
 }
 
 // Target identifies a remote BACnet device for confirmed requests.
@@ -100,6 +113,13 @@ func (c *Client) confirmedRequestOpts(ctx context.Context, target Target, servic
 	if err := c.allowSend(OutboundRequest{Confirmed: true, Service: serviceChoice, Destination: target.Endpoint, Address: target.Address}); err != nil {
 		return apdu.PDU{}, err
 	}
+	// Every confirmed request passes here, the raw ones too. A service
+	// without a registry entry has no class.
+	if p, ok := ConfirmedServicePolicyFor(serviceChoice); ok {
+		if err := c.checkPolicyClass(p); err != nil {
+			return apdu.PDU{}, err
+		}
+	}
 	// MaxAPDU in the confirmed-request header advertises *local* receive capacity.
 	localMax, err := c.advertisedMaxAPDU()
 	if err != nil {
@@ -129,6 +149,11 @@ func (c *Client) confirmedRequestOpts(ctx context.Context, target Target, servic
 		}
 	}
 
+	// Nothing was sent for a context that ended before the call, so that its
+	// error is no unknown outcome and no invoke ID is held back.
+	if err := ctx.Err(); err != nil {
+		return apdu.PDU{}, err
+	}
 	id, err := c.allocateInvokeID(ctx)
 	if err != nil {
 		return apdu.PDU{}, err
@@ -150,6 +175,7 @@ func (c *Client) confirmedRequestOpts(ctx context.Context, target Target, servic
 	tx := &pendingTx{
 		invokeID:    id,
 		service:     serviceChoice,
+		opts:        opts,
 		address:     target.Address,
 		origin:      target.Origin,
 		immediate:   target.Endpoint,
@@ -157,15 +183,10 @@ func (c *Client) confirmedRequestOpts(ctx context.Context, target Target, servic
 		result:      make(chan txResult, 1),
 		timer:       timer,
 		phase:       txAwaitingInitial,
+		ended:       make(chan struct{}),
 	}
 	c.tx.register(tx)
-	defer func() {
-		timer.Stop()
-		c.seg.remove(id)
-		if c.seg.send != nil {
-			c.seg.send.unregister(id)
-		}
-	}()
+	defer timer.Stop()
 
 	if needSegments {
 		segments, segErr := buildConfirmedSegments(req, int(remoteMax), c.cfg.segmentSendWindow)
@@ -175,7 +196,7 @@ func (c *Client) confirmedRequestOpts(ctx context.Context, target Target, servic
 				RemoteMax:             int(remoteMax),
 				SegmentationSupported: true,
 			}
-			if c.finishTx(id, txResult{err: tooLarge}, 0) {
+			if c.finishTx(tx, txResult{err: tooLarge}, 0) {
 				return apdu.PDU{}, tooLarge
 			}
 			res := <-tx.result
@@ -187,7 +208,7 @@ func (c *Client) confirmedRequestOpts(ctx context.Context, target Target, servic
 				RemoteMax:             int(remoteMax),
 				SegmentationSupported: true,
 			}
-			if c.finishTx(id, txResult{err: tooLarge}, 0) {
+			if c.finishTx(tx, txResult{err: tooLarge}, 0) {
 				return apdu.PDU{}, tooLarge
 			}
 			res := <-tx.result
@@ -198,14 +219,14 @@ func (c *Client) confirmedRequestOpts(ctx context.Context, target Target, servic
 			return res.pdu, res.err
 		}
 		ackCh := c.seg.send.register(tx)
-		if err := c.sendConfirmedSegments(ctx, target, tx, serviceChoice, segments, ackCh); err != nil {
-			if c.finishTx(id, txResult{err: err}, c.cfg.apduTimeout) {
+		defer c.seg.send.unregister(tx)
+		if err := c.sendConfirmedSegments(ctx, target, tx, segments, ackCh); err != nil {
+			if c.finishTx(tx, txResult{err: err}, c.cfg.apduTimeout) {
 				return apdu.PDU{}, err
 			}
 			res := <-tx.result
 			return res.pdu, res.err
 		}
-		c.seg.send.unregister(id)
 		if !c.tx.enterAwaitingResponse(id, c.cfg.apduTimeout) {
 			res := <-tx.result
 			return res.pdu, res.err
@@ -213,11 +234,16 @@ func (c *Client) confirmedRequestOpts(ctx context.Context, target Target, servic
 	} else {
 		encoded := apdu.AppendConfirmedRequest(nil, req)
 		tx.encodedAPDU = append([]byte(nil), encoded...)
-		// Mark before Send: a transport error does not prove non-delivery.
-		tx.sent.Store(true)
+		if !c.maySend(tx, true) {
+			if c.finishTx(tx, txResult{err: bacnet.ErrClosed}, 0) {
+				return apdu.PDU{}, bacnet.ErrClosed
+			}
+			res := <-tx.result
+			return res.pdu, res.err
+		}
 		if err := c.sendAPDU(ctx, target.Endpoint, false, target.Address, true, encoded); err != nil {
-			err = opts.maybeUnknown(serviceChoice, err, true)
-			if c.finishTx(id, txResult{err: err}, 0) {
+			err = tx.failure(err)
+			if c.finishTx(tx, txResult{err: err}, c.cfg.apduTimeout) {
 				return apdu.PDU{}, err
 			}
 			res := <-tx.result
@@ -228,15 +254,15 @@ func (c *Client) confirmedRequestOpts(ctx context.Context, target Target, servic
 	for {
 		select {
 		case <-ctx.Done():
-			cause := opts.maybeUnknown(serviceChoice, ctx.Err(), tx.sent.Load())
-			if c.finishTx(id, txResult{err: cause}, c.cfg.apduTimeout) {
+			cause := tx.failure(ctx.Err())
+			if c.finishTx(tx, txResult{err: cause}, c.cfg.apduTimeout) {
 				return apdu.PDU{}, cause
 			}
 			res := <-tx.result
 			return res.pdu, res.err
 		case <-c.closeCh:
-			cause := opts.maybeUnknown(serviceChoice, bacnet.ErrClosed, tx.sent.Load())
-			if c.finishTx(id, txResult{err: cause}, 0) {
+			cause := tx.failure(bacnet.ErrClosed)
+			if c.finishTx(tx, txResult{err: cause}, 0) {
 				return apdu.PDU{}, cause
 			}
 			res := <-tx.result
@@ -264,8 +290,8 @@ func (c *Client) confirmedRequestOpts(ctx context.Context, target Target, servic
 				timer.Reset(c.cfg.apduTimeout)
 				continue
 			default: // timeoutFail
-				err := opts.maybeUnknown(serviceChoice, bacnet.ErrTimeout, tx.sent.Load())
-				if c.finishTx(id, txResult{err: err}, c.cfg.apduTimeout) {
+				err := tx.failure(bacnet.ErrTimeout)
+				if c.finishTx(tx, txResult{err: err}, c.cfg.apduTimeout) {
 					return apdu.PDU{}, err
 				}
 				res := <-tx.result
@@ -277,15 +303,36 @@ func (c *Client) confirmedRequestOpts(ctx context.Context, target Target, servic
 	}
 }
 
+// maySend marks an APDU of tx as sent (markSent), before Send because a
+// transport error does not prove non-delivery. It reports false, and nothing
+// may be sent, once the transaction ended, and for the first APDU once the
+// client is closed: Close marks the client closed before it
+// asks which transactions were sent (abortAll), so either Close finds the
+// mark or this finds the client closed, and no request goes out that Close
+// reported as not sent. The reverse can happen: a request that Close kept from
+// being sent may be reported as an unknown outcome.
+func (c *Client) maySend(tx *pendingTx, last bool) bool {
+	first := !tx.sent.Load()
+	return c.tx.markSent(tx, last) && (!first || !c.isClosed())
+}
+
 // finishTx completes the transaction and clears segmentation state when this
 // caller wins. Returns whether this caller published the terminal outcome.
-func (c *Client) finishTx(invokeID uint8, res txResult, quarantine time.Duration) bool {
-	won := c.tx.complete(invokeID, res, quarantine)
-	c.seg.remove(invokeID)
-	if c.seg.send != nil {
-		c.seg.send.unregister(invokeID)
+// It ends tx only, not a later transaction with the same invoke ID.
+func (c *Client) finishTx(tx *pendingTx, res txResult, quarantine time.Duration) bool {
+	won := c.tx.complete(tx, res, quarantine)
+	if won {
+		c.seg.remove(tx.invokeID)
 	}
 	return won
+}
+
+// failTx ends the transaction for a local cause found outside the requesting
+// goroutine.
+func (c *Client) failTx(invokeID uint8, cause error, quarantine time.Duration) {
+	if tx := c.tx.lookup(invokeID); tx != nil {
+		c.finishTx(tx, txResult{err: cause, failed: true}, quarantine)
+	}
 }
 
 func (c *Client) resolveRemoteMaxAPDU(target Target) uint16 {
@@ -327,7 +374,7 @@ func (c *Client) handleConfirmedResponse(pdu apdu.PDU, src packetSource) {
 		if pdu.ComplexACK.SegmentedMessage {
 			full, done, segErr := c.seg.accept(pdu.ComplexACK, src, c)
 			if segErr != nil {
-				c.finishTx(pdu.ComplexACK.InvokeID, txResult{err: segErr}, c.cfg.apduTimeout)
+				c.failTx(pdu.ComplexACK.InvokeID, segErr, c.cfg.apduTimeout)
 				return
 			}
 			if !done {
@@ -376,6 +423,17 @@ func (c *Client) handleConfirmedResponse(pdu apdu.PDU, src packetSource) {
 		}
 	}
 
+	if res, ok := c.answerResult(tx, pdu, src, svc); ok {
+		c.finishTx(tx, res, c.cfg.apduTimeout)
+	}
+}
+
+// answerResult is what an answer to tx with the service choice svc means. The
+// request can go out until finishTx has ended tx, so that nothing here
+// decides whether its outcome is unknown (complete does).
+func (c *Client) answerResult(tx *pendingTx, pdu apdu.PDU, src packetSource, svc uint8) (txResult, bool) {
+	invokeID := tx.invokeID
+	res := txResult{pdu: pdu, src: src}
 	var err error
 	switch pdu.Type {
 	case apdu.TypeError:
@@ -403,12 +461,21 @@ func (c *Client) handleConfirmedResponse(pdu apdu.PDU, src packetSource) {
 	case apdu.TypeReject:
 		err = &bacnet.RejectError{InvokeID: invokeID, Reason: pdu.Reject.Reason}
 	case apdu.TypeAbort:
+		res.aborted = true
 		err = &bacnet.AbortError{InvokeID: invokeID, Server: pdu.Abort.Server, Reason: pdu.Abort.Reason}
 	case apdu.TypeSimpleACK, apdu.TypeComplexACK:
+		if !tx.allSent.Load() {
+			// An acknowledgement of a request the device does not have in
+			// full: no success, and no refusal either. What was sent is
+			// looked up as the transaction ends.
+			err = fmt.Errorf("%w: acknowledged before the last segment was sent", bacnet.ErrProtocolViolation)
+			res.failed = true
+		}
 	default:
-		return
+		return txResult{}, false
 	}
-	c.finishTx(invokeID, txResult{pdu: pdu, src: src, err: err}, c.cfg.apduTimeout)
+	res.err = err
+	return res, true
 }
 
 // handleConfirmedIndication answers confirmed requests addressed to the

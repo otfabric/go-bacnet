@@ -340,3 +340,20 @@ func testBVLCWithoutBBMD(t *testing.T) {
 		t.Fatalf("remote I-Am: %+v", got)
 	}
 }
+
+// A malformed confirmed request that arrived as a broadcast is not
+// answered, as a well-formed one is not: neither the node that sent the
+// datagram nor the origin a Forwarded-NPDU names gets a Reject.
+func TestMalformedBroadcastConfirmedRequestNotAnswered(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t)
+		bad := []byte{0x00, 0x0F, 1, apdu.ServiceReadProperty} // an undefined maximum APDU size
+		h.injectFrom(clientEP, bvlc.FunctionOriginalUnicastNPDU, npdu.NPDU{Version: npdu.Version1, APDU: bad})
+		h.expectReject(bacnet.RejectReasonInvalidTag)
+		h.injectFrom(clientEP, bvlc.FunctionOriginalBroadcastNPDU, npdu.NPDU{Version: npdu.Version1, APDU: bad})
+		h.silent(time.Second)
+		raw := mustEncode(t)(npdu.Append(nil, npdu.NPDU{Version: npdu.Version1, APDU: bad}))
+		h.injectBVLC(sourceEP(9, 47808), bvlc.Message{Function: bvlc.FunctionForwardedNPDU, OriginIP: clientEP.Addr.Addr().As4(), OriginPort: clientEP.Addr.Port(), Payload: raw})
+		h.silent(time.Second)
+	})
+}

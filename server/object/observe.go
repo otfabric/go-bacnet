@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/internal/guard"
 )
 
@@ -66,6 +67,19 @@ func (d *Device) ChangesDropped() uint64 { return d.dropped.Load() }
 // changeSink is what the server's Runtime implements to learn of a change
 // at once, on the goroutine that made it. It never blocks.
 type changeSink interface{ Changed(c Change) }
+
+// removalSink is what the server's Runtime implements to learn at once of an
+// object that left the Device.
+type removalSink interface {
+	ObjectRemoved(id bacnet.ObjectIdentifier, o Object)
+}
+
+// detachUser is what the server's Runtime implements to be given detach
+// when the Device is bound: Detach for one object, not for whichever has
+// the identifier.
+type detachUser interface {
+	UseDetach(detach func(id bacnet.ObjectIdentifier, want Object) (Object, error))
+}
 
 // failureSink is what the server's Runtime implements to report a function
 // of Observe that did not return normally.

@@ -8,7 +8,7 @@ import "github.com/otfabric/go-bacnet/bbmd"
 
 Package bbmd is a BACnet/IP Broadcast Management Device (ASHRAE 135 Annex J.4, J.5) for a server that shares its UDP endpoint with it. It keeps the Broadcast Distribution Table and the Foreign Device Table, answers the BVLL table and registration messages, and forwards broadcasts between the local subnet, its peer BBMDs and the registered foreign devices.
 
-Where the annex leaves room the behaviour follows bacnet-stack (src/bacnet/basic/bbmd/h\_bbmd.c at the interop pin): the BDT is configured locally and Write-Broadcast-Distribution-Table is refused (J.4.4.2 for Protocol\_Revision 17 and later), a registration lives for its Time-to-Live plus a 30 second grace period, and a Forwarded-NPDU from a peer whose BDT mask is all ones (one-hop distribution) is rebroadcast on the local subnet. A Forwarded-NPDU from a node that is not a BDT peer is delivered to the local device only, a BDT peer cannot register as a foreign device, and packets from a node that is not an IPv4 endpoint are ignored.
+Where the annex leaves room the behaviour follows bacnet-stack (src/bacnet/basic/bbmd/h\_bbmd.c at the interop pin): the BDT is configured locally and Write-Broadcast-Distribution-Table is refused (J.4.4.2 for Protocol\_Revision 17 and later), a registration lives for its Time-to-Live plus a 30 second grace period, and a Forwarded-NPDU from a peer whose BDT mask is all ones (two-hop distribution) is rebroadcast on the local subnet. A Forwarded-NPDU from a node that is not a BDT peer is delivered to the local device only, a BDT peer cannot register as a foreign device, neither can a broadcast address at which the BBMD or a peer receives broadcasts (as far as the masks of the BDT tell it), and packets from a node that is not an IPv4 endpoint are ignored.
 
 A BBMD is used through server.WithBBMD; it holds no goroutines and needs no Close. Its time is the system clock (time.Now): a registration ends at a wall-clock instant measured on the monotonic clock.
 
@@ -27,10 +27,12 @@ GracePeriod is added to a foreign device's Time-to-Live (Annex J.5.2.3).
 ```go
 var (
 	ErrRegistrationsRejected = errors.New("bbmd: registrations rejected (RejectRegistrations)")
-	ErrPeerRegistration      = errors.New("bbmd: a BDT peer or the BBMD itself cannot register")
-	ErrTableFull             = errors.New("bbmd: foreign device table full")
-	ErrNotRegistered         = errors.New("bbmd: not a registered foreign device")
-	ErrConfirmedBroadcast    = errors.New("bbmd: a confirmed request is not distributed")
+	// ErrPeerRegistration: the address is that of a BDT peer or of the
+	// BBMD itself, or a broadcast address that reaches one of them.
+	ErrPeerRegistration   = errors.New("bbmd: a BDT peer, the BBMD itself or a broadcast address that reaches one of them cannot register")
+	ErrTableFull          = errors.New("bbmd: foreign device table full")
+	ErrNotRegistered      = errors.New("bbmd: not a registered foreign device")
+	ErrConfirmedBroadcast = errors.New("bbmd: a confirmed request is not distributed")
 )
 ```
 
@@ -48,6 +50,8 @@ ErrInvalidConfig reports an unusable configuration.
 
 ```go
 type BBMD struct {
+
+	// paths ends cycles of BBMDs (path.go).
 
 	// gone holds the registrations fdtLocked found expired, until report
 	// passes them to Observe outside the lock.

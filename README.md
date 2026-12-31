@@ -183,8 +183,9 @@ logging, a complete server) are compiled as part of the test suite: see
   with standard names; ReadPropertyMultiple reports per-property errors inside
   its results. [ERRORS.md](ERRORS.md) has the whole taxonomy.
 - **Dangerous services are opt-in.** DeviceCommunicationControl,
-  ReinitializeDevice and Write-BDT fail locally unless enabled with
-  `WithDeviceManagementEnabled` / `WithNetworkManagementEnabled`.
+  ReinitializeDevice, Write-BDT and Delete-FDT fail locally unless enabled with
+  `WithDeviceManagementEnabled` / `WithNetworkManagementEnabled`, the first
+  two through the raw `InvokeConfirmed` too.
 - **Silent by default.** No logging unless you pass `WithLogger`
   ([OBSERVABILITY.md](OBSERVABILITY.md)).
 - **The server answers what its objects hold.** `server.New` takes a

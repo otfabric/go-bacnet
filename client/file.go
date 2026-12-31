@@ -42,7 +42,8 @@ func (c *Client) AtomicWriteFile(ctx context.Context, target Target, req service
 		return service.AtomicWriteFileACK{}, err
 	}
 	if pdu.Type != apdu.TypeComplexACK || pdu.ComplexACK == nil {
-		return service.AtomicWriteFileACK{}, bacnet.ErrProtocolViolation
+		return service.AtomicWriteFileACK{}, unusableAnswer(apdu.ServiceAtomicWriteFile, bacnet.ErrProtocolViolation)
 	}
-	return service.DecodeAtomicWriteFileACK(pdu.ComplexACK.Payload, c.limits)
+	ack, err := service.DecodeAtomicWriteFileACK(pdu.ComplexACK.Payload, c.limits)
+	return ack, unusableAnswer(apdu.ServiceAtomicWriteFile, err)
 }

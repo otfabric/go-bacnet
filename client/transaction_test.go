@@ -18,10 +18,10 @@ func TestCompleteWinnerOnly(t *testing.T) {
 	}
 	m.register(tx)
 
-	if !m.complete(7, txResult{err: nil}, time.Second) {
+	if !m.complete(tx, txResult{err: nil}, time.Second) {
 		t.Fatal("first complete should win")
 	}
-	if m.complete(7, txResult{err: bacnet.ErrTimeout}, time.Second) {
+	if m.complete(tx, txResult{err: bacnet.ErrTimeout}, time.Second) {
 		t.Fatal("second complete must lose")
 	}
 	res := <-tx.result

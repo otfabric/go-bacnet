@@ -73,7 +73,7 @@ func (c *Client) SubscribeCOVPropertyMultiple(ctx context.Context, target Target
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceSubscribeCOVPropertyMultiple, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }

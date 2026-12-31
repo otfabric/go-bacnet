@@ -16,7 +16,13 @@ import (
 type RetransmitPolicy int
 
 const (
+	// RetransmitEnabled repeats an unanswered request after each APDU
+	// timeout, as often as WithTransactionOptions says, if the service is
+	// safe to repeat (ConfirmedServicePolicy.RetransmitSafe). It is the zero
+	// value and cannot be told from a policy left out, so InvokeConfirmed
+	// never repeats another request for it.
 	RetransmitEnabled RetransmitPolicy = iota
+	// RetransmitDisabled sends the request once.
 	RetransmitDisabled
 )
 
@@ -41,6 +47,7 @@ const (
 type pendingTx struct {
 	invokeID    uint8
 	service     uint8
+	opts        confirmedOpts
 	address     bacnet.Address
 	origin      bip.Endpoint
 	immediate   bip.Endpoint
@@ -52,14 +59,30 @@ type pendingTx struct {
 		Reset(d time.Duration) bool
 	}
 	// sent is set by the requesting goroutine and read by Close (abortAll).
-	sent  atomic.Bool
+	sent atomic.Bool
+	// allSent is set once the last APDU of the request was handed to Send.
+	allSent atomic.Bool
+	// ended is closed when the transaction ends (complete, abortAll).
+	ended chan struct{}
 	phase txPhase
+}
+
+// failure is what a request that ends for a local cause (timeout,
+// cancellation, Close, a failed send or an unusable segment) returns: once it
+// was sent, the outcome of a side-effecting request is unknown.
+func (tx *pendingTx) failure(cause error) error {
+	return tx.opts.maybeUnknown(tx.service, cause, tx.sent.Load())
 }
 
 type txResult struct {
 	pdu apdu.PDU
 	src packetSource
 	err error
+	// failed: err is a failure found outside the requesting goroutine;
+	// aborted: err is the device's Abort. Whether the outcome is unknown then
+	// depends on what was sent, which complete looks up as it ends the
+	// transaction.
+	failed, aborted bool
 }
 
 type txManager struct {
@@ -119,16 +142,41 @@ func (m *txManager) register(tx *pendingTx) {
 	m.mu.Unlock()
 }
 
+// markSent records that an APDU of tx is about to be sent, last for the one
+// that completes the request. It reports false, and nothing may be sent, when
+// the transaction has ended: under the lock of complete, so that a request
+// goes out neither after its caller was told how it ended nor unnoticed by
+// that answer.
+func (m *txManager) markSent(tx *pendingTx, last bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.inUse[tx.invokeID] != tx {
+		return false
+	}
+	tx.sent.Store(true)
+	if last {
+		tx.allSent.Store(true)
+	}
+	return true
+}
+
 // complete publishes a terminal outcome if this caller wins the race.
 // Returns true when this call removed the pending transaction.
 // Losers must consume the already-published result from the transaction channel.
-func (m *txManager) complete(invokeID uint8, res txResult, quarantine time.Duration) bool {
+// A later transaction with the same invoke ID is not ended.
+func (m *txManager) complete(tx *pendingTx, res txResult, quarantine time.Duration) bool {
 	m.mu.Lock()
-	tx, ok := m.inUse[invokeID]
+	ok := m.inUse[tx.invokeID] == tx
 	if ok {
-		delete(m.inUse, invokeID)
+		delete(m.inUse, tx.invokeID)
 		if quarantine > 0 {
-			m.quarantine[invokeID] = m.clockNow().Add(quarantine)
+			m.quarantine[tx.invokeID] = m.clockNow().Add(quarantine)
+		}
+		// A device aborts also after it carried the request out, in full or in
+		// part, and no reason says that it did not. Before the last segment
+		// was sent it had nothing to carry out.
+		if res.failed || res.aborted && tx.allSent.Load() {
+			res.err = tx.failure(res.err)
 		}
 	}
 	m.mu.Unlock()
@@ -142,7 +190,16 @@ func (m *txManager) complete(invokeID uint8, res txResult, quarantine time.Durat
 	case tx.result <- res:
 	default:
 	}
+	tx.end()
 	return true
+}
+
+// end tells the segment sender that the transaction ended. Whoever takes tx
+// out of inUse calls it, once.
+func (tx *pendingTx) end() {
+	if tx.ended != nil {
+		close(tx.ended)
+	}
 }
 
 // enterSegmented stops the APDU timer and disables retransmission for the
@@ -259,13 +316,10 @@ func (m *txManager) abortAll(err error) {
 		if tx.timer != nil {
 			tx.timer.Stop()
 		}
-		resErr := err
-		if tx.sent.Load() {
-			resErr = wrapOutcomeUnknown(tx.service, err)
-		}
 		select {
-		case tx.result <- txResult{err: resErr}:
+		case tx.result <- txResult{err: tx.failure(err)}:
 		default:
 		}
+		tx.end()
 	}
 }

@@ -212,6 +212,14 @@ func (l *Lane) Discard() int {
 	return n
 }
 
+// Undelivered counts as dropped an entry that Run took and whose code the
+// owner did not start.
+func (l *Lane) Undelivered() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.dropped++
+}
+
 // Dropped returns how many entries the Lane dropped in all.
 func (l *Lane) Dropped() uint64 {
 	l.mu.Lock()

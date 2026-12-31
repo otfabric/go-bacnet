@@ -195,6 +195,101 @@ func TestHubDuplicates(t *testing.T) {
 	})
 }
 
+// What a connection sends after a new one of the same device replaced it is
+// not forwarded, although it stays open until it answers the hub's
+// Disconnect-Request: its VMAC is free by then, and may
+// be another connection's.
+func TestHubReplacedConnectionDoesNotForward(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// again is the VMAC the device connects with again, holder the
+		// connection that then has its first VMAC.
+		again  VMAC
+		holder func(t *testing.T, l *pipeListener, p pki, a2 nodeEnd) nodeEnd
+	}{
+		{"VMAC taken by another device", vmacC, func(t *testing.T, l *pipeListener, p pki, _ nodeEnd) nodeEnd {
+			return mustJoin(t, l, p, vmacA, uuidN(4))
+		}},
+		{"VMAC kept by the device", vmacA, func(_ *testing.T, _ *pipeListener, _ pki, a2 nodeEnd) nodeEnd { return a2 }},
+		{"VMAC free", vmacC, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newPKI(t)
+				l := newPipeListener()
+				var f facts
+				h := mustHub(t, hubConfig(p, l, &f))
+				defer func() { _ = h.Close() }() // after a failure too: the bubble ends
+				a1 := mustJoin(t, l, p, vmacA, uuidN(1))
+				b := mustJoin(t, l, p, vmacB, uuidN(2))
+				a2 := mustJoin(t, l, p, tc.again, uuidN(1))
+				req := read(t, a1.c)
+				if req.Function != bvlcsc.FunctionDisconnectRequest {
+					t.Fatalf("got %v", req.Function)
+				}
+				ends := []nodeEnd{b, a2}
+				sender := a2
+				if tc.holder != nil {
+					if sender = tc.holder(t, l, p, a2); sender.c != a2.c {
+						ends = append(ends, sender)
+					}
+				}
+				start := time.Now()
+				for i, dest := range []bvlcsc.VMAC{bvlcsc.VMAC(vmacB), bvlcsc.BroadcastVMAC} {
+					write(t, a1.c, bvlcsc.Message{Function: bvlcsc.FunctionEncapsulatedNPDU, MessageID: 0x101 + uint16(i),
+						HasDest: true, Dest: dest, Payload: npdu})
+				}
+				synctest.Wait()
+				write(t, sender.c, bvlcsc.Message{Function: bvlcsc.FunctionEncapsulatedNPDU, MessageID: 0x200,
+					HasDest: true, Dest: bvlcsc.VMAC(vmacB), Payload: npdu})
+				if m := read(t, b.c); m.MessageID != 0x200 || VMAC(m.Origin) != sender.vmac {
+					t.Errorf("got message 0x%X of %s, want 0x200 of %s", m.MessageID, VMAC(m.Origin), sender.vmac)
+				}
+				// It still ends on its Disconnect-ACK.
+				write(t, a1.c, bvlcsc.Message{Function: bvlcsc.FunctionDisconnectACK, MessageID: req.MessageID})
+				<-a1.c.Closed()
+				synctest.Wait()
+				if d := time.Since(start); d >= DefaultDisconnectWait || !f.has(FactClosed, ErrReplaced) {
+					t.Errorf("after %v: closed %+v", d, f.of(FactClosed))
+				}
+				closeHub(t, h, ends...)
+			})
+		})
+	}
+}
+
+// Close during the disconnection of a replaced connection leaves that
+// disconnection as it is: one Disconnect-Request, and the reason stays
+// ErrReplaced.
+func TestHubCloseWhileReplacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPKI(t)
+		l := newPipeListener()
+		var f facts
+		h := mustHub(t, hubConfig(p, l, &f))
+		defer func() { _ = h.Close() }() // after a failure too: the bubble ends
+		a1 := mustJoin(t, l, p, vmacA, uuidN(1))
+		a2 := mustJoin(t, l, p, vmacA, uuidN(1))
+		req := read(t, a1.c)
+		if req.Function != bvlcsc.FunctionDisconnectRequest {
+			t.Fatalf("got %v", req.Function)
+		}
+		closed := make(chan struct{})
+		go func() { _ = h.Close(); close(closed) }()
+		synctest.Wait()
+		write(t, a1.c, bvlcsc.Message{Function: bvlcsc.FunctionDisconnectACK, MessageID: req.MessageID})
+		if b, err := a1.c.ReadMessage(context.Background()); err == nil {
+			t.Errorf("a further message on the replaced connection: % X", b)
+		}
+		req = read(t, a2.c)
+		write(t, a2.c, bvlcsc.Message{Function: bvlcsc.FunctionDisconnectACK, MessageID: req.MessageID})
+		<-closed
+		if !f.has(FactClosed, ErrReplaced) {
+			t.Errorf("closed %+v", f.of(FactClosed))
+		}
+	})
+}
+
 func TestHubAdmission(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newPKI(t)

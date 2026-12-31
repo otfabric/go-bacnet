@@ -278,11 +278,14 @@ func WithDiagnosticFunc(fn func(Diagnostic)) Option { return func(c *config) { c
 // workers to other sources; its other requests wait. Once half of the
 // queue is taken, they take at most an eighth of its places (at least
 // one), so that one source fills half of it at most and the rest holds
-// four more sources' shares. The workers take the requests of the source
-// with the fewest running first, and the sources in turn. A confirmed
-// request that finds the queue full, or its source's share of it taken,
-// is answered with Abort (out-of-resources); an unconfirmed one is
-// dropped.
+// four more sources' shares. A request that an idle worker takes at once
+// needs no place, nor does the first request that waits behind those of its
+// source while a worker is idle; the others of a source whose requests run
+// on all the workers it may have do. The workers take the
+// requests of the source with the fewest running first, and the sources in
+// turn. A confirmed request that finds the queue full, or its source's
+// share of it taken, is answered with Abort (out-of-resources); an
+// unconfirmed one is dropped.
 func WithWorkers(workers, queue int) Option {
 	return func(c *config) {
 		if workers < 1 || queue < 0 {
@@ -388,7 +391,11 @@ type RecipientLimits struct {
 	// PendingPerDestination bounds the server's confirmed requests that
 	// wait for an answer from one destination (default 8). Beyond it a
 	// confirmed COV notification waits its turn and a confirmed event
-	// notification is dropped with an "event" diagnostic.
+	// notification is dropped with an "event" diagnostic. Whatever it is,
+	// COV notifications to all destinations hold at most 224 of the
+	// server's 256 invoke IDs, and wait for one beyond that, so that
+	// recipients that do not answer them leave some to event
+	// notifications.
 	PendingPerDestination int
 	// Addresses bounds the device address cache (default 256): the event
 	// recipients whose I-Am the server keeps, and the Who-Is requests for

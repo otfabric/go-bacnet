@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -107,7 +108,9 @@ func TestAdvancedSimpleACKProtocolViolations(t *testing.T) {
 			go func() { errCh <- tc.start(env, context.Background()) }()
 			invokeID, _ := waitConfirmedInvokeID(t, env.ClientTr, time.Second)
 			injectComplexACK(t, env, invokeID, tc.choice, nil)
-			if err := <-errCh; err != bacnet.ErrProtocolViolation {
+			// A positive answer is no refusal: the outcome is unknown.
+			err := <-errCh
+			if _, unknown := errors.AsType[*bacnet.OutcomeUnknownError](err); !unknown || !errors.Is(err, bacnet.ErrProtocolViolation) {
 				t.Fatalf("got %v", err)
 			}
 		})

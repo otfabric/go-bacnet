@@ -21,7 +21,7 @@ func (c *Client) LifeSafetyOperation(ctx context.Context, target Target, req ser
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceLifeSafetyOperation, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }
@@ -37,9 +37,10 @@ func (c *Client) VTOpen(ctx context.Context, target Target, req service.VTOpenRe
 		return service.VTOpenACK{}, err
 	}
 	if pdu.Type != apdu.TypeComplexACK || pdu.ComplexACK == nil {
-		return service.VTOpenACK{}, bacnet.ErrProtocolViolation
+		return service.VTOpenACK{}, unusableAnswer(apdu.ServiceVTOpen, bacnet.ErrProtocolViolation)
 	}
-	return service.DecodeVTOpenACK(pdu.ComplexACK.Payload, c.limits)
+	ack, err := service.DecodeVTOpenACK(pdu.ComplexACK.Payload, c.limits)
+	return ack, unusableAnswer(apdu.ServiceVTOpen, err)
 }
 
 // VTClose performs VT-Close.
@@ -53,7 +54,7 @@ func (c *Client) VTClose(ctx context.Context, target Target, req service.VTClose
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceVTClose, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }
@@ -71,7 +72,8 @@ func (c *Client) VTData(ctx context.Context, target Target, req service.VTDataRe
 		return service.VTDataACK{}, err
 	}
 	if pdu.Type != apdu.TypeComplexACK || pdu.ComplexACK == nil {
-		return service.VTDataACK{}, bacnet.ErrProtocolViolation
+		return service.VTDataACK{}, unusableAnswer(apdu.ServiceVTData, bacnet.ErrProtocolViolation)
 	}
-	return service.DecodeVTDataACK(pdu.ComplexACK.Payload, c.limits)
+	ack, err := service.DecodeVTDataACK(pdu.ComplexACK.Payload, c.limits)
+	return ack, unusableAnswer(apdu.ServiceVTData, err)
 }

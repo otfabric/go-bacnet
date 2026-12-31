@@ -294,6 +294,11 @@ func (m *subscriptionManager) deliverMultiple(note *service.COVNotificationMulti
 	}
 }
 
+// closeAll ends every subscription with a Closed event. It waits for none:
+// a subscription's request may be inside the application's code (the
+// observer, the transport's Send), on a goroutine Close does not bound. What
+// that request does afterwards adds nothing to a closed stream (enqueue), and
+// a renewal loop is one of the client's goroutines, which Close waits for.
 func (m *subscriptionManager) closeAll() {
 	m.mu.Lock()
 	subs := make([]*subscription, 0, len(m.byID))
@@ -303,12 +308,9 @@ func (m *subscriptionManager) closeAll() {
 	m.byID = make(map[uint32]*subscription)
 	m.mu.Unlock()
 	for _, s := range subs {
-		s.closeOnce.Do(func() {
-			s.state.Store(uint32(SubscriptionClosed))
-			s.cancel()
-			<-s.done
-			s.publishClosed(bacnet.ErrClosed)
-		})
+		s.state.Store(uint32(SubscriptionClosed))
+		s.cancel()
+		s.publishClosed(bacnet.ErrClosed)
 	}
 }
 
@@ -361,7 +363,7 @@ func (c *Client) subscribeCOV(ctx context.Context, target Target, req service.Su
 		return err
 	}
 	if !req.Cancellation && pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceSubscribeCOV, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }
@@ -408,8 +410,7 @@ func (c *Client) startSubscription(ctx context.Context, target Target, s *subscr
 		c.subs.unregister(s.id)
 		cancel()
 		close(s.done)
-		// Close of the client may be ending this subscription at the same
-		// moment (it waits for done, then publishes Closed).
+		// Close of the client may have ended this subscription already.
 		s.mu.Lock()
 		if !s.closed {
 			s.closed = true
@@ -418,8 +419,9 @@ func (c *Client) startSubscription(ctx context.Context, target Target, s *subscr
 		s.mu.Unlock()
 		return nil, err
 	}
-	s.state.Store(uint32(SubscriptionActive))
-	s.send(SubscriptionEvent{State: SubscriptionActive})
+	if s.tryStoreState(SubscriptionActive) { // false: the client was closed
+		s.send(SubscriptionEvent{State: SubscriptionActive})
+	}
 
 	if !c.gr.Go(func() { s.renewLoop(subCtx) }) {
 		// Close has begun: the loop would have ended at once.
@@ -477,7 +479,7 @@ func (s *subscription) issue(ctx context.Context, cancellation bool) error {
 		return err
 	}
 	if !cancellation && pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(choice, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }

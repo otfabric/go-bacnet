@@ -126,12 +126,19 @@ func join(t testing.TB, l *pipeListener, p pki, vmac VMAC, uuid DeviceUUID) (nod
 // joinWith is join with the node's TLS configuration cfg.
 func joinWith(t testing.TB, l *pipeListener, cfg *tls.Config, vmac VMAC, uuid DeviceUUID) (nodeEnd, bvlcsc.Message) {
 	t.Helper()
+	return joinLimits(t, l, cfg, vmac, uuid, 1600, 1497)
+}
+
+// joinLimits is joinWith with the Max-BVLC-Length and Max-NPDU-Length of
+// the Connect-Request.
+func joinLimits(t testing.TB, l *pipeListener, cfg *tls.Config, vmac VMAC, uuid DeviceUUID, maxBVLC, maxNPDU uint16) (nodeEnd, bvlcsc.Message) {
+	t.Helper()
 	c, err := l.dial(cfg, SubprotocolHub)
 	if err != nil {
 		t.Fatal(err)
 	}
 	write(t, c, bvlcsc.Message{Function: bvlcsc.FunctionConnectRequest, MessageID: 0x7001,
-		Payload: bvlcsc.Connect{VMAC: bvlcsc.VMAC(vmac), DeviceUUID: uuid, MaxBVLCLength: 1600, MaxNPDULength: 1497}.Append(nil)})
+		Payload: bvlcsc.Connect{VMAC: bvlcsc.VMAC(vmac), DeviceUUID: uuid, MaxBVLCLength: maxBVLC, MaxNPDULength: maxNPDU}.Append(nil)})
 	return nodeEnd{c: c, vmac: vmac, uuid: uuid}, read(t, c)
 }
 

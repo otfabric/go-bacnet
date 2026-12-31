@@ -10,6 +10,8 @@ import (
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/apdu"
+	"github.com/otfabric/go-bacnet/bvlc"
+	"github.com/otfabric/go-bacnet/npdu"
 	"github.com/otfabric/go-bacnet/server/object"
 	"github.com/otfabric/go-bacnet/service"
 )
@@ -318,4 +320,68 @@ func testSegmentLongerThanMaxAPDU(t *testing.T) {
 	h = newHarness(t, WithDecodeLimits(strict))
 	h.inject(seg0)
 	h.quiet(50 * time.Millisecond)
+}
+
+// A SegmentACK and an Abort belong to a transaction between two nodes
+// (clause 5.4): one that arrives as a broadcast, where a Forwarded-NPDU
+// names the node it claims to come from, changes nothing in that node's
+// transaction.
+func TestBroadcastSegmentACKAndAbortIgnored(t *testing.T) {
+	sender := sourceEP(9, 47808)
+	forwarded := func(t *testing.T, h *harness, a []byte) {
+		t.Helper()
+		raw, err := npdu.Append(nil, npdu.NPDU{Version: npdu.Version1, APDU: a})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.injectBVLC(sender, bvlc.Message{Function: bvlc.FunctionForwardedNPDU, OriginIP: clientEP.Addr.Addr().As4(), OriginPort: clientEP.Addr.Port(), Payload: raw})
+		idle()
+	}
+	abort := apdu.AppendAbort(nil, apdu.AbortPDU{InvokeID: 1, Reason: bacnet.AbortReasonOther})
+	ack := apdu.AppendSegmentACK(nil, apdu.SegmentACK{InvokeID: 1, SequenceNumber: 0, ActualWindowSize: 3})
+	for _, tc := range []struct {
+		name string
+		bbmd bool
+		pdu  []byte
+	}{
+		{"Abort", false, abort}, {"SegmentACK", false, ack},
+		{"Abort, BBMD", true, abort}, {"SegmentACK, BBMD", true, ack},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inBubble(t, func(t *testing.T) {
+				var h *harness
+				if tc.bbmd {
+					h, _, _ = bbmdHarness(t)
+				} else {
+					h = newHarness(t)
+				}
+				h.request(apdu.ConfirmedRequest{SegmentedResponseAccepted: true, MaxAPDU: 0, InvokeID: 1, ServiceChoice: apdu.ServiceReadPropertyMultiple, Payload: readAll(t)})
+				if s := h.segment(); s.SequenceNumber != 0 {
+					t.Fatalf("first segment %d", s.SequenceNumber)
+				}
+				forwarded(t, h, tc.pdu)
+				h.nothingSent() // the requester acknowledged nothing yet
+				h.segmentACK(1, 0, 3, false)
+				idle()
+				if n := len(h.answersTo(clientEP)); n != 4 {
+					t.Fatalf("%d segments sent once the requester acknowledged the first, want 4", n)
+				}
+			})
+		})
+	}
+	t.Run("Abort of a reassembly", func(t *testing.T) {
+		inBubble(t, func(t *testing.T) {
+			h := newHarness(t)
+			p := writeOf(t, av1, 5)
+			seg := func(seq uint8, part []byte, more bool) {
+				h.request(apdu.ConfirmedRequest{SegmentedMessage: true, MoreFollows: more, MaxAPDU: 5, InvokeID: 1, SequenceNumber: seq, ProposedWindowSize: 1, ServiceChoice: apdu.ServiceWriteProperty, Payload: part})
+			}
+			seg(0, p[:4], true)
+			h.expectType(apdu.TypeSegmentACK)
+			forwarded(t, h, abort)
+			seg(1, p[4:], false)
+			h.expectType(apdu.TypeSegmentACK)
+			h.expectType(apdu.TypeSimpleACK)
+		})
+	})
 }

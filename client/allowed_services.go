@@ -78,7 +78,7 @@ type OutboundRequest struct {
 }
 
 // allowSend applies the allow-list of the request's kind. A refusal is
-// reported as a FactSendRefused, on the caller's goroutine, and returned.
+// reported as a FactSendRefused, before it is returned.
 func (c *Client) allowSend(r OutboundRequest) error {
 	set := c.cfg.allowedUnconfirmed
 	if r.Confirmed {
@@ -91,11 +91,8 @@ func (c *Client) allowSend(r OutboundRequest) error {
 	if p, ok := ConfirmedServicePolicyFor(r.Service); ok && r.Confirmed {
 		err = fmt.Errorf("%w: %s", ErrServiceNotAllowed, p.Name)
 	}
-	if fn := c.cfg.observer; fn != nil {
-		f := Fact{Kind: FactSendRefused, Outbound: r, Err: err}
-		if res := c.gr.Call(func() { fn(f) }); !res.Returned {
-			c.callbackFailed("observer", res)
-		}
+	if c.cfg.observer != nil {
+		c.observeRefusal(Fact{Kind: FactSendRefused, Outbound: r, Err: err})
 	}
 	return err
 }

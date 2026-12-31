@@ -638,3 +638,39 @@ func TestSingleWorkerServesSourcesInTurn(t *testing.T) {
 		}
 	})
 }
+
+// With a queue smaller than the workers that one source leaves idle, the
+// requests of that source past its running share do not have another
+// source's request refused while workers wait.
+func TestSmallQueueLeavesIdleWorkersToOthers(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		g := newGatedCode()
+		defer g.release()
+		burst, other := sourceEP(1, 47808), sourceEP(2, 47808)
+		h := newHarness(t, WithWorkers(4, 0), WithSourceWorkers(1),
+			WithTransactionOptions(3*time.Second, 3, 2*time.Second),
+			WithHooks(Hooks{BeforeWrite: func(ctx context.Context, _ bacnet.ObjectIdentifier, _ object.Write) error {
+				g.run(requestSource(ctx) == sourceOf(burst.Addr))
+				return nil
+			}}))
+		idle()
+		for i := range 4 {
+			h.confirmedFrom(burst, uint8(i), apdu.ServiceWriteProperty, writeOf(t, av1, 5))
+			idle()
+		}
+		h.confirmedFrom(other, 1, apdu.ServiceWriteProperty, writeOf(t, av1, 6))
+		idle()
+		if got := h.answersTo(other); len(got) != 1 || got[0].Type != apdu.TypeSimpleACK {
+			t.Fatalf("the other source got %+v while the burst runs, want a SimpleACK", got)
+		}
+		got := h.answersTo(burst)
+		for _, p := range got {
+			if p.Type != apdu.TypeAbort || p.Abort.Reason != bacnet.AbortReasonOutOfResources {
+				t.Fatalf("the burst got %+v, want Abort out-of-resources", p)
+			}
+		}
+		if len(got) != 2 {
+			t.Fatalf("%d of the burst's requests refused, want 2: one runs and one waits behind it", len(got))
+		}
+	})
+}

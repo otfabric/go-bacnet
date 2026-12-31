@@ -129,7 +129,7 @@ func (c *Client) AuthRequest(ctx context.Context, target Target, req service.Aut
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK && pdu.Type != apdu.TypeComplexACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceAuthRequest, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }

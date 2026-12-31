@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/apdu"
@@ -78,6 +79,8 @@ type peer struct {
 	source bacnet.Address
 	// broadcast reports that the request arrived as a broadcast.
 	broadcast bool
+	// heard is when the datagram arrived.
+	heard time.Time
 }
 
 // key is the transaction key of a confirmed request (clause 5.4: the
@@ -99,7 +102,7 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 		s.report(diag.KindBVLC, "discarded packet from a non-IPv4 node", map[string]any{"from": pkt.ImmediatePeer.Addr.String(), "function": int(msg.Function)})
 		return
 	}
-	p := peer{immediate: pkt.ImmediatePeer, origin: pkt.ImmediatePeer}
+	p := peer{immediate: pkt.ImmediatePeer, origin: pkt.ImmediatePeer, heard: s.clock.Now()}
 	switch msg.Function {
 	case bvlc.FunctionOriginalUnicastNPDU:
 	case bvlc.FunctionOriginalBroadcastNPDU, bvlc.FunctionForwardedNPDU, bvlc.FunctionDistributeBroadcastToNetwork:
@@ -209,8 +212,9 @@ func (s *Server) handleNPDU(payload []byte, p peer, onLink bool) {
 		}
 		s.malformed(r, err)
 		// A confirmed request whose header parsed is answered with a Reject
-		// so the requester does not retry into silence.
-		if len(n.APDU) >= 4 && n.APDU[0]&0xF0 == byte(apdu.TypeConfirmedRequest) && n.APDU[0]&0x08 == 0 {
+		// so the requester does not retry into silence; one that arrived as
+		// a broadcast is not, like a well-formed one (responder.confirmed).
+		if !p.broadcast && len(n.APDU) >= 4 && n.APDU[0]&0xF0 == byte(apdu.TypeConfirmedRequest) && n.APDU[0]&0x08 == 0 {
 			s.sendReject(p, n.APDU[2], bacnet.RejectReasonInvalidTag)
 		}
 		return

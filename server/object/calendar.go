@@ -174,9 +174,9 @@ func (c *Calendar) Evaluate(now time.Time) {
 // Poll implements Poller: Present_Value follows the server's clock.
 func (c *Calendar) Poll(_ context.Context, now time.Time, _ *Device) { c.Evaluate(now) }
 
-func (c *Calendar) listProperty(prop bacnet.PropertyReference) error {
+func (c *Calendar) listProperty(ctx context.Context, prop bacnet.PropertyReference) error {
 	if prop.Identifier != bacnet.PropertyDateList {
-		if _, err := c.ReadProperty(context.Background(), bacnet.PropertyReference{Identifier: prop.Identifier}); err != nil {
+		if _, err := c.ReadProperty(ctx, bacnet.PropertyReference{Identifier: prop.Identifier}); err != nil {
 			return err
 		}
 		return ErrPropertyIsNotAList
@@ -189,8 +189,8 @@ func (c *Calendar) listProperty(prop bacnet.PropertyReference) error {
 
 // AddListElements implements ListModifier for Date_List; an entry already
 // in the list is not added again (clause 15.1).
-func (c *Calendar) AddListElements(_ context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error {
-	if err := c.listProperty(prop); err != nil {
+func (c *Calendar) AddListElements(ctx context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error {
+	if err := c.listProperty(ctx, prop); err != nil {
 		return err
 	}
 	add, first, err := parseEntries(els)
@@ -217,8 +217,8 @@ func (c *Calendar) AddListElements(_ context.Context, prop bacnet.PropertyRefere
 
 // RemoveListElements implements ListModifier for Date_List; an entry that
 // is not in the list fails the request and nothing is removed (clause 15.2).
-func (c *Calendar) RemoveListElements(_ context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error {
-	if err := c.listProperty(prop); err != nil {
+func (c *Calendar) RemoveListElements(ctx context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error {
+	if err := c.listProperty(ctx, prop); err != nil {
 		return err
 	}
 	rm, first, err := parseEntries(els)

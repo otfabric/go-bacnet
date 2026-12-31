@@ -251,6 +251,20 @@ and the hub:
   bacnet-stack 1.8.0 negotiates TLS 1.3 with go-bacnet (it also accepts
   TLS 1.2: a capability difference, INTEROP.md).
 
+- **Max-NPDU-Length of a peer** is recorded and not enforced: a node sends,
+  and the hub forwards, a longer NPDU when the message is within the peer's
+  Max-BVLC-Length. Nodes that allow NPDUs over 1497 octets exchange them
+  through a hub with the default limits.
+- **A message too long for the receiver** is dropped by the hub without an
+  answer to the sender. The largest NPDU needs a `NodeConfig.MaxBVLCLength`
+  of `MaxNPDULength` + 10 to arrive as a unicast and + 16 as a broadcast,
+  plus the header options the sender adds; `NewNode` accepts + 4.
+- **A hub that declares too small a Max-BVLC-Length**, 0 included, leaves the
+  node connected but unable to send: `Send` returns `sc.ErrTooLong` each
+  time, without a fact and without a change to the failover hub.
+- **The hub's connection places are not shared out per certificate**
+  ([SECURITY.md](SECURITY.md)).
+
 ## Decision points and facts
 
 What the application can and cannot decide or observe (policy 1.7,
@@ -321,7 +335,35 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   bounds the server calls the objects concerned, and at 256 every object
   that runs the application's code, no more until a call returned
   (device/busy). A write answered with an error at the deadline may still
-  take effect when the application's `Set` returns.
+  take effect when the application's `Set` returns. An object whose
+  `SetNotifier` never returns also stays in the Device, although its
+  CreateObject was answered with an error; DeleteObject or `Device.Detach`
+  removes it.
+- **Subscribers that do not answer can delay other COV notifications.** COV
+  notifications hold at most 224 of the 256 invoke IDs, those to one B/IP
+  address at most 192. One silent address does not delay subscribers at
+  others. Two or more can: at the default timing (4 attempts of 3 s) by up to
+  12 s with the default 256 subscriptions, 48 s with 1024 and 216 s with 4096.
+  All stations behind one router, and all devices behind one BBMD, have its
+  address: silent ones there delay the others there, by up to 12 s, 60 s and
+  252 s. These hold for one notification: a change made while one waits is
+  reported by the next, and can take twice as long. The caps are fixed.
+- **Event notifications have no cap of their own.** More than 32 confirmed
+  ones waiting for recipients that do not answer, while COV notifications hold
+  their 224, use up the invoke IDs, and further ones are dropped and
+  diagnosed.
+- **A late answer can still complete a later request** to the same station
+  when it comes more than one APDU timeout after the first request ended, when
+  it is a second answer to a request sent once, or when so many requests ended
+  without an answer that an ID held back had to be used, or that requests to
+  more than eight stations ended with the same ID.
+- **An equal request with the same invoke ID, sent at once, can be missed.**
+  Until the server has ended a transaction, just after it sent the answer, a
+  request with the same content, or a first segment with the same octets,
+  counts as a repeat and is dropped: a write
+  must not be carried out twice for one that was under way. The requester has
+  to send it again after its timeout. A client that takes a new invoke ID for
+  each request, as this library's does, is not affected.
 - **An application's own BBMD that is slow delays the link-layer work.** A
   call of its `HandleBVLC` holds the link goroutine until the APDU timeout
   and 100 ms at most, for one datagram of each source in turn, and a
@@ -331,6 +373,50 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   returned, from as many sources, the BBMD gets no messages until one
   returns. The library's own `bbmd.BBMD` does not wait for anything but the
   transport's `Send`.
+- **A very late answer can meet a reused invoke ID.** An ID is held back for
+  one APDU timeout after its request ended. An answer that arrives later,
+  while the ID is in use for the same device and service again, is taken for
+  the later request's: a read is refused when it names another object
+  (`ErrProtocolViolation`), but a SimpleACK carries nothing to tell two
+  writes apart. A new `Client` knows nothing of the requests of an earlier
+  one on the same port, and every client starts with invoke ID 0. After a
+  `Close` with a write unanswered, wait one APDU timeout before a new client
+  writes to the same device from the same port.
+- **A Write-BDT can be taken for confirmed by a Result that comes too late.**
+  The client holds back the next table write or registration for one APDU
+  timeout after an unanswered one. A BVLC-Result that is later than that has
+  nothing to tell it from the answer to the next.
+- **Event recipients and remote networks behind a BBMD.** The server sends to
+  the B/IP node a message came from, which for a Forwarded-NPDU is the BBMD
+  and not the node that the message names as its origin. So an event
+  notification to a device recipient (`recipient` by Device identifier) whose
+  I-Am a BBMD forwarded goes to the BBMD and does not reach the device, nor
+  one behind a router beyond that BBMD, and the I-Am or I-Have for a
+  remote network goes to the BBMD only. A recipient given by its address is
+  not affected.
+- **The BBMD knows its peers only as the BDT describes them.** It does not
+  know the subnet of an entry with an all-ones mask, or a further unicast
+  address of a BBMD, and accepts a registration from such an address. The
+  broadcasts then reach that BBMD more than once, at most 8 times in the 10 seconds from
+  the first copy for each foreign device. A cycle ends, except one with slow turns
+  ([SECURITY.md](SECURITY.md)).
+- **A foreign device can miss a copy of a broadcast that peers forward.** A
+  second copy by another peer, and more than 8 equal ones of the same
+  origin in the 10 seconds from the first, are not sent to the foreign devices: they got an
+  equal one within that time. Copies count, not sendings: where a BBMD is
+  registered with its peer under further addresses, each sending costs several.
+  A device that registered since, or did not
+  receive that one, misses it. The local network gets every copy.
+- **The BBMD cannot tell a broadcast datagram from a unicast one.** The
+  transport does not report the destination address, so an
+  Original-Broadcast-NPDU is distributed however it was sent.
+- **Two BBMDs on one link must not have two-hop entries (all-ones masks) for
+  each other.** Each rebroadcasts on the link what the other forwards, so
+  broadcasts are repeated without any foreign device being registered. The
+  BBMD does not detect this. J.4.3 (Addendum 135-2008o) forbids common entries
+  in the BDTs of BBMDs on one subnet for this reason. Run one of them without the BBMD function, or
+  remove the entries for each other.
+- **The COV limits have no share per source** ([SECURITY.md](SECURITY.md)).
 - **A COV value that always takes longer than the deadline is not
   notified.** An evaluation that an object does not answer in time is made
   again, once a minute at the longest, until it does; the notification
@@ -354,9 +440,10 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
 - **What the client sends.** The operation class gates device and network
   management (`WithDeviceManagementEnabled`,
   `WithNetworkManagementEnabled`, `client.ConfirmedServicePolicyFor`); of
-  the BVLC requests it gates Write-Broadcast-Distribution-Table only, not
-  the foreign device functions (registration, and
-  `DeleteForeignDeviceTableEntry`);
+  the BVLC requests it gates Write-Broadcast-Distribution-Table and
+  Delete-Foreign-Device-Table-Entry, not the registration of the client itself
+  (`WithForeignDevice`). It applies to confirmed requests,
+  `InvokeConfirmed` included; unconfirmed services have no class;
   `WithAllowedConfirmedServices` and `WithAllowedUnconfirmedServices` are
   the application's per-service tables beside it. There is no
   per-destination table: the destination is the application's own

@@ -11,10 +11,12 @@ import (
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/apdu"
+	"github.com/otfabric/go-bacnet/bip"
 	"github.com/otfabric/go-bacnet/bvlc"
 	"github.com/otfabric/go-bacnet/internal/virtual"
 	"github.com/otfabric/go-bacnet/npdu"
 	"github.com/otfabric/go-bacnet/server/object"
+	"github.com/otfabric/go-bacnet/service"
 )
 
 // TestRouteDecisionRefusesEveryRoute: a route decision that refuses
@@ -264,4 +266,175 @@ func TestRouteLearningAllocations(t *testing.T) {
 	if a := testing.AllocsPerRun(200, func() { h.s.learnRoutes(n, p, false) }); a != 0 {
 		t.Fatalf("%v allocations", a)
 	}
+}
+
+// iAmFromNetwork sends the I-Am of device instance, the station of network
+// with MAC mac, through router.
+func (h *harness) iAmFromNetwork(router bip.Endpoint, network uint16, mac byte, instance uint32) {
+	h.t.Helper()
+	p := mustEncode(h.t)(service.EncodeIAm(service.IAm{Device: deviceID(instance), MaxAPDULength: 1476, VendorID: 1}))
+	h.injectFrom(router, bvlc.FunctionOriginalBroadcastNPDU, npdu.NPDU{Version: npdu.Version1,
+		Source: bacnet.RemoteStation(network, bacnet.MustMAC([]byte{mac})),
+		APDU:   apdu.AppendUnconfirmedRequest(nil, apdu.UnconfirmedRequest{ServiceChoice: apdu.ServiceIAm, Payload: p})})
+}
+
+// TestRouteDecisionCoversDeviceRecipients: with a route decision, the
+// notifications of a device recipient on a remote network go through the
+// router the table has for that network, not through whichever node sent
+// the device's I-Am: a refused node gets none.
+func TestRouteDecisionCoversDeviceRecipients(t *testing.T) {
+	r1, r2 := endpointN(1), endpointN(2)
+	station := bacnet.RemoteStation(7, bacnet.MustMAC([]byte{4}))
+	isNote := func(s sent) bool {
+		return s.pdu.Type == apdu.TypeUnconfirmedRequest && s.pdu.UnconfirmedRequest.ServiceChoice == apdu.ServiceUnconfirmedEventNotification
+	}
+	alarm := func(t *testing.T, ai *object.Point) {
+		t.Helper()
+		if err := ai.SetPresentValue(bacnet.RealValue(95)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("refused", func(t *testing.T) {
+		inBubble(t, func(t *testing.T) {
+			var d decisions
+			h := newHarness(t, WithRouteDecision(d.authorizer(refuseAll)))
+			deviceRecipients(t, h, 7, 0, 200)
+			ai := reportingAI(t, h, 7)
+			h.iAmFromNetwork(r2, 7, 4, 200)
+			idle()
+			if len(d.requests()) != 1 {
+				t.Fatalf("decisions %+v", d.requests())
+			}
+			alarm(t, ai)
+			idle()
+			// As for an address recipient without a known router: the
+			// question, and the notification as a broadcast with its DNET.
+			asked, noted := 0, 0
+			for _, p := range h.tr.Outbox() {
+				s := decodeSent(t, p)
+				if s.pkt.Destination == r2 {
+					t.Fatalf("sent to the refused router: %+v", s.pdu)
+				}
+				switch {
+				case s.npdu.NetworkMessage && s.npdu.NetMsgType == npdu.NetMsgWhoIsRouterToNetwork:
+					asked++
+				case isNote(s) && s.pkt.Broadcast && s.npdu.Destination == station:
+					noted++
+				}
+			}
+			if asked != 1 || noted != 1 {
+				t.Fatalf("%d questions and %d notifications, want one each", asked, noted)
+			}
+		})
+	})
+	t.Run("another router allowed", func(t *testing.T) {
+		inBubble(t, func(t *testing.T) {
+			h := newHarness(t, WithRouteDecision(func(_ context.Context, r Request) error {
+				if r.Requester.Endpoint != r1 {
+					return errRefused
+				}
+				return nil
+			}))
+			deviceRecipients(t, h, 7, 0, 200)
+			ai := reportingAI(t, h, 7)
+			h.iAmFromNetwork(r1, 7, 4, 200)
+			idle()
+			h.iAmFromNetwork(r2, 7, 4, 200)
+			idle()
+			alarm(t, ai)
+			if got := h.next(); !isNote(got) || got.pkt.Destination != r1 || got.npdu.Destination != station {
+				t.Fatalf("sent %+v to %v, want the notification through the allowed router %v", got.pdu, got.pkt.Destination, r1)
+			}
+			h.silent(0)
+		})
+	})
+	t.Run("local device", func(t *testing.T) {
+		inBubble(t, func(t *testing.T) {
+			h := newHarness(t, WithRouteDecision(refuseAll))
+			deviceRecipients(t, h, 7, 0, 200)
+			ai := reportingAI(t, h, 7)
+			h.iAmFrom(r1, 200)
+			idle()
+			alarm(t, ai)
+			if got := h.next(); !isNote(got) || got.pkt.Destination != r1 {
+				t.Fatalf("sent %+v to %v, want the notification to the device", got.pdu, got.pkt.Destination)
+			}
+			h.silent(0)
+		})
+	})
+}
+
+// Without a route decision, a device recipient on a remote network is
+// reached through the node its I-Am came from, whatever router the table
+// has for the network.
+func TestDeviceRecipientWithoutRouteDecision(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t)
+		deviceRecipients(t, h, 7, 0, 200)
+		ai := reportingAI(t, h, 7)
+		h.iAmFromNetwork(endpointN(2), 7, 4, 200)
+		idle()
+		h.iAmRouter(endpointN(1), 7)
+		idle()
+		if router, ok := h.s.routes.lookup(7); !ok || router != endpointN(1) {
+			t.Fatalf("network 7 is routed through %v", router)
+		}
+		if err := ai.SetPresentValue(bacnet.RealValue(95)); err != nil {
+			t.Fatal(err)
+		}
+		got := h.next()
+		if got.pdu.Type != apdu.TypeUnconfirmedRequest || got.pkt.Destination != endpointN(2) || got.npdu.Destination != bacnet.RemoteStation(7, bacnet.MustMAC([]byte{4})) {
+			t.Fatalf("sent %+v to %v, want the notification through the node that sent the I-Am", got.pdu, got.pkt.Destination)
+		}
+		h.silent(0)
+	})
+}
+
+// With one, a confirmed notification to a device recipient without an
+// allowed router is skipped and reported, not broadcast, and is sent
+// through the router once one is allowed.
+func TestRouteDecisionConfirmedDeviceRecipient(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		r1, r2 := endpointN(1), endpointN(2)
+		h := newHarness(t, WithRouteDecision(func(_ context.Context, r Request) error {
+			if r.Requester.Endpoint != r1 {
+				return errRefused
+			}
+			return nil
+		}))
+		id := deviceID(200)
+		nc, err := object.NewNotificationClass(object.NotificationClassConfig{Instance: 7, Name: "NC-7",
+			Recipients: []object.Destination{{ValidDays: 0x7F, To: allDay, Device: &id, ProcessID: 1, Confirmed: true, Transitions: 7}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.dev.Add(nc); err != nil {
+			t.Fatal(err)
+		}
+		ai := reportingAI(t, h, 7)
+		h.iAmFromNetwork(r2, 7, 4, 200)
+		idle()
+		if err := ai.SetPresentValue(bacnet.RealValue(95)); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.next(); !got.npdu.NetworkMessage || got.npdu.NetMsgType != npdu.NetMsgWhoIsRouterToNetwork {
+			t.Fatalf("sent %+v, want Who-Is-Router-To-Network", got)
+		}
+		h.silent(0)
+		found := false
+		for _, d := range h.diagnostics("event") {
+			found = found || d.Message == "event recipient network has no known router; Who-Is-Router-To-Network sent"
+		}
+		if !found {
+			t.Fatalf("the skipped notification was not reported: %+v", h.diagnostics("event"))
+		}
+		h.iAmRouter(r1, 7)
+		idle()
+		if err := ai.SetPresentValue(bacnet.RealValue(50)); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.expectType(apdu.TypeConfirmedRequest); got.pkt.Destination != r1 || got.npdu.Destination.Network() != 7 {
+			t.Fatalf("sent to %v %v, want through the allowed router", got.pkt.Destination, got.npdu.Destination)
+		}
+	})
 }

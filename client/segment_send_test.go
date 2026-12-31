@@ -258,7 +258,7 @@ func TestSegmentSenderDeliverIgnores(t *testing.T) {
 		t.Fatal("client SegmentACK must not deliver to send state machine")
 	default:
 	}
-	env.Client.seg.send.unregister(7)
+	env.Client.seg.send.unregister(tx)
 }
 
 func TestSegmentedRequestRefusedWithoutPeerCapability(t *testing.T) {

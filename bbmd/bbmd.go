@@ -12,11 +12,13 @@
 // configured locally and Write-Broadcast-Distribution-Table is refused
 // (J.4.4.2 for Protocol_Revision 17 and later), a registration lives for
 // its Time-to-Live plus a 30 second grace period, and a Forwarded-NPDU
-// from a peer whose BDT mask is all ones (one-hop distribution) is
+// from a peer whose BDT mask is all ones (two-hop distribution) is
 // rebroadcast on the local subnet. A Forwarded-NPDU from a node that is
 // not a BDT peer is delivered to the local device only, a BDT peer cannot
-// register as a foreign device, and packets from a node that is not an
-// IPv4 endpoint are ignored.
+// register as a foreign device, neither can a broadcast address at which
+// the BBMD or a peer receives broadcasts (as far as the masks of the BDT
+// tell it), and packets from a node that is not an IPv4 endpoint are
+// ignored.
 //
 // A BBMD is used through server.WithBBMD; it holds no goroutines and
 // needs no Close. Its time is the system clock (time.Now): a registration
@@ -97,6 +99,8 @@ type BBMD struct {
 	mu  sync.Mutex
 	bdt []bvlc.BDTEntry
 	fdt map[bip.Endpoint]foreign
+	// paths ends cycles of BBMDs (path.go).
+	paths paths
 	// gone holds the registrations fdtLocked found expired, until report
 	// passes them to Observe outside the lock.
 	gone []Fact
@@ -152,10 +156,12 @@ type Fact struct {
 // Reasons of a refusal (Fact.Err).
 var (
 	ErrRegistrationsRejected = errors.New("bbmd: registrations rejected (RejectRegistrations)")
-	ErrPeerRegistration      = errors.New("bbmd: a BDT peer or the BBMD itself cannot register")
-	ErrTableFull             = errors.New("bbmd: foreign device table full")
-	ErrNotRegistered         = errors.New("bbmd: not a registered foreign device")
-	ErrConfirmedBroadcast    = errors.New("bbmd: a confirmed request is not distributed")
+	// ErrPeerRegistration: the address is that of a BDT peer or of the
+	// BBMD itself, or a broadcast address that reaches one of them.
+	ErrPeerRegistration   = errors.New("bbmd: a BDT peer, the BBMD itself or a broadcast address that reaches one of them cannot register")
+	ErrTableFull          = errors.New("bbmd: foreign device table full")
+	ErrNotRegistered      = errors.New("bbmd: not a registered foreign device")
+	ErrConfirmedBroadcast = errors.New("bbmd: a confirmed request is not distributed")
 )
 
 type foreign struct {
@@ -181,7 +187,7 @@ func New(cfg Config) (*BBMD, error) {
 	}
 	return &BBMD{
 		self: cfg.Self, now: time.Now, max: cfg.MaxForeignDevices, reject: cfg.RejectRegistrations, observe: cfg.Observe,
-		bdt: append([]bvlc.BDTEntry(nil), cfg.BDT...), fdt: make(map[bip.Endpoint]foreign),
+		bdt: append([]bvlc.BDTEntry(nil), cfg.BDT...), fdt: make(map[bip.Endpoint]foreign), paths: newPaths(),
 	}, nil
 }
 
@@ -281,7 +287,23 @@ func forwardAddress(e bvlc.BDTEntry) bip.Endpoint {
 	return bip.NewEndpoint(netip.AddrPortFrom(netip.AddrFrom4(ip), e.Endpoint.Addr.Port()))
 }
 
-func oneHop(e bvlc.BDTEntry) bool { return e.Mask == bvlc.IPv4Mask{0xFF, 0xFF, 0xFF, 0xFF} }
+// zerosAddress is a BDT entry's address ANDed with its mask, which some
+// hosts still take for a broadcast address of the subnet. ok is false for a
+// mask of 31 or 32 bits: such a subnet has no address that is not a host's.
+func zerosAddress(e bvlc.BDTEntry) (ep bip.Endpoint, ok bool) {
+	if e.Mask[3]|0x01 == 0xFF {
+		return bip.Endpoint{}, false
+	}
+	ip := e.Endpoint.Addr.Addr().As4()
+	for i := range ip {
+		ip[i] &= e.Mask[i]
+	}
+	return bip.NewEndpoint(netip.AddrPortFrom(netip.AddrFrom4(ip), e.Endpoint.Addr.Port())), true
+}
+
+var limitedBroadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
+
+func twoHop(e bvlc.BDTEntry) bool { return e.Mask == bvlc.IPv4Mask{0xFF, 0xFF, 0xFF, 0xFF} }
 
 type sendFunc = func(context.Context, bip.OutboundPacket) error
 
@@ -296,8 +318,8 @@ func forwarded(origin bip.Endpoint, npdu []byte) ([]byte, error) {
 
 // distribute sends a Forwarded-NPDU to the BDT peers (except this BBMD
 // and the origin) and to the foreign devices (except the origin, the
-// immediate sender and any BDT peer, which receive the broadcast through
-// the BDT or already have it).
+// immediate sender and any address that reaches this BBMD or a BDT peer,
+// which receive the broadcast through the BDT or already have it).
 func (b *BBMD) distribute(ctx context.Context, origin, from bip.Endpoint, npdu []byte, peers bool, send sendFunc) error {
 	frame, err := forwarded(origin, npdu)
 	if err != nil {
@@ -305,7 +327,8 @@ func (b *BBMD) distribute(ctx context.Context, origin, from bip.Endpoint, npdu [
 	}
 	b.mu.Lock()
 	var dests []bip.Endpoint
-	if peers {
+	if peers { // it entered here
+		b.paths.enter(origin, b.self, npdu, b.now())
 		for _, e := range b.bdt {
 			to := forwardAddress(e)
 			if to.Equal(b.self) || e.Endpoint.Equal(b.self) || to.Equal(origin) {
@@ -315,7 +338,7 @@ func (b *BBMD) distribute(ctx context.Context, origin, from bip.Endpoint, npdu [
 		}
 	}
 	for _, f := range b.fdtLocked(b.now()) {
-		if f.Address.Equal(origin) || f.Address.Equal(b.self) || f.Address.Equal(from) || b.isPeerLocked(f.Address) {
+		if f.Address.Equal(origin) || f.Address.Equal(from) || b.reachesPeerLocked(f.Address) {
 			continue
 		}
 		dests = append(dests, f.Address)
@@ -338,11 +361,23 @@ func result(ctx context.Context, to bip.Endpoint, code uint16, send sendFunc) {
 	}
 }
 
-// isPeerLocked reports whether ep is the address of a BDT entry other
-// than this BBMD. The caller holds b.mu.
-func (b *BBMD) isPeerLocked(ep bip.Endpoint) bool {
+// reachesPeerLocked reports whether a datagram to ep reaches this BBMD or
+// a BDT peer: ep is the address of one of them, a broadcast address of its
+// subnet by the mask of its BDT entry (forwardAddress, zerosAddress), or
+// the limited broadcast. Not recognised, because the BDT does not tell
+// them: the broadcast addresses of an entry with an all-ones mask, and a
+// further unicast address of a BBMD. What such a registration sends round
+// ends at the second visit (path.go). It says where a datagram goes, not
+// who sent one: isPeer decides that. The caller holds b.mu.
+func (b *BBMD) reachesPeerLocked(ep bip.Endpoint) bool {
+	if ep.Equal(b.self) || ep.Addr.Addr() == limitedBroadcast {
+		return true
+	}
 	for _, e := range b.bdt {
-		if e.Endpoint.Equal(ep) && !e.Endpoint.Equal(b.self) {
+		if ep.Equal(e.Endpoint) || ep.Equal(forwardAddress(e)) {
+			return true
+		}
+		if zeros, ok := zerosAddress(e); ok && ep.Equal(zeros) {
 			return true
 		}
 	}
@@ -353,17 +388,22 @@ func (b *BBMD) isPeerLocked(ep bip.Endpoint) bool {
 func (b *BBMD) isPeer(from bip.Endpoint) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.isPeerLocked(from)
+	for _, e := range b.bdt {
+		if e.Endpoint.Equal(from) && !e.Endpoint.Equal(b.self) {
+			return true
+		}
+	}
+	return false
 }
 
-// isPeerOneHop reports whether from is a BDT peer whose entry uses an
+// isPeerTwoHop reports whether from is a BDT peer whose entry uses an
 // all-ones mask, so that its Forwarded-NPDUs arrive by unicast and must be
 // rebroadcast locally (h_bbmd.c bbmd_bdt_member_mask_is_unicast).
-func (b *BBMD) isPeerOneHop(from bip.Endpoint) bool {
+func (b *BBMD) isPeerTwoHop(from bip.Endpoint) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, e := range b.bdt {
-		if e.Endpoint.Equal(from) && !e.Endpoint.Equal(b.self) && oneHop(e) {
+		if e.Endpoint.Equal(from) && !e.Endpoint.Equal(b.self) && twoHop(e) {
 			return true
 		}
 	}
@@ -431,19 +471,26 @@ func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 			return false, bip.Endpoint{}
 		}
 		// Annex J.4.5: only a Forwarded-NPDU from a peer BBMD is
-		// redistributed (rebroadcast for a one-hop peer, and sent to the
+		// redistributed (rebroadcast for a two-hop peer, and sent to the
 		// foreign devices). From any other node it is delivered to the
 		// local device only, so that forwarded traffic never circulates.
 		if !b.isPeer(from) {
 			return true, oep
 		}
-		if b.isPeerOneHop(from) {
+		if b.isPeerTwoHop(from) {
 			frame, err := forwarded(oep, msg.Payload)
 			if err == nil {
 				_ = send(ctx, bip.OutboundPacket{Data: frame, Broadcast: true})
 			}
 		}
-		_ = b.distribute(ctx, oep, from, msg.Payload, false, send)
+		// The foreign devices have a copy that came by another way already
+		// (path.go).
+		b.mu.Lock()
+		first := b.paths.take(oep, from, msg.Payload, b.now())
+		b.mu.Unlock()
+		if first {
+			_ = b.distribute(ctx, oep, from, msg.Payload, false, send)
+		}
 		return true, oep
 	case bvlc.FunctionDistributeBroadcastToNetwork:
 		// Annex J.4.5: from a foreign device; an unregistered sender gets a
@@ -525,9 +572,9 @@ func (b *BBMD) admit(ep bip.Endpoint, ttl uint16) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	// A peer BBMD (or this BBMD) receives broadcasts through the BDT; as a
-	// foreign device too it would receive them twice and could send them
-	// back.
-	if ep.Equal(b.self) || b.isPeerLocked(ep) {
+	// foreign device too, under its own address or a broadcast address
+	// that reaches it, it would receive them twice and could send them back.
+	if b.reachesPeerLocked(ep) {
 		return ErrPeerRegistration
 	}
 	now := b.now()

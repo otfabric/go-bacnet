@@ -132,7 +132,7 @@ func testCOVReferenceBounds(t *testing.T) {
 	if refs != 4 {
 		t.Fatalf("%d references counted", refs)
 	}
-	h.s.cov.objectRemoved(av1)
+	h.s.cov.objectRemoved(av1, h.av)
 	h.s.cov.mu.Lock()
 	refs = h.s.cov.refs
 	h.s.cov.mu.Unlock()
@@ -192,9 +192,10 @@ func TestActiveCOVSubscriptionsBounded(t *testing.T) {
 
 func testActiveCOVSubscriptionsBounded(t *testing.T) {
 	h := newHarness(t, WithMaxAPDU(128), WithSegmentation(2, 1), WithCOVLimits(1000, 0))
+	o, _ := h.dev.Object(av1)
 	for pid := uint32(1); pid <= 50; pid++ {
 		sub := &covSub{kind: subObject, key: strconv.Itoa(int(pid)), to: clientEP, pid: pid,
-			targets: []*covTarget{{obj: av1, refs: []*covRef{{prop: pvRef}, {prop: bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}}}}}}
+			targets: []*covTarget{{obj: av1, o: o, refs: []*covRef{{prop: pvRef}, {prop: bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}}}}}}
 		if _, err := h.s.cov.upsert(sub); err != nil {
 			t.Fatal(err)
 		}

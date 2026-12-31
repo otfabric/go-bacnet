@@ -216,6 +216,71 @@ func TestNodeFailoverLost(t *testing.T) {
 	})
 }
 
+// A failover hub connection that ends is followed by the reconnect timeout
+// (AB.6.1), as a primary one is, however often it is admitted and lost.
+func TestNodeFailoverLostWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPKI(t)
+		hub, d := newScript(t, p.hubTLS())
+		cfg := nodeConfig(p, d, nil)
+		cfg.FailoverHubURI = failoverURI
+		hub.fail.Store(primaryURI, errors.New("primary down"))
+		n := mustNode(t, cfg)
+		defer func() { _ = n.Close() }() // after a failure too: the bubble ends
+		var last time.Time
+		for i := range 4 {
+			a := hub.next()
+			if a.uri != failoverURI {
+				t.Fatalf("dialed %q", a.uri)
+			}
+			if d := time.Since(last); i > 0 && d != cfg.Reconnect {
+				t.Errorf("connection %d opened %v after the loss, want %v", i, d, cfg.Reconnect)
+			}
+			accept(t, a.conn)
+			_ = n.WaitConnected(context.Background())
+			a.conn.Abort()
+			last = time.Now()
+		}
+		// Close does not wait for the reconnect timeout.
+		synctest.Wait()
+		_ = n.Close()
+		if d := time.Since(last); d != 0 {
+			t.Errorf("closed after %v", d)
+		}
+	})
+}
+
+// A primary hub connection restored from the failover hub and then lost is
+// followed by the reconnect timeout too, before the primary is dialed again.
+func TestNodeRestoredPrimaryLostWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPKI(t)
+		hub, d := newScript(t, p.hubTLS())
+		cfg := nodeConfig(p, d, nil)
+		cfg.FailoverHubURI = failoverURI
+		hub.fail.Store(primaryURI, errors.New("primary down"))
+		n := mustNode(t, cfg)
+		defer func() { _ = n.Close() }() // after a failure too: the bubble ends
+		a := hub.next()
+		accept(t, a.conn)
+		answered := respond(a.conn)
+		hub.fail.Delete(primaryURI)
+		b := hub.next()
+		accept(t, b.conn)
+		<-answered // the failover connection is disconnected
+		synctest.Wait()
+		b.conn.Abort()
+		lost := time.Now()
+		c := hub.next()
+		if d := time.Since(lost); d != cfg.Reconnect || c.uri != primaryURI {
+			t.Errorf("dialed %q %v after the loss, want the primary after %v", c.uri, d, cfg.Reconnect)
+		}
+		accept(t, c.conn)
+		_ = n.WaitConnected(context.Background())
+		closeNode(t, n, c.conn)
+	})
+}
+
 func TestNodeMessages(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newPKI(t)

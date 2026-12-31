@@ -135,7 +135,11 @@ func (s *Server) deliver(f Fact) bool {
 	f.Request.Payload = nil
 	entry := func(lost uint64) {
 		f.LostBefore = lost
-		if r := s.deliveryCall(func() { fn(f) }); r.failed() {
+		r := s.deliveryCall(func() { fn(f) })
+		if r.skipped {
+			s.facts.Undelivered()
+		}
+		if r.failed() {
 			s.diag.Report(callbackEvent("observer", r.how, r.stack, map[string]any{"fact": f.Kind.String()}))
 		}
 	}

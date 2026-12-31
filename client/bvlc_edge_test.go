@@ -87,7 +87,7 @@ func TestBVLCExchangeBusyTimeoutCancelAndDeliver(t *testing.T) {
 	}
 	defer func() { _ = c.Close() }()
 
-	p := &bvlcPending{peer: bbmd, want: bvlc.FunctionReadBroadcastDistributionTableAck, op: "test", ch: make(chan bvlcPendingResult, 1)}
+	p := &bvlcPending{peer: bbmd, want: bvlc.FunctionReadBroadcastDistributionTableAck, nak: bvlc.ResultReadBroadcastDistributionTableNAK, op: "test", sent: true, ch: make(chan bvlcPendingResult, 1)}
 	if err := c.bvlcOps.begin(p); err != nil {
 		t.Fatal(err)
 	}
@@ -95,20 +95,28 @@ func TestBVLCExchangeBusyTimeoutCancelAndDeliver(t *testing.T) {
 		t.Fatal("expected busy")
 	}
 	// Wrong peer / wrong function ignored; Result fills the buffered channel.
-	if c.bvlcOps.deliver(bvlc.Message{Function: bvlc.FunctionResult}, other) {
+	if c.bvlcOps.deliver(bvlc.Message{Function: bvlc.FunctionResult}, other, clk.Now()) {
 		t.Fatal("wrong peer")
 	}
-	if c.bvlcOps.deliver(bvlc.Message{Function: bvlc.FunctionReadForeignDeviceTableAck}, bbmd) {
+	if c.bvlcOps.deliver(bvlc.Message{Function: bvlc.FunctionReadForeignDeviceTableAck}, bbmd, clk.Now()) {
 		t.Fatal("wrong function")
 	}
-	if !c.bvlcOps.deliver(bvlc.Message{Function: bvlc.FunctionResult, ResultCode: 0}, bbmd) {
+	// While another operation's Result may come, neither a success nor the refusal of another operation answers a read.
+	c.bvlcOps.registering = bbmd
+	for _, code := range []uint16{bvlc.ResultSuccessfulCompletion, bvlc.ResultWriteBroadcastDistributionTableNAK} {
+		if c.bvlcOps.deliver(bvlc.Message{Function: bvlc.FunctionResult, ResultCode: code}, bbmd, clk.Now()) {
+			t.Fatalf("result %#x taken for the answer to a read", code)
+		}
+	}
+	if !c.bvlcOps.deliver(bvlc.Message{Function: bvlc.FunctionResult, ResultCode: bvlc.ResultReadBroadcastDistributionTableNAK}, bbmd, clk.Now()) {
 		t.Fatal("expected result deliver")
 	}
+	c.bvlcOps.registering = bip.Endpoint{}
 	// Channel full → default branch.
-	if !c.bvlcOps.deliver(bvlc.Message{Function: bvlc.FunctionResult, ResultCode: 1}, bbmd) {
+	if !c.bvlcOps.deliver(bvlc.Message{Function: bvlc.FunctionResult, ResultCode: 1}, bbmd, clk.Now()) {
 		t.Fatal("expected result deliver on full channel")
 	}
-	c.bvlcOps.clear(p)
+	c.bvlcOps.clear(p, time.Time{})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -130,7 +130,7 @@ var confirmedPolicies = map[uint8]ConfirmedServicePolicy{
 	},
 	apdu.ServiceVTData: {
 		Name: "VTData", RetransmitSafe: false, SideEffecting: true,
-		OutcomeUnknownAfterSend: true, OperationClass: OperationWrite, SuccessResponse: SuccessSimpleACK,
+		OutcomeUnknownAfterSend: true, OperationClass: OperationWrite, SuccessResponse: SuccessComplexACK,
 	},
 	apdu.ServiceReadRange: {
 		Name: "ReadRange", RetransmitSafe: true, SideEffecting: false,
@@ -268,6 +268,6 @@ func (c *Client) checkPolicyClass(p ConfirmedServicePolicy) error {
 	return nil
 }
 
-// ErrNetworkManagementDisabled is returned when Write-BDT (and similar) run
+// ErrNetworkManagementDisabled is returned when Write-BDT or Delete-FDT run
 // without WithNetworkManagementEnabled.
 var ErrNetworkManagementDisabled = fmt.Errorf("%w: network management disabled", bacnet.ErrUnsupported)

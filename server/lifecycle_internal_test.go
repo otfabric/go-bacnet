@@ -214,3 +214,80 @@ func testRequesterAnswers(t *testing.T) {
 	h.inject(apdu.AppendSimpleACK(nil, apdu.SimpleACK{InvokeID: 200, ServiceChoice: 2}))
 	h.silent(20 * time.Millisecond)
 }
+
+// eventAnswers are the PDUs that answer a ConfirmedEventNotification.
+func eventAnswers(t *testing.T) map[string]func(id uint8) []byte {
+	const svc = apdu.ServiceConfirmedEventNotification
+	errBody := mustEncode(t)(bacnet.EncodeBACnetError(nil, bacnet.ErrorClassServices, bacnet.ErrorCodeOther))
+	return map[string]func(id uint8) []byte{
+		"SimpleACK": func(id uint8) []byte {
+			return apdu.AppendSimpleACK(nil, apdu.SimpleACK{InvokeID: id, ServiceChoice: svc})
+		},
+		"ComplexACK": func(id uint8) []byte {
+			return apdu.AppendComplexACK(nil, apdu.ComplexACK{InvokeID: id, ServiceChoice: svc})
+		},
+		"Error": func(id uint8) []byte {
+			return apdu.AppendError(nil, apdu.ErrorPDU{InvokeID: id, ServiceChoice: svc, Payload: errBody})
+		},
+		"Reject": func(id uint8) []byte {
+			return apdu.AppendReject(nil, apdu.RejectPDU{InvokeID: id, Reason: bacnet.RejectReasonOther})
+		},
+		"Abort": func(id uint8) []byte {
+			return apdu.AppendAbort(nil, apdu.AbortPDU{Server: true, InvokeID: id, Reason: bacnet.AbortReasonOther})
+		},
+	}
+}
+
+// An answer completes the server's request only when it comes from the
+// station the request went to: the B/IP node and, for a station on a
+// remote network, its SNET/SADR. Another station behind the same router,
+// or one that claims to be behind a local recipient, does not, and neither
+// does an answer that arrives as a broadcast.
+func TestRequesterMatchesRemoteStation(t *testing.T) {
+	station := func(mac byte) bacnet.Address { return bacnet.RemoteStation(5, bacnet.MustMAC([]byte{mac})) }
+	const unicast, broadcast = bvlc.FunctionOriginalUnicastNPDU, bvlc.FunctionOriginalBroadcastNPDU
+	type arrival struct {
+		fn     bvlc.Function
+		source bacnet.Address
+	}
+	for _, tc := range []struct {
+		name  string
+		dest  bacnet.Address
+		wrong []arrival
+		right bacnet.Address
+	}{
+		{"remote station", station(1), []arrival{{unicast, station(2)}, {unicast, bacnet.Address{}}, {broadcast, station(1)}}, station(1)},
+		{"local, no address", bacnet.Address{}, []arrival{{unicast, station(2)}, {broadcast, bacnet.Address{}}}, bacnet.Address{}},
+		{"local station", bacnet.LocalStation(bacnet.MustMAC(macOf(clientEP))), []arrival{{unicast, station(2)}}, bacnet.Address{}},
+	} {
+		for name, answer := range eventAnswers(t) {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				inBubble(t, func(t *testing.T) {
+					h := newHarness(t)
+					ctx, end := context.WithCancel(context.Background())
+					defer end()
+					done := make(chan error, 1)
+					go func() {
+						done <- h.s.req.invoke(ctx, clientEP, tc.dest, apdu.ServiceConfirmedEventNotification, []byte{0x09, 0x01}, false)
+					}()
+					id := h.expectType(apdu.TypeConfirmedRequest).pdu.ConfirmedRequest.InvokeID
+					for _, w := range tc.wrong {
+						h.injectFrom(clientEP, w.fn, npdu.NPDU{Version: npdu.Version1, Source: w.source, APDU: answer(id)})
+						idle()
+						select {
+						case err := <-done:
+							t.Fatalf("an answer from %v (function %v) completed the request to %v: %v", w.source, w.fn, tc.dest, err)
+						default:
+						}
+					}
+					h.expectType(apdu.TypeConfirmedRequest) // sent again: not answered yet
+					h.injectFrom(clientEP, unicast, npdu.NPDU{Version: npdu.Version1, Source: tc.right, APDU: answer(id)})
+					err := <-done
+					if ack := name == "SimpleACK" || name == "ComplexACK"; (err == nil) != ack || errors.Is(err, bacnet.ErrTimeout) {
+						t.Fatalf("answered by the station the request went to: %v", err)
+					}
+				})
+			})
+		}
+	}
+}

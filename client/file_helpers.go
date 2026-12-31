@@ -133,12 +133,18 @@ func (c *Client) WriteFileStream(ctx context.Context, target Target, file bacnet
 		if err != nil {
 			return outcomes, err
 		}
+		if len(data) == 0 {
+			break
+		}
 		// A negative start (end of file, clause 15.2) leaves the position to
 		// the device; its ACK reports where the chunk went, so the next chunk
-		// follows that instead of offset n-1.
+		// follows that instead of offset n-1. An ACK that repeats the negative
+		// start says nothing: the rest would overwrite the start of the file.
 		base := pos
 		if base < 0 {
-			base = ack.StartPosition
+			if base = ack.StartPosition; base < 0 {
+				return outcomes, fmt.Errorf("%w: the device did not say where it appended (position %d)", bacnet.ErrProtocolViolation, base)
+			}
 		}
 		if pos, err = nextFilePosition(base, int64(n)); err != nil {
 			return outcomes, err

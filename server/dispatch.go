@@ -228,12 +228,16 @@ func (s *Server) dispatch(pdu apdu.PDU, p peer) {
 			s.report(diag.KindQueueDrop, "unconfirmed request dropped: workers busy", map[string]any{"service": req.ServiceChoice})
 			s.limitReached(context.Background(), Request{Kind: RequestUnconfirmed, Service: req.ServiceChoice, Requester: p.requester(), Broadcast: p.broadcast}, ErrWorkersBusy)
 		}
-	case apdu.TypeSegmentACK:
-		s.resp.deliverSegmentACK(pdu.SegmentACK, p)
-	case apdu.TypeAbort:
-		if pdu.Abort.Server {
+	case apdu.TypeSegmentACK, apdu.TypeAbort:
+		// Part of a transaction between two nodes (clause 5.4): not one
+		// that arrives as a broadcast.
+		switch {
+		case p.broadcast:
+		case pdu.Type == apdu.TypeSegmentACK:
+			s.resp.deliverSegmentACK(pdu.SegmentACK, p)
+		case pdu.Abort.Server:
 			s.req.response(pdu, p)
-		} else {
+		default:
 			s.resp.abortFromClient(pdu.Abort.InvokeID, p)
 		}
 	case apdu.TypeSimpleACK, apdu.TypeComplexACK, apdu.TypeError, apdu.TypeReject:
@@ -311,6 +315,19 @@ func (r runtimeInfo) Changed(c object.Change) {
 	}
 	r.s.cov.changed(c)
 	r.s.events.changed(c)
+}
+
+// ObjectRemoved learns of every object that left the Device, by DeleteObject,
+// a CreateObject that failed, or the application's Remove or Detach: the COV
+// subscriptions on it end.
+func (r runtimeInfo) ObjectRemoved(id bacnet.ObjectIdentifier, o object.Object) {
+	r.s.cov.objectRemoved(id, o)
+}
+
+// UseDetach takes, when the Device is bound to the server, the function that
+// takes one object out of it (removeObject).
+func (r runtimeInfo) UseDetach(detach func(bacnet.ObjectIdentifier, object.Object) (object.Object, error)) {
+	r.s.detach = detach
 }
 
 // ObserverFailed reports a function of object.Device.Observe that did not

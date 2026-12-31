@@ -321,7 +321,8 @@ func WithForeignDevice(fd ForeignDeviceConfig) Option {
 const DeviceManagementConfirm = "I_UNDERSTAND_DEVICE_MANAGEMENT"
 
 // WithDeviceManagementEnabled opts into DeviceCommunicationControl and
-// ReinitializeDevice (OperationDeviceManagement). confirm must equal
+// ReinitializeDevice (OperationDeviceManagement), through the typed helpers
+// and InvokeConfirmed. confirm must equal
 // DeviceManagementConfirm; any other value makes New fail.
 //
 // These services can disable communication or reboot a peer. Exact-APDU
@@ -340,8 +341,11 @@ func WithDeviceManagementEnabled(confirm string) Option {
 // NetworkManagementConfirm is required by WithNetworkManagementEnabled.
 const NetworkManagementConfirm = "I_UNDERSTAND_NETWORK_MANAGEMENT"
 
-// WithNetworkManagementEnabled opts into BVLC Write-BDT and similar
-// OperationNetworkManagement actions. confirm must equal
+// WithNetworkManagementEnabled opts into the operations that change a BBMD's
+// tables with a BVLC message: WriteBroadcastDistributionTable and
+// DeleteForeignDeviceTableEntry. A WriteProperty to a Network Port object that
+// holds such a table is an ordinary write, and WithForeignDevice registers
+// this client without the opt-in. confirm must equal
 // NetworkManagementConfirm; any other value makes New fail.
 func WithNetworkManagementEnabled(confirm string) Option {
 	return func(c *config) {

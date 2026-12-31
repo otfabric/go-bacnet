@@ -84,7 +84,9 @@ type HubConfig struct {
 	CloseTimeout time.Duration
 
 	// MaxBVLCLength and MaxNPDULength are the limits sent in the
-	// Connect-Accept. A longer message received ends the connection.
+	// Connect-Accept. A message received that is longer than
+	// MaxBVLCLength ends the connection; the hub does not compare an NPDU
+	// it forwards with MaxNPDULength.
 	// Defaults DefaultMaxBVLCLength and DefaultMaxNPDULength, which carry
 	// an NPDU of 1497 octets with 4192 octets of header options
 	// (AB.5.1).
@@ -95,7 +97,9 @@ type HubConfig struct {
 	MaxConnections int
 	// SendQueue bounds the messages waiting for each connection's
 	// transport; a message forwarded to a full queue is dropped
-	// (FactLimit, ErrQueueFull). Default DefaultQueue.
+	// (FactLimit, ErrQueueFull). Default DefaultQueue. A message longer
+	// than the Max-BVLC-Length the receiving node declared in its
+	// Connect-Request is not queued for it either (FactLimit, ErrTooLong).
 	SendQueue int
 
 	// Observer receives the hub's security-relevant facts, as
@@ -643,12 +647,16 @@ func (h *Hub) disconnectFor(p *peer, reason error) {
 		p.fail(reason)
 		return
 	}
-	p.localReason = reason
-	p.disconnecting.Store(true)
-	b, _ := bvlcsc.Append(nil, bvlcsc.Message{Function: bvlcsc.FunctionDisconnectRequest, MessageID: h.nextMsgID()})
-	if !p.send(b) {
-		p.end(reason)
-		return
+	// Close and a replacement can come together: the first one's reason
+	// stays and its Disconnect-Request is the only one; the other waits too.
+	if p.starting.CompareAndSwap(false, true) {
+		p.localReason = reason
+		p.disconnecting.Store(true)
+		b, _ := bvlcsc.Append(nil, bvlcsc.Message{Function: bvlcsc.FunctionDisconnectRequest, MessageID: h.nextMsgID()})
+		if !p.send(b) {
+			p.end(reason)
+			return
+		}
 	}
 	t := time.NewTimer(h.cfg.DisconnectWait)
 	defer t.Stop()
@@ -760,6 +768,15 @@ func (h *Hub) handle(p *peer, b []byte) {
 }
 
 // forward sends m, which has a destination VMAC, on (AB.5.3.2, AB.5.3.3).
+// A receiver whose declared Max-BVLC-Length the message exceeds as
+// forwarded (peer.takes) does not get it: a transport that enforces that
+// length would end the receiver's connection for it. That is reported once
+// for the message, whatever the number of receivers, as a FactLimit of the
+// connection it came from.
+//
+// What a connection sends after a new one of the same device replaced it
+// is not forwarded: it stays open until its disconnection ends (replace),
+// but its VMAC is no longer its own (holds).
 func (h *Hub) forward(from *peer, m bvlcsc.Message, n int) {
 	// The message as forwarded is at most six octets longer than the n
 	// received: the originating VMAC added.
@@ -767,6 +784,10 @@ func (h *Hub) forward(from *peer, m bvlcsc.Message, n int) {
 	if m.Dest == bvlcsc.BroadcastVMAC {
 		b, _ := bvlcsc.Append(buf, m) // parsed by the codec: it encodes again
 		h.mu.Lock()
+		if !h.holds(from) {
+			h.mu.Unlock()
+			return
+		}
 		to := make([]*peer, 0, len(h.byVMAC))
 		for _, p := range h.byVMAC {
 			if p != from {
@@ -774,20 +795,54 @@ func (h *Hub) forward(from *peer, m bvlcsc.Message, n int) {
 			}
 		}
 		h.mu.Unlock()
+		var first *peer
+		skipped := 0
 		for _, p := range to {
+			if !p.takes(len(b)) {
+				if first == nil {
+					first = p
+				}
+				skipped++
+				continue
+			}
 			h.send(p, b) // the slice is only read
+		}
+		if skipped > 0 {
+			h.tooLong(from, m, len(b), first, skipped)
 		}
 		return
 	}
 	h.mu.Lock()
 	to := h.byVMAC[VMAC(m.Dest)]
+	if !h.holds(from) {
+		to = nil
+	}
 	h.mu.Unlock()
 	if to == nil || to == from {
-		return // no such connection: discarded (AB.5.3.2)
+		return // no such connection (AB.5.3.2), or from is replaced: discarded
 	}
 	m.HasDest = false
 	b, _ := bvlcsc.Append(buf, m)
+	if !to.takes(len(b)) {
+		h.tooLong(from, m, len(b), to, 1)
+		return
+	}
 	h.send(to, b)
+}
+
+// holds reports whether p is the connection of its VMAC, the one its
+// messages are forwarded with; the caller holds h.mu.
+func (h *Hub) holds(p *peer) bool { return h.byVMAC[p.info.PeerVMAC] == p }
+
+// tooLong reports that m of from, n octets as forwarded, was not sent to
+// skipped nodes, of which first is one.
+func (h *Hub) tooLong(from *peer, m bvlcsc.Message, n int, first *peer, skipped int) {
+	if h.cfg.Observer == nil {
+		return
+	}
+	h.obs.observe(Fact{Kind: FactLimit, Conn: from.info, Err: fmt.Errorf(
+		"%w: %s of %d octets not forwarded to %d node(s), among them %s (Max-BVLC-Length %d)",
+		ErrTooLong, m.Function, n, skipped, first.info.PeerVMAC, first.peerMaxBVLC)})
 }
 
 func (h *Hub) send(p *peer, b []byte) {

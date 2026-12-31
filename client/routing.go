@@ -3,6 +3,7 @@
 package client
 
 import (
+	"container/list"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -47,18 +48,35 @@ type Route struct {
 	Source       RouteSource
 }
 
+// routeEntry is one cached route and its position in the recency list.
+type routeEntry struct {
+	Route
+	elem *list.Element // Value is the *routeEntry
+}
+
+// routerCache holds the learned next hops, at most maxPerNet for a network
+// and maxGlobal in total. A network is in byNet only while it has a route.
+//
+// The routes are kept on a recency list ordered by LastSeen (least recently
+// seen first), whose length is their number, so the work for one announced
+// network does not grow with the cache.
 type routerCache struct {
 	mu           sync.RWMutex
-	byNet        map[uint16][]Route
+	byNet        map[uint16][]*routeEntry
+	recency      *list.List
 	ttl          time.Duration
 	maxPerNet    int
 	maxGlobal    int
 	busyDuration time.Duration
+
+	// maintSteps counts entries examined by eviction (tests).
+	maintSteps uint64
 }
 
 func newRouterCache() *routerCache {
 	return &routerCache{
-		byNet:        make(map[uint16][]Route),
+		byNet:        make(map[uint16][]*routeEntry),
+		recency:      list.New(),
 		ttl:          10 * time.Minute,
 		maxPerNet:    8,
 		maxGlobal:    256,
@@ -69,65 +87,58 @@ func newRouterCache() *routerCache {
 func (r *routerCache) upsertLearned(network uint16, nextHop, _ bip.Endpoint, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	routes := r.byNet[network]
-	for i := range routes {
-		if routes[i].NextHop.Equal(nextHop) {
-			routes[i].LastSeen = now
-			routes[i].State = RouteAvailable
-			routes[i].BusyUntil = time.Time{}
-			routes[i].RejectReason = 0
-			r.byNet[network] = routes
+	for _, e := range r.byNet[network] {
+		if e.NextHop.Equal(nextHop) {
+			e.State = RouteAvailable
+			e.BusyUntil = time.Time{}
+			e.RejectReason = 0
+			r.seenLocked(e, now)
 			return
 		}
 	}
-	routes = append(routes, Route{
+	e := &routeEntry{Route: Route{
 		Network:   network,
 		NextHop:   nextHop,
 		LearnedAt: now,
 		LastSeen:  now,
 		State:     RouteAvailable,
 		Source:    RouteSourceLearned,
-	})
-	if len(routes) > r.maxPerNet {
-		routes = routes[len(routes)-r.maxPerNet:]
+	}}
+	e.elem = r.recency.PushBack(e)
+	r.byNet[network] = append(r.byNet[network], e)
+	if routes := r.byNet[network]; len(routes) > r.maxPerNet {
+		r.removeLocked(routes[0])
 	}
-	r.byNet[network] = routes
 	r.enforceGlobalLocked()
 }
 
-func (r *routerCache) enforceGlobalLocked() {
-	total := 0
-	for _, rs := range r.byNet {
-		total += len(rs)
+// seenLocked records that a peer named the route at now.
+func (r *routerCache) seenLocked(e *routeEntry, now time.Time) {
+	e.LastSeen = now
+	r.recency.MoveToBack(e.elem)
+}
+
+// removeLocked drops a route, and its network with the last one.
+func (r *routerCache) removeLocked(e *routeEntry) {
+	r.recency.Remove(e.elem)
+	routes := slices.DeleteFunc(r.byNet[e.Network], func(o *routeEntry) bool { return o == e })
+	if len(routes) == 0 {
+		delete(r.byNet, e.Network)
+		return
 	}
-	for total > r.maxGlobal {
-		// Drop oldest learned route.
-		var oldestNet uint16
-		oldestIdx := -1
-		var oldest time.Time
-		first := true
-		for net, rs := range r.byNet {
-			for i, rt := range rs {
-				if rt.Source == RouteSourceManual {
-					continue
-				}
-				if first || rt.LastSeen.Before(oldest) {
-					first = false
-					oldest = rt.LastSeen
-					oldestNet = net
-					oldestIdx = i
-				}
-			}
+	r.byNet[e.Network] = routes
+}
+
+// enforceGlobalLocked drops the least recently seen learned routes over the
+// global cap.
+func (r *routerCache) enforceGlobalLocked() {
+	for el := r.recency.Front(); el != nil && r.recency.Len() > r.maxGlobal; {
+		r.maintSteps++
+		e := el.Value.(*routeEntry)
+		el = el.Next()
+		if e.Source != RouteSourceManual {
+			r.removeLocked(e)
 		}
-		if oldestIdx < 0 {
-			return
-		}
-		rs := r.byNet[oldestNet]
-		r.byNet[oldestNet] = append(rs[:oldestIdx], rs[oldestIdx+1:]...)
-		if len(r.byNet[oldestNet]) == 0 {
-			delete(r.byNet, oldestNet)
-		}
-		total--
 	}
 }
 
@@ -136,15 +147,13 @@ func (r *routerCache) markBusy(networks []uint16, nextHop bip.Endpoint, now time
 	defer r.mu.Unlock()
 	until := now.Add(r.busyDuration)
 	for _, network := range networks {
-		rs := r.byNet[network]
-		for i := range rs {
-			if rs[i].NextHop.Equal(nextHop) || !nextHop.IsValid() {
-				rs[i].State = RouteBusy
-				rs[i].BusyUntil = until
-				rs[i].LastSeen = now
+		for _, e := range r.byNet[network] {
+			if e.NextHop.Equal(nextHop) || !nextHop.IsValid() {
+				e.State = RouteBusy
+				e.BusyUntil = until
+				r.seenLocked(e, now)
 			}
 		}
-		r.byNet[network] = rs
 	}
 }
 
@@ -152,31 +161,27 @@ func (r *routerCache) markAvailable(networks []uint16, nextHop bip.Endpoint, now
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, network := range networks {
-		rs := r.byNet[network]
-		for i := range rs {
-			if rs[i].NextHop.Equal(nextHop) || !nextHop.IsValid() {
-				rs[i].State = RouteAvailable
-				rs[i].BusyUntil = time.Time{}
-				rs[i].LastSeen = now
+		for _, e := range r.byNet[network] {
+			if e.NextHop.Equal(nextHop) || !nextHop.IsValid() {
+				e.State = RouteAvailable
+				e.BusyUntil = time.Time{}
+				r.seenLocked(e, now)
 			}
 		}
-		r.byNet[network] = rs
 	}
 }
 
 func (r *routerCache) markRejected(network uint16, nextHop bip.Endpoint, reason uint8, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	rs := r.byNet[network]
-	for i := range rs {
-		if !nextHop.IsValid() || rs[i].NextHop.Equal(nextHop) {
-			rs[i].State = RouteRejected
-			rs[i].RejectReason = reason
-			rs[i].RejectedAt = now
-			rs[i].LastSeen = now
+	for _, e := range r.byNet[network] {
+		if !nextHop.IsValid() || e.NextHop.Equal(nextHop) {
+			e.State = RouteRejected
+			e.RejectReason = reason
+			e.RejectedAt = now
+			r.seenLocked(e, now)
 		}
 	}
-	r.byNet[network] = rs
 }
 
 // selectNextHop returns a usable next hop fixed for the start of a transaction.
@@ -184,21 +189,15 @@ func (r *routerCache) selectNextHop(network uint16, now time.Time) (bip.Endpoint
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rs := r.byNet[network]
-	changed := false
-	for i := range rs {
-		if r.ttl > 0 && now.Sub(rs[i].LastSeen) > r.ttl {
-			rs[i].State = RouteExpired
-			changed = true
+	for _, e := range rs {
+		if r.ttl > 0 && now.Sub(e.LastSeen) > r.ttl {
+			e.State = RouteExpired
 			continue
 		}
-		if rs[i].State == RouteBusy && !rs[i].BusyUntil.IsZero() && !now.Before(rs[i].BusyUntil) {
-			rs[i].State = RouteAvailable
-			rs[i].BusyUntil = time.Time{}
-			changed = true
+		if e.State == RouteBusy && !e.BusyUntil.IsZero() && !now.Before(e.BusyUntil) {
+			e.State = RouteAvailable
+			e.BusyUntil = time.Time{}
 		}
-	}
-	if changed {
-		r.byNet[network] = rs
 	}
 	for _, rt := range rs {
 		if rt.State == RouteAvailable && rt.NextHop.IsValid() {
@@ -213,7 +212,9 @@ func (r *routerCache) routes(network uint16) []Route {
 	defer r.mu.RUnlock()
 	rs := r.byNet[network]
 	out := make([]Route, len(rs))
-	copy(out, rs)
+	for i, e := range rs {
+		out[i] = e.Route
+	}
 	return out
 }
 
@@ -340,7 +341,9 @@ func (c *Client) AllRoutes() []Route {
 	slices.Sort(nets)
 	var out []Route
 	for _, n := range nets {
-		out = append(out, c.routers.byNet[n]...)
+		for _, e := range c.routers.byNet[n] {
+			out = append(out, e.Route)
+		}
 	}
 	return out
 }

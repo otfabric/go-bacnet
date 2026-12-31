@@ -203,12 +203,17 @@ func TestListenerOpeningBoundedWithACallbackThatBlocks(t *testing.T) {
 	}()
 	var st Stats
 	a := listenWith(t, cfg, Listener{Address: "[::]:0", MaxHandshakes: 4, MaxHandshakesPerSource: 2,
-		HandshakeTimeout: 300 * time.Millisecond, CloseTimeout: time.Minute, Stats: &st})
+		HandshakeTimeout: 2 * time.Second, CloseTimeout: time.Minute, Stats: &st})
 	held := &tls.Config{InsecureSkipVerify: true, ServerName: "held"} //nolint:gosec // G402: the test client does not verify the hub
 	h1 := startTLS(t, hostPort(t, a, "127.0.0.1"), held)
 	h2 := startTLS(t, hostPort(t, a, "127.0.0.1"), held)
-	<-entered
-	<-entered
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("a handshake did not reach GetCertificate; %d timed out before it", st.TimedOut())
+		}
+	}
 	waitFor(t, "handshake timeouts", func() bool { return st.TimedOut() == 2 })
 	if st.Opening() != 0 || st.Overdue() != 2 {
 		t.Fatalf("opening %d, overdue %d; want 0, 2", st.Opening(), st.Overdue())

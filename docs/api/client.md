@@ -80,7 +80,7 @@ ErrMissingServicePolicy is returned when a typed helper lacks a registry entry.
 var ErrNetworkManagementDisabled = fmt.Errorf("%w: network management disabled", bacnet.ErrUnsupported)
 ```
 
-ErrNetworkManagementDisabled is returned when Write-BDT (and similar) run without WithNetworkManagementEnabled.
+ErrNetworkManagementDisabled is returned when Write-BDT or Delete-FDT run without WithNetworkManagementEnabled.
 
 ```go
 var ErrNoRoute = fmt.Errorf("%w: no route to network", bacnet.ErrUnsupported)
@@ -353,6 +353,9 @@ type Client struct {
 	// undecided counts the indications Close discarded before the
 	// Authorizer was asked about them.
 
+	// refusalsUnobserved counts the FactSendRefused facts not delivered
+	// because Close had begun (FactsDropped).
+
 	// overrun is set while a decision the client stopped waiting for at
 	// its deadline still runs; decisionsOverrun and decisionsSkipped
 	// count those decisions and the indications refused meanwhile.
@@ -494,7 +497,7 @@ CreateObject performs a confirmed CreateObject.
 func (c *Client) CreateObjectAndReadback(ctx context.Context, target Target, req service.CreateObjectRequest, prop bacnet.PropertyReference) (service.CreateObjectACK, bacnet.ApplicationValue, error)
 ```
 
-CreateObjectAndReadback creates an object then reads a property for verification.
+CreateObjectAndReadback creates an object then reads a property for verification. When the read fails, the object exists nevertheless: the ACK is returned with the error.
 
 #### func (Client) DecisionsOverrun
 
@@ -518,7 +521,9 @@ DecisionsSkipped returns how many indications the client refused without asking 
 func (c *Client) DeleteForeignDeviceTableEntry(ctx context.Context, bbmd bip.Endpoint, entry bip.Endpoint) error
 ```
 
-DeleteForeignDeviceTableEntry deletes one FDT entry on bbmd.
+DeleteForeignDeviceTableEntry deletes one FDT entry on bbmd, which ends the broadcasts of that foreign device until it registers again. Requires WithNetworkManagementEnabled.
+
+It is sent once, waits and reports a failure as WriteBroadcastDistributionTable does.
 
 #### func (Client) DeleteObject
 
@@ -620,7 +625,9 @@ func (c *Client) InvokeConfirmed(ctx context.Context, target Target, serviceChoi
 
 InvokeConfirmed is a raw confirmed-request escape hatch.
 
-Prefer typed helpers for production traffic. Default policy is non-retransmitting and outcome-unknown after send when SideEffecting is true.
+Prefer typed helpers for production traffic. See ConfirmedInvokeOptions for which requests are repeated and what a failure after sending returns. The answer is not decoded or checked for its type.
+
+The operation class of the service applies as for the typed helpers: DeviceCommunicationControl and ReinitializeDevice fail with bacnet.ErrDeviceManagementDisabled, and nothing is sent, without WithDeviceManagementEnabled. A service choice without a ConfirmedServicePolicy has no class; WithAllowedConfirmedServices restricts those.
 
 #### func (Client) InvokeUnconfirmed
 
@@ -1004,6 +1011,8 @@ func (c *Client) WriteBroadcastDistributionTable(ctx context.Context, bbmd bip.E
 
 WriteBroadcastDistributionTable writes the BDT on bbmd. Requires WithNetworkManagementEnabled.
 
+It is sent once. A failure after it was sent is a \*bacnet.OutcomeUnknownError. It waits first while a registration of this client with the same BBMD is under way, and up to one APDU timeout after a write, delete or registration that the BBMD did not answer: the BVLC-Result does not say which of them it accepts. ctx bounds the wait.
+
 #### func (Client) WriteFileStream
 
 ```go
@@ -1072,7 +1081,12 @@ YouAre sends Unconfirmed You-Are.
 type ConfirmedInvokeOptions struct {
 	// SegmentedResponseAccepted is written into the confirmed-request header.
 	SegmentedResponseAccepted bool
-	// Retransmit controls exact-APDU retransmission. Zero means RetransmitDisabled.
+	// Retransmit controls exact-APDU retransmission. With RetransmitEnabled,
+	// the zero value, a request is repeated only when its
+	// ConfirmedServicePolicy says RetransmitSafe and SideEffecting is not
+	// set. A state-changing request, and one of a service without a policy,
+	// is sent once and waits one APDU timeout: whether to send it again is the
+	// caller's decision.
 	Retransmit RetransmitPolicy
 	// SideEffecting, when true, wraps ambiguous post-send failures as
 	// *bacnet.OutcomeUnknownError with Operation "InvokeConfirmed".
@@ -1082,7 +1096,7 @@ type ConfirmedInvokeOptions struct {
 
 ConfirmedInvokeOptions controls a low-level confirmed request.
 
-Typed helpers always look up ConfirmedServicePolicy. This escape hatch requires the caller to state retransmission and side-effect intent explicitly (or accept the safe default: no retransmit, outcome-unknown after send).
+Typed helpers always look up ConfirmedServicePolicy. This escape hatch requires the caller to state retransmission and side-effect intent explicitly. The zero value repeats an unanswered request only for a service whose ConfirmedServicePolicy says RetransmitSafe. A failure after sending is an unknown outcome for the services whose ConfirmedServicePolicy says so; for a service without one it is the plain cause (bacnet.ErrTimeout …) unless SideEffecting is set.
 
 ### type ConfirmedServiceCapabilities
 
@@ -1381,8 +1395,8 @@ const (
 	// FactSendRefused is a request of the application that the allow-list
 	// refused (WithAllowedConfirmedServices,
 	// WithAllowedUnconfirmedServices): Outbound says which, Err is the
-	// error the call returns (ErrServiceNotAllowed). It is reported on the
-	// goroutine of the call, before the call returns; nothing was sent.
+	// error the call returns (ErrServiceNotAllowed). It is reported before
+	// the call returns; nothing was sent.
 	FactSendRefused
 )
 ```
@@ -1629,7 +1643,7 @@ WithDecodeLimits sets parser/reassembly limits. The default is bacnet.DefaultDec
 func WithDeviceManagementEnabled(confirm string) Option
 ```
 
-WithDeviceManagementEnabled opts into DeviceCommunicationControl and ReinitializeDevice (OperationDeviceManagement). confirm must equal DeviceManagementConfirm; any other value makes New fail.
+WithDeviceManagementEnabled opts into DeviceCommunicationControl and ReinitializeDevice (OperationDeviceManagement), through the typed helpers and InvokeConfirmed. confirm must equal DeviceManagementConfirm; any other value makes New fail.
 
 These services can disable communication or reboot a peer. Exact-APDU retransmission is disabled and post-send timeout/cancel returns \*bacnet.OutcomeUnknownError.
 
@@ -1703,7 +1717,7 @@ Each entry has the message of the diagnostic, a "kind" attribute, a "lost\_befor
 func WithNetworkManagementEnabled(confirm string) Option
 ```
 
-WithNetworkManagementEnabled opts into BVLC Write-BDT and similar OperationNetworkManagement actions. confirm must equal NetworkManagementConfirm; any other value makes New fail.
+WithNetworkManagementEnabled opts into the operations that change a BBMD's tables with a BVLC message: WriteBroadcastDistributionTable and DeleteForeignDeviceTableEntry. A WriteProperty to a Network Port object that holds such a table is an ordinary write, and WithForeignDevice registers this client without the opt-in. confirm must equal NetworkManagementConfirm; any other value makes New fail.
 
 #### func WithObserver
 
@@ -1711,7 +1725,7 @@ WithNetworkManagementEnabled opts into BVLC Write-BDT and similar OperationNetwo
 func WithObserver(fn func(Fact)) Option
 ```
 
-WithObserver receives the client's security-relevant facts (Fact). A FactDecided is queued, without waiting, in a queue of 256 that holds facts only, and delivered on a goroutine of its own in the order the decisions were made; one that does not fit is dropped and counted (Client.FactsDropped, Fact.LostBefore). Diagnostics and log entries (WithDiagnosticFunc) neither delay a fact nor take its place. A FactSendRefused is delivered on a goroutine of its own while the application's call that was refused waits. Its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument change nothing the client does; Close may be called from it. A nil function is invalid.
+WithObserver receives the client's security-relevant facts (Fact). A FactDecided is queued, without waiting, in a queue of 256 that holds facts only, and delivered on a goroutine of its own in the order the decisions were made; one that does not fit is dropped and counted (Client.FactsDropped, Fact.LostBefore). Diagnostics and log entries (WithDiagnosticFunc) neither delay a fact nor take its place. A FactSendRefused is delivered on a goroutine of its own while the application's call that was refused waits; one of a call refused once Close has begun is dropped and counted (Client.FactsDropped). Its return, a panic or runtime.Goexit in it (reported as a callback diagnostic) and a change to its argument change nothing the client does; Close may be called from it. A nil function is invalid.
 
 #### func WithPort
 
@@ -1947,7 +1961,13 @@ RetransmitPolicy controls exact-APDU retransmission within one transaction.
 
 ```go
 const (
+	// RetransmitEnabled repeats an unanswered request after each APDU
+	// timeout, as often as WithTransactionOptions says, if the service is
+	// safe to repeat (ConfirmedServicePolicy.RetransmitSafe). It is the zero
+	// value and cannot be told from a policy left out, so InvokeConfirmed
+	// never repeats another request for it.
 	RetransmitEnabled RetransmitPolicy = iota
+	// RetransmitDisabled sends the request once.
 	RetransmitDisabled
 )
 ```
