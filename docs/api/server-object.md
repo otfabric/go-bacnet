@@ -401,7 +401,7 @@ NewCalendar returns a Calendar object.
 #### func (Calendar) AddListElements
 
 ```go
-func (c *Calendar) AddListElements(_ context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error
+func (c *Calendar) AddListElements(ctx context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error
 ```
 
 AddListElements implements ListModifier for Date\_List; an entry already in the list is not added again (clause 15.1).
@@ -449,7 +449,7 @@ PresentValue returns Present\_Value as last evaluated.
 #### func (Calendar) RemoveListElements
 
 ```go
-func (c *Calendar) RemoveListElements(_ context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error
+func (c *Calendar) RemoveListElements(ctx context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error
 ```
 
 RemoveListElements implements ListModifier for Date\_List; an entry that is not in the list fails the request and nothing is removed (clause 15.2).
@@ -582,7 +582,7 @@ NewDevice returns a Device object with an empty object table.
 func (d *Device) Add(o Object) error
 ```
 
-Add adds an object. Identifier and name must be unique in the device (clause 12.1); the Device installs its change notifier in the object.
+Add adds an object. Identifier and name must be unique in the device (clause 12.1); the Device installs its change notifier in the object, and does not keep an object whose SetNotifier panics.
 
 #### func (Device) Bind
 
@@ -622,7 +622,7 @@ Create creates an object with a registered factory. instance nil picks the lowes
 func (d *Device) CreateContext(ctx context.Context, t bacnet.ObjectType, instance *uint32, name string) (Object, error)
 ```
 
-CreateContext is Create bounded by ctx: an object whose factory returned it after ctx ended is not added, and the context's error is returned. The server creates the objects of CreateObject with it, with the request's context.
+CreateContext is Create bounded by ctx: an object that its factory returned, or that took its notifier (Notifying), after ctx ended is not kept, and the context's error is returned. The server creates the objects of CreateObject with it, with the request's context.
 
 #### func (Device) DatabaseRevision
 
@@ -638,7 +638,7 @@ DatabaseRevision returns Database\_Revision. It increases when an object is adde
 func (d *Device) Detach(id bacnet.ObjectIdentifier) (Object, error)
 ```
 
-Detach is Remove without a call of the object: it takes the object out of the Device and returns it, with the notifier it was given still set. The caller calls SetNotifier(nil) (Notifying) itself. The server uses it, so that an object whose code does not return can be removed.
+Detach is Remove without a call of the object: it takes the object out of the Device, ends the COV subscriptions on it and returns it, with the notifier it was given still set. The caller calls SetNotifier(nil) (Notifying) itself. The server uses it, so that an object whose code does not return can be removed.
 
 #### func (Device) IdentifierByName
 
@@ -698,7 +698,7 @@ RegisterFactory enables CreateObject for an object type.
 func (d *Device) Remove(id bacnet.ObjectIdentifier) error
 ```
 
-Remove removes an object. The Device itself cannot be removed.
+Remove removes an object. The Device itself cannot be removed. The COV subscriptions on the object end, as after DeleteObject: an object added later under the same identifier has none until it is subscribed to.
 
 #### func (Device) Rename
 
@@ -1042,7 +1042,7 @@ AckRequired returns Ack\_Required as transition bits.
 #### func (NotificationClass) AddListElements
 
 ```go
-func (nc *NotificationClass) AddListElements(_ context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error
+func (nc *NotificationClass) AddListElements(ctx context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error
 ```
 
 AddListElements implements ListModifier for Recipient\_List; a destination already in the list is not added again (clause 15.1).
@@ -1074,7 +1074,7 @@ Priorities returns Priority.
 #### func (NotificationClass) RemoveListElements
 
 ```go
-func (nc *NotificationClass) RemoveListElements(_ context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error
+func (nc *NotificationClass) RemoveListElements(ctx context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error
 ```
 
 RemoveListElements implements ListModifier for Recipient\_List; a destination that is not in the list fails the request and nothing is removed (clause 15.2).

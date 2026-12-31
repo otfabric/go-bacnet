@@ -68,19 +68,21 @@ import (
 // decision there holds the link-layer work behind it (BBMD functions,
 // network layer messages, route decisions) and not the receive loop. The
 // link goroutine takes the work of the sources in turn, one datagram each,
-// so that a source whose decisions are slow delays another source's by
-// about one decision. With the link goroutine held and its queue full
-// (64 datagrams), the next such work is refused at once: a BVLC function
-// that has a NAK is answered with it, a broadcast, a network layer message
-// or a route is dropped, each reported as a FactLimit with ErrLinkBusy and
-// a queue_drop diagnostic. One source holds at most 8 of those places,
-// queued or running: the datagrams of one IPv4 address, whatever their
-// port (an IPv4 address mapped into IPv6 counts as the IPv4 address), so
-// that it takes 8 sources to fill the queue. A source's next such work is
-// refused the same way while the work of other sources is still queued;
-// that refusal is counted rather than reported on the receive loop, and
-// the server's expiry goroutine reports the count once a second as one
-// queue_drop diagnostic, not as a FactLimit. A source address can be
+// and of an I-Am-Router-To-Network one network that needs a decision, so
+// that a source whose decisions are slow delays another source's by about
+// one turn: the Authorizer's decision about the datagram, where it asks
+// one, and one route decision. With the link goroutine held and its queue
+// full (64 datagrams), the next such work is refused at once: a BVLC
+// function that has a NAK is answered with it, a broadcast, a network layer
+// message or a route is dropped, each reported as a FactLimit with
+// ErrLinkBusy and a queue_drop diagnostic. One source holds at most 8 of
+// those places, queued or running: the datagrams of one IPv4 address,
+// whatever their port (an IPv4 address mapped into IPv6 counts as the IPv4
+// address), so that it takes 8 sources to fill the queue. A source's next
+// such work is refused the same way while the work of other sources is
+// still queued; that refusal is counted rather than reported on the receive
+// loop, and the server's expiry goroutine reports the count once a second
+// as one queue_drop diagnostic, not as a FactLimit. A source address can be
 // forged over UDP: the share binds the senders that do not forge it, and
 // the queue's bound caps the others.
 //
@@ -185,7 +187,12 @@ type Request struct {
 	// Requester is where the request came from. Each field says how it
 	// was established (Requester); none is authenticated.
 	Requester Requester
-	// Broadcast is true for a request that came as a broadcast.
+	// Broadcast is true for a request that arrived in a BVLC function that
+	// carries a broadcast (Original-Broadcast-NPDU, Forwarded-NPDU,
+	// Distribute-Broadcast-To-Network) or, for a request read from an NPDU,
+	// with the global broadcast as its DNET. For a RequestBVLC it follows
+	// from the function alone. It does not say that the datagram was sent to
+	// a broadcast address: the transport does not report that.
 	Broadcast bool
 	// Payload is the service request (confirmed, unconfirmed), the BVLC
 	// payload (the NPDU of a broadcast, the BDT entries of a
@@ -223,10 +230,13 @@ func (s *Server) decide(ctx context.Context, name string, a Authorizer, r Reques
 	bound, release := s.callBound(ctx)
 	defer release()
 	r.Payload = bytes.Clone(r.Payload) // the decision point's own copy
-	var err error
+	// decision is read only once a returned: one that returns later writes
+	// it while the refusal is under way.
+	var decision, err error
 	fields := map[string]any{"kind": r.Kind.String(), "service": r.Service, "function": int(r.Function), "network": r.Network, "request_id": r.ID}
-	switch s.callBounded(&s.overrun, bound.Done(), sourceOf(r.Requester.Via.Addr), name, fields, func() { err = a(ctx, r) }) {
+	switch s.callBounded(&s.overrun, bound.Done(), sourceOf(r.Requester.Via.Addr), name, fields, func() { decision = a(ctx, r) }) {
 	case callReturned:
+		err = decision
 		if err == nil && (ctx.Err() != nil || s.closed.Load()) {
 			err = ErrLateDecision
 		}

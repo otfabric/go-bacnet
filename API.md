@@ -125,7 +125,7 @@ defer c.Close()
   waits until its context ends.
 - `Close` is idempotent and safe to call concurrently with requests. Pending
   requests return `ErrClosed` (wrapped in `OutcomeUnknownError` for a write
-  that was already sent), COV subscriptions end with a `Closed` event, the
+  that was sent or is being sent), COV subscriptions end with a `Closed` event, the
   socket is closed and all client goroutines have exited when it returns.
   It does not cancel COV subscriptions on the devices and does not unregister
   the foreign device; both lapse with their lifetime.
@@ -172,24 +172,30 @@ comes from the service's encoder (`service.EncodeTimeSynchronization` …).
 
 | Phase | Ends with |
 |---|---|
-| Waiting for a free invoke ID | `ctx.Err()` |
-| Sending | the transport error; for a write, wrapped in `OutcomeUnknownError` |
+| Before the call, or waiting for a free invoke ID | `ctx.Err()`; nothing was sent |
+| Sending | the transport error; for a confirmed write, wrapped in `OutcomeUnknownError` (an unconfirmed service such as WriteGroup returns it as it is) |
 | Waiting for the response | `ErrTimeout` after APDU timeout × attempts, or `ctx.Err()` |
-| Receiving a segmented response | `*AbortError` (tsm-timeout) when a segment is overdue |
-| `Close` during any phase | `ErrClosed` |
+| Receiving a segmented response | `*AbortError` (tsm-timeout) when a segment is overdue; for a write, wrapped in `OutcomeUnknownError` |
+| `Close` during any phase | `ErrClosed`; for a write that was sent, wrapped in `OutcomeUnknownError` |
 
 Defaults: APDU timeout 3 s, 3 retransmissions, segment timeout 2 s
 (`WithTransactionOptions`). Only services that are safe to repeat are
 retransmitted (reads); a write is sent once. The timeouts are per client and
 per request: a deadline on one call never affects another. Cancelling a
-request releases its invoke ID after a quarantine of one APDU timeout, so a
-late answer cannot be taken for the answer to a later request; the socket and
-other requests are unaffected. For a write, cancellation or timeout after the
+request releases its invoke ID after a quarantine of one APDU timeout, as a
+timeout and a failed send do, so an answer up to one APDU timeout late is not
+taken for the answer to a later request (a later one can be, when the ID is
+in use again: a SimpleACK names only the service); the socket and other
+requests are unaffected. For a write, cancellation or timeout after the
 send is reported as `OutcomeUnknownError`, and `errors.Is` still finds
 `context.Canceled`, `context.DeadlineExceeded` or `ErrTimeout` inside it.
 
 BVLC management calls (`ReadBroadcastDistributionTable` and the like) use the
-APDU timeout once, without retries. Each foreign-device registration attempt
+APDU timeout once, without retries. A write to a BBMD's tables
+(`WriteBroadcastDistributionTable`, `DeleteForeignDeviceTableEntry`) that
+fails after it was sent returns `OutcomeUnknownError`. It can also wait before
+it is sent, bounded by its context
+([BVLC BDT/FDT](#bvlc-bdtfdt-and-routing)). Each foreign-device registration attempt
 also waits one APDU timeout; a failed one is retried on its own schedule
 ([Foreign device](#foreign-device--forwarded-npdu)).
 
@@ -253,9 +259,12 @@ send the BVLC frame to `Target.Endpoint` (the next hop).
   registration. A Result the call cannot own goes to the registration
   (Annex J.2.1.1): successful completion while a Read-BDT or Read-FDT waits
   for its ACK, and Register-Foreign-Device-NAK or
-  Distribute-Broadcast-To-Network-NAK at any time. A success Result while a
-  Write-BDT or Delete-FDT is pending is ambiguous on the wire and goes to
-  that call; the registration then times out and is retried.
+  Distribute-Broadcast-To-Network-NAK at any time. A success Result does not
+  say whether it answers a registration, a Write-BDT or a Delete-FDT, so the
+  client has only one of these three under way with a BBMD, in the order in
+  which they came: a renewal waits for the write under way and, when the BBMD
+  did not answer that, one APDU timeout longer. The registration still ends at
+  its TTL if that comes first.
 - The first registration is sent at once and an accepted one is renewed every
   TTL/2. A failed one is retried for as long as the client runs, one attempt
   at a time (Annex J sets no retry policy; this is the library's):
@@ -302,8 +311,10 @@ Every typed confirmed helper looks up `ConfirmedServicePolicy` (safety) and
 defaults, outcome-unknown wrapping, and `OperationClass` opt-in
 (`WithDeviceManagementEnabled`, `WithNetworkManagementEnabled`).
 `SuccessResponse` is SimpleACK or ComplexACK on success only; Error / Reject /
-Abort remain valid terminals. Raw `InvokeConfirmed` takes explicit retransmit /
-side-effect options.
+Abort remain valid terminals, and an Abort of a state-changing request is an
+unknown outcome ([ERRORS.md](ERRORS.md)). Raw `InvokeConfirmed` repeats a
+request only when its policy says `RetransmitSafe`; the operation class
+applies to it as to the typed helpers.
 
 `WithAllowedConfirmedServices(choices ...uint8)` and
 `WithAllowedUnconfirmedServices(choices ...uint8)` are the application's
@@ -313,8 +324,8 @@ list of its kind does not name fails with `ErrServiceNotAllowed` (it wraps
 on every path: the typed helpers, `InvokeConfirmed`, `InvokeUnconfirmed`,
 Who-Is, Who-Has and the renewals and cancellations of COV subscriptions.
 The refusal is reported to `WithObserver` as a `FactSendRefused` whose
-`Outbound` names the service and the destination, on the goroutine of the
-call. Without an option there is no table of that kind; with an empty list
+`Outbound` names the service and the destination, on a goroutine of its
+own, before the call returns; not once `Close` has begun. Without an option there is no table of that kind; with an empty list
 nothing of that kind is sent. A listed service still needs its operation
 class. A later call replaces the list. BVLC management requests and network
 layer messages are not in the tables.
@@ -336,10 +347,22 @@ Retries after `OutcomeUnknownError` must treat execution as possibly applied.
 
 ## BVLC BDT/FDT and routing
 
-Typed `ReadBroadcastDistributionTable`, `WriteBroadcastDistributionTable`
-(network-management opt-in), `ReadForeignDeviceTable`, and
-`DeleteForeignDeviceTableEntry` target a BBMD. Non-zero BVLC-Result →
+Typed `ReadBroadcastDistributionTable`, `WriteBroadcastDistributionTable`,
+`ReadForeignDeviceTable`, and
+`DeleteForeignDeviceTableEntry` target a BBMD. The two that change a table
+need `WithNetworkManagementEnabled`. Non-zero BVLC-Result →
 `*BVLCOperationError`.
+
+The two that change a table are sent once and one at a time for each BBMD,
+because a BVLC-Result does not name the one it accepts (Annex J.2.1.1). Such a
+call waits, until its context ends, for a registration of the client with the
+same BBMD that is under way, and up to one APDU timeout after a write, delete
+or registration that the BBMD did not answer. With the call's own timeout that
+is up to three APDU timeouts, and up to four when a registration waited
+first. With a registration that is renewed more often than every two APDU
+timeouts (a TTL below 12 s with the defaults), one lost Result makes each later
+write wait: give it a context longer than four APDU timeouts. Reads do not wait, but every table call fails
+with `ErrBusy` while another one is in progress, a waiting one included.
 
 `ResolveTarget` selects a next hop once; Busy / Available / Reject update route
 **state** for later transactions only. Side-effecting requests are never
@@ -466,13 +489,15 @@ recovered.
 
 `DeviceCommunicationControl` and `ReinitializeDevice` require
 `WithDeviceManagementEnabled(DeviceManagementConfirm)`. Without the opt-in,
-calls return `bacnet.ErrDeviceManagementDisabled`. These services can mute or
+calls return `bacnet.ErrDeviceManagementDisabled`, through `InvokeConfirmed`
+too. These services can mute or
 reboot a peer; treat post-send failures as outcome-unknown.
 
 ## Experimental: `InvokeConfirmed`
 
 Raw confirmed-request escape hatch for arbitrary service choice + payload
-(retransmission disabled). Used by interop probes for Reject/Abort. Prefer typed
+(repeated only when the service's policy says `RetransmitSafe`, `SideEffecting` is
+not set and `Retransmit` is not `RetransmitDisabled`). Used by interop probes for Reject/Abort. Prefer typed
 helpers for production traffic; this surface may change in v0.x. Callers own the
 payload through send. See `client.InvokeConfirmed` GoDoc.
 
@@ -618,7 +643,8 @@ Do not retain aliased slices after the datagram buffer is reused.
   `*APDUTooLargeError` with `SegmentationSupported=false`
 - Segmented Confirmed-Request and ComplexACK PDUs carry service choice on every
   segment; reassembly validates that the choice stays constant
-- Segment timeout / cancel / Close / transport failure during send may emit a
+- Segment timeout / cancel / Close / transport failure / an invalid SegmentACK
+  during send, or a segmented answer that cannot be reassembled, may emit a
   client Abort; after any transmission attempt, side-effecting services wrap as
   outcome-unknown
 - EventNotification handlers run off the receive loop, from a bounded queue
@@ -709,7 +735,7 @@ _ = av.SetPresentValue(bacnet.RealValue(22)) // COV subscribers are notified
 |---|---|---|
 | `WithTransport`, `WithLocalAddr`, `WithPort`, `WithInterface` | UDP 47808 | Endpoint; the server owns an injected transport |
 | `WithReuseAddr` | off | SO_REUSEADDR on the server's socket (Unix), as the client's `WithReuseAddr` |
-| `WithWorkers(workers, queue)` | 4, 64 | Bounded handler pool; a full queue gives Abort out-of-resources |
+| `WithWorkers(workers, queue)` | 4, 64 | Bounded handler pool; a full queue gives Abort out-of-resources. A request that an idle worker may take needs no queue place, nor does the first one waiting behind its source's running requests while a worker is idle; further requests of a source at its running share do |
 | `WithSourceWorkers(n)` | workers/8, at least 1 | How many workers run one source's requests at a time; its other requests wait |
 | `WithMaxAPDU` | 1476 | Max_APDU_Length_Accepted |
 | `WithSegmentation(maxSegments, window)` | 64, 4 | 0 segments disables segmentation |
@@ -776,7 +802,9 @@ as device/operational-problem.
 ### Hooks
 
 `Hooks` functions run on a worker with the request's context:
-`BeforeWrite` and `BeforeDelete` can refuse with a BACnet error;
+`BeforeWrite` and `BeforeDelete` can refuse with a BACnet error (an object
+that `BeforeDelete` puts in place of the one to delete is not deleted: the
+answer is object/unknown-object);
 `Reinitialize` performs a ReinitializeDevice (without it COLDSTART,
 WARMSTART and ACTIVATE_CHANGES are acknowledged and the backup and restore
 states START_BACKUP to ABORT_RESTORE get services/service-request-denied);
@@ -803,7 +831,7 @@ handler of the `WithLogger` logger.
 | Question | Answer |
 |---|---|
 | Which goroutine | A request worker for a request (hooks, object reads and writes). `BeforeWrite` also runs on housekeeping's `Poll` goroutine, once a second, for the writes a Schedule makes, as `Poller.Poll` does. `EventReporter.EvaluateEvents` of an application's own type (one that is not a type of package `object`, whether or not it embeds one) runs on the evaluation goroutine's runner, one object at a time, in the order the objects were marked; that of package `object`'s types on the event goroutine. The objects read for a COV notification on that notification's goroutine. A call into an object that runs the application's code (an object of the application's own type, or a `Property` with a `Get`, `Set`, `GetContext` or `SetContext` of the application) runs on a goroutine of its own that the worker or the COV sender waits for up to its bound. The observer and a BBMD's `Observe` run on the delivery goroutine of the facts, the diagnostic function and the logger's handler on that of the diagnostics, one call at a time on each, in the order the server queued them; the goroutine that reported does not wait for them, nor one of the two for the other. A function given to `Device.Observe` runs on a goroutine of its own while changes are queued for it, one change at a time, in order; the goroutine that changed the object does not wait for it. Several of them run at the same time: the code must be safe for concurrent use. |
-| Blocking | A hook or object that waits holds its goroutine and nothing else. On a worker that is one of `WithWorkers` workers: with all of them held, requests wait in the queue and then get Abort out-of-resources. The workers take the requests of the source with the fewest running first, the sources in turn, and once half of the queue is taken one source (an IPv4 address whatever the port, or an IPv6 /64) holds at most an eighth of it, so that a source whose hooks or decisions are slow delays another source's requests by no more than the work already running. A worker waits for a hook or a decision until the request's deadline and 100 ms for it to return once its context ended, not longer (an unconfirmed request's hook: the APDU timeout from its call): one that has not returned by then refuses its request (services/service-request-denied, `ErrLateDecision` for a decision), is counted in `Abandoned` until it returns and reported as a `callback` diagnostic, and what it allows once it returns is not applied; until it returns, no hook is called and no decision asked for that source's requests, which are refused the same way, and at most 64 such calls are left running at a time. A call into an object is bounded in the same way, but by object: one that has not returned by then is answered with device/operational-problem (in a ReadPropertyMultiple, for that property; an alarm or event summary fails as a whole rather than leave the object out), is counted in `Abandoned` and `ObjectCallsOverrun`, and until it returns the server does not call that object again for that source, whose requests about it are answered with device/busy (`ObjectCallsSkipped`); at most 32 such calls are left running for one source and for one object, and 256 in all. Requests about other objects, and other sources' requests, go on. A COV notification leaves out an object that did not answer in time; the subscription is evaluated again once the call returned, and while the object goes on taking too long after 1, 2, 4 s and so on, at most a minute apart, so that no change is lost. In a `Poll` (and so a Schedule's write and its `BeforeWrite`) it delays the other objects' `Poll` up to `PollBound` (1 s); housekeeping then goes on without it and gives its object no tick until it returned (`PollsOverrun`, `PollsSkipped`). In an `EvaluateEvents` of an application's type it delays the other such objects' evaluation up to `EvaluationBound` (1 s), never that of package `object`'s types; the server then goes on without it and does not evaluate its object until it returned (`EvaluationsOverrun`, `EvaluationsSkipped`), and a pass of them lasts at most `EvaluationBound`, leaving the rest for the next (`EvaluationsDeferred`). COV and DeviceCommunicationControl expiry, reassembly expiry and the event tick run on the timekeeping goroutine, which runs none of the application's code, and are not delayed. On a delivery goroutine it delays the deliveries of its own queue behind it: the facts' queue (observer, a BBMD's `Observe`) and the diagnostics' (diagnostic function, logger) hold `ObservationQueue` (256) each, and what does not fit is dropped and counted (`FactsDropped`, `ObservationsDropped`, `LostBefore`); an observer that does not return also makes password checks fail ([Facts](#facts)). A function given to `Device.Observe` delays only its own changes: its queue holds `object.ChangeQueue` (256), and what does not fit is dropped and counted (`Device.ChangesDropped`). On the link goroutine (BBMD, the `Authorizer` of a BVLC function or a network layer message, the route decision) it delays the link-layer work behind it, the sources' work taken in turn, a decision up to its deadline, up to a queue of 64 datagrams, after which that work is refused (`ErrLinkBusy`); one source (an IPv4 address, whatever the port) holds at most 8 of those places, queued or running, and its next such work is refused the same way while other sources' work is still queued. The request's context ends at the APDU timeout, counted from when the request arrived (time in the queue counts), and at `Close`: return when it is done. A request that waited in the queue for its whole APDU timeout is dropped unanswered (a `queue_drop` diagnostic); its retransmission is served. |
+| Blocking | A hook or object that waits holds its goroutine and nothing else. On a worker that is one of `WithWorkers` workers: with all of them held, requests wait in the queue and then get Abort out-of-resources. The workers take the requests of the source with the fewest running first, the sources in turn, and once half of the queue is taken one source (an IPv4 address whatever the port, or an IPv6 /64) holds at most an eighth of it, so that a source whose hooks or decisions are slow delays another source's requests by no more than the work already running. A worker waits for a hook or a decision until the request's deadline and 100 ms for it to return once its context ended, not longer (an unconfirmed request's hook: the APDU timeout from its call): one that has not returned by then refuses its request (services/service-request-denied, `ErrLateDecision` for a decision), is counted in `Abandoned` until it returns and reported as a `callback` diagnostic, and what it allows once it returns is not applied; until it returns, no hook is called and no decision asked for that source's requests, which are refused the same way, and at most 64 such calls are left running at a time. A call into an object is bounded in the same way, but by object: one that has not returned by then is answered with device/operational-problem (in a ReadPropertyMultiple, for that property; an alarm or event summary fails as a whole rather than leave the object out), is counted in `Abandoned` and `ObjectCallsOverrun`, and until it returns the server does not call that object again for that source, whose requests about it are answered with device/busy (`ObjectCallsSkipped`); at most 32 such calls are left running for one source and for one object, and 256 in all. Requests about other objects, and other sources' requests, go on. A COV notification leaves out an object that did not answer in time; the subscription is evaluated again once the call returned, and while the object goes on taking too long after 1, 2, 4 s and so on, at most a minute apart, so that no change is lost. In a `Poll` (and so a Schedule's write and its `BeforeWrite`) it delays the other objects' `Poll` up to `PollBound` (1 s); housekeeping then goes on without it and gives its object no tick until it returned (`PollsOverrun`, `PollsSkipped`). In an `EvaluateEvents` of an application's type it delays the other such objects' evaluation up to `EvaluationBound` (1 s), never that of package `object`'s types; the server then goes on without it and does not evaluate its object until it returned (`EvaluationsOverrun`, `EvaluationsSkipped`), and a pass of them lasts at most `EvaluationBound`, leaving the rest for the next (`EvaluationsDeferred`). COV and DeviceCommunicationControl expiry, reassembly expiry and the event tick run on the timekeeping goroutine, which runs none of the application's code, and are not delayed. On a delivery goroutine it delays the deliveries of its own queue behind it: the facts' queue (observer, a BBMD's `Observe`) and the diagnostics' (diagnostic function, logger) hold `ObservationQueue` (256) each, and what does not fit is dropped and counted (`FactsDropped`, `ObservationsDropped`, `LostBefore`); an observer that does not return also makes password checks fail ([Facts](#facts)). A function given to `Device.Observe` delays only its own changes: its queue holds `object.ChangeQueue` (256), and what does not fit is dropped and counted (`Device.ChangesDropped`). On the link goroutine (BBMD, the `Authorizer` of a BVLC function or a network layer message, the route decision) it delays the link-layer work behind it, the sources' work taken in turn (of an I-Am-Router-To-Network one network that needs a decision in a turn), a decision up to its deadline, up to a queue of 64 datagrams, after which that work is refused (`ErrLinkBusy`); one source (an IPv4 address, whatever the port) holds at most 8 of those places, queued or running, and its next such work is refused the same way while other sources' work is still queued. The request's context ends at the APDU timeout, counted from when the request arrived (time in the queue counts), and at `Close`: return when it is done. A request that waited in the queue for its whole APDU timeout is dropped unanswered (a `queue_drop` diagnostic); its retransmission is served. |
 | The BBMD | An application's own `server.BBMD` (`WithBBMD`) is called on a goroutine of its own, waited for until the APDU timeout, when the call's context ends, and 100 ms. What a `HandleBVLC` that took longer returns or sends is not used: its message is dropped, and a function that has a NAK is answered with it unless the BBMD already answered; until it returns, messages of the same source are refused in the same way (at most 64 such calls are left running). After a `LocalBroadcast` that has not returned, the device's broadcasts reach the local network only. Each is counted in `Abandoned` and reported as a `callback` diagnostic. These calls are counted apart from the hooks and decisions: a stuck hook does not stop a peer BBMD's broadcasts. Work that takes longer goes on a goroutine of the BBMD with a context of its own; the `send` of a call that returned in time keeps working |
 | Late result | Once a request's context has ended (the APDU timeout, `Close`), no more of the application's code is called for it: not a hook, not an object's method for the next property of a ReadPropertyMultiple or the next write of a WritePropertyMultiple, not a `Property` function (`Get`, `Set`, `GetContext`, `SetContext`, which then fail with the context's error), not an object read for a COV notification, a Schedule's write or a Trend Log's source. A hook that returns after its request's context ended has its result discarded: a write, list change, file write or delete it allowed is not applied and is answered with services/service-request-denied (nothing is sent after `Close`); a ReinitializeDevice, ConfirmedTextMessage or ConfirmedPrivateTransfer whose hook returned late is not answered, since the requester's request timed out and what the hook did is not known to it. A `transaction` diagnostic reports each ([OBSERVABILITY.md](OBSERVABILITY.md#server)). A Schedule's write whose `BeforeWrite` returns after `PollBound` or after `Close` is not made. A value an object returns after the server stopped waiting is not used, and an object a factory returns then is not added. An `AcknowledgeAlarm` that returns late is still notified to the recipients. A `Set`, or a write method of an application's object, that returns late has done what it did: the requester was answered with an error although the write may have happened. |
 | Calling back | The code may call `Server.IAm`, `Device` and `Local`, and any method of the Device and its objects, with one exception: the function given to `object.Base`'s `Update` or `View` runs with its object's lock held. It is a critical section of the caller's, on the caller's goroutine: every read and write of that object waits for it, and with them the event goroutine and a table change that involves the object. It must return at once, must not wait for anything, and must not call that object, nor `Device.Remove` or `Rename` for it. A `Property.Get` or `Set` function of the application runs without the object's lock and may call any object, its own included; a write that meets a `Set` of the same object still running is refused at once with `object.ErrBusy` (device, busy), so two `Set` functions that write each other's objects do not wait for each other. |
@@ -856,6 +884,14 @@ The NPDU is processed either way: a request from the network is answered
 through the router it came from. The `Authorizer` is never asked
 with `RequestRoute`.
 
+The networks of an I-Am-Router-To-Network are decided one by one, each
+once, with other sources' work in between. A route heard before the one the
+table has through another router does not replace it, unless it answers the
+server's own question and that one does not. A device recipient on a remote
+network is reached through this table too: without an allowed route a
+confirmed event notification to it is skipped and reported, an unconfirmed
+one is broadcast locally with its DNET.
+
 A decision that panics or calls `runtime.Goexit` refuses
 (`ErrDecisionFailed`), one that allows after its context ended (the APDU
 timeout) or after `Close` refuses (`ErrLateDecision`); while it has not
@@ -872,7 +908,12 @@ when it is asked for or renewed and ends as the standard says; the
 application ends one itself with `Server.CancelSubscriptions` (COV
 subscriptions of the subscribers it names), `Server.EnableCommunication`
 (a DeviceCommunicationControl period) and `bbmd.BBMD.DeleteForeignDevice`
-(a registration).
+(a registration). The COV subscriptions on an object end when it leaves the
+Device: by DeleteObject, a CreateObject that does not complete,
+`Device.Remove` or `Device.Detach`. An object added later under the same
+identifier has none until it is subscribed to. An object whose
+`SetNotifier` panics is not kept by `Device.Add`; nor, with
+`CreateContext`, one that took its notifier after the context ended.
 
 ### Facts
 
@@ -931,6 +972,18 @@ nothing more (`TestUnsetPathAllocations`).
 returns a BBMD to pass to `server.WithBBMD`. `BDT()` and `FDT()` return the
 tables; expired foreign devices are dropped after their TTL plus
 `bbmd.GracePeriod`. Write-Broadcast-Distribution-Table is refused with a NAK.
+Register-Foreign-Device is refused with `ErrPeerRegistration` from a BDT
+peer, the BBMD itself, or a broadcast address that reaches one of them, as
+far as the masks of the BDT tell it. A broadcast that comes by another
+peer than it first came by, or for more than the 8th time in the 10 seconds from the first copy, is
+not sent to the foreign devices again, so a broadcast that goes round because a
+registration leads back to a BBMD comes to an end; SECURITY.md names the exception. An Original-Broadcast-NPDU is
+distributed whoever sent it, also with `RejectRegistrations`. To limit it,
+refuse it in the `Authorizer` by `Requester.Via`: allow every local subnet,
+and restrict registrations too, since a registered sender can use
+Distribute-Broadcast-To-Network. `Request.Broadcast` of a `RequestBVLC`
+follows from the BVLC function, not from the address the datagram was sent
+to ([SECURITY.md](SECURITY.md)).
 `Config.Observe` receives the admission facts (`bbmd.Fact`: registered,
 registration refused with the reason, deleted, expired, Distribute-Broadcast
 refused); under `server.WithBBMD` each is queued for the delivery goroutine
@@ -1028,7 +1081,8 @@ nodes; it sends each as an Encapsulated-NPDU through the hub. Other BVLC
 functions are `sc.ErrUnsupportedFunction`. `Send` queues and returns:
 `sc.ErrNotConnected` while there is no hub connection, `sc.ErrQueueFull`
 when the send queue is full, `sc.ErrTooLong` for an NPDU over
-`MaxNPDULength`. `Recv` returns each received NPDU as an
+`MaxNPDULength`, or one whose message is longer than the Max-BVLC-Length
+the hub declared in its Connect-Accept. `Recv` returns each received NPDU as an
 Original-Unicast-NPDU or Original-Broadcast-NPDU frame and waits across
 reconnections. After `Close` both return `sc.ErrClosed` (which wraps
 `bacnet.ErrClosed`).
@@ -1041,7 +1095,8 @@ it (`ConnInfo` with the node's own copy of the certificate); the observer
 may receive its `FactAdmitted` after `WaitConnected` returned. While connected to the
 failover hub the node retries the primary every reconnect timeout
 (doubling) and moves back to it when it answers, then disconnects from the
-failover hub (AB.5.2). `Close` sends a Disconnect-Request, waits for the
+failover hub (AB.5.2). After a lost hub connection, to the primary or the
+failover hub, the node waits the reconnect timeout before it dials again. `Close` sends a Disconnect-Request, waits for the
 Disconnect-ACK or the disconnect wait timeout, closes the WebSocket with
 status 1000 and returns when every goroutine of the node has ended: the
 hub connector and each connection's reader, heartbeat and writer. A
@@ -1110,7 +1165,8 @@ duplicate rules of AB.6.2.3:
 
 - a Device UUID it already has a connection for: the new connection is
   accepted and the old one disconnected (Disconnect-Request, then closed;
-  `FactClosed` with `sc.ErrReplaced`);
+  `FactClosed` with `sc.ErrReplaced`); what the old one sends after that is
+  not forwarded;
 - a VMAC that another device's connection uses: BVLC-Result NAK
   NODE_DUPLICATE_VMAC, and the connection is closed;
 - a reserved VMAC (zero or the broadcast VMAC): NAK
@@ -1131,6 +1187,19 @@ for their Connect-Request included; one more is closed at once with a
 `FactLimit` `sc.ErrTooManyConnections`. Each connection has a send queue of
 `SendQueue` messages; a message forwarded to a full queue is dropped
 (`FactLimit`, `sc.ErrQueueFull`): a slow node does not hold up the others.
+A message longer, as forwarded, than the Max-BVLC-Length a node declared is
+not sent to that node; the others get it. That is one `FactLimit`
+(`sc.ErrTooLong`) for the message, with the connection it came from.
+
+`MaxConnections` is a total: it is not shared out per certificate, so one
+certificate can hold all of it. `Admit` is asked only once a
+Connect-Request arrived, not for a connection that still waits for it, and
+`Connections()` leaves out a replaced connection that is still being
+closed. An application that needs a limit per certificate counts in an
+`sc.Listener` of its own around the transport's: its `Accept` reads the
+certificate from `Conn.ConnectionState`, calls `Abort` on a connection over
+the limit, and gives the place back when `Close` or `Abort` is called on the
+connection ([SECURITY.md](SECURITY.md)).
 
 `Connections()` lists the connected nodes (`sc.ConnInfo`: the verified
 certificate, the claimed VMAC and Device UUID, the remote address). `Close`

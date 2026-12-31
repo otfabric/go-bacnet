@@ -24,7 +24,7 @@ func (c *Client) AcknowledgeAlarm(ctx context.Context, target Target, req servic
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceAcknowledgeAlarm, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }

@@ -52,6 +52,13 @@ Former P1–P3 items are implemented or explicitly bounded in
    forwarding, and the object types not in the `device-server-v1` fixture
    (Calendar, Schedule, Structured View, the value types), which no
    independent client reads yet ([docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md)).
+8. BBMD: replace the [broadcast suppression](docs/SERVER_SUPPORT.md#broadcast-suppression)
+   by something that follows J.4.5 for every copy. To examine first: recognise
+   a registration that leads back to a BBMD by the broadcasts that return
+   through it, and end that registration instead of holding back copies; and
+   what J.5.1 (a foreign device is on another subnet than the BBMDs) lets a
+   BBMD refuse. Needs the clauses of the 2024 edition, no wrong end for a
+   legitimate foreign device, and a test with BBMDs of other vendors as peers.
 
 ## Future
 

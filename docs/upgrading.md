@@ -4,6 +4,80 @@ What an application changes when it moves to a release with `### Breaking`
 notes in [RELEASE.md](../RELEASE.md). Releases without such notes need no
 change.
 
+## v0.27.0 to v0.28.0
+
+### The client's `InvokeConfirmed`
+
+- DeviceCommunicationControl and ReinitializeDevice through the raw call
+  need `WithDeviceManagementEnabled(DeviceManagementConfirm)`, as the typed
+  helpers do.
+- It repeats an unanswered request only when the service's
+  `ConfirmedServicePolicy` says `RetransmitSafe` and `SideEffecting` is not
+  set. Any other is sent once, also with `RetransmitEnabled`: that is the
+  zero value, so the library cannot tell it from a policy left out. To
+  repeat such a request, for instance one of a service outside the registry
+  that you know to be safe, call again. Names and numbers of
+  `RetransmitEnabled` and `RetransmitDisabled` are unchanged.
+- Such a request now waits one APDU timeout, not one for each repetition
+  (3 s instead of 12 s with the defaults). Raise it with
+  `WithTransactionOptions` for a slow device. The segments of a
+  long request or answer have their own timeout.
+
+### More failures of writes are `OutcomeUnknownError`
+
+- `WriteBroadcastDistributionTable` and `DeleteForeignDeviceTableEntry` that
+  fail after sending, and every state-changing request that gets a positive
+  answer it cannot use or an Abort. Test for the cause with `errors.Is` and
+  `errors.As`, not `==` or a type assertion, and read the value or table back
+  before you repeat the operation.
+- Code that took an `*bacnet.AbortError` of a write for a refusal: test for
+  `*bacnet.OutcomeUnknownError` first.
+- Give the two table writes a context of more than four APDU timeouts: after
+  a write or registration that the BBMD did not answer, the next one waits.
+  Other table calls get `ErrBusy` meanwhile, as they do during any table call.
+
+### `DeleteForeignDeviceTableEntry` needs the opt-in
+
+- Create the client with
+  `WithNetworkManagementEnabled(NetworkManagementConfirm)`, as for
+  `WriteBroadcastDistributionTable`. Without it the call returns
+  `client.ErrNetworkManagementDisabled` and nothing is sent.
+
+### BACnet/SC limits and waits
+
+- A hub function no longer forwards a message to a node whose declared
+  Max-BVLC-Length it exceeds. Declare what the node accepts
+  (`NodeConfig.MaxBVLCLength`).
+- `sc.Node.Send` returns `sc.ErrTooLong` for a message longer than the hub
+  declared. Test for it with `errors.Is`.
+- After a lost failover hub connection a node waits the reconnect timeout
+  (`NodeConfig.Reconnect`) before it dials again.
+
+### `Device.Remove` and `Device.Detach` end COV subscriptions
+
+The COV subscriptions on an object end when it leaves the Device, as with DeleteObject. An object added later under the same identifier starts without any.
+
+- Change an object in place where that is possible (`Device.Rename`, the object's setters) instead of removing and adding it.
+- Subscribers get no notification that their subscription ended. Those that renew subscribe again by that; tell those with a subscription without lifetime in another way.
+
+### With `WithRouteDecision`, device recipients need an allowed route
+
+A device recipient on a remote network is reached through the router the table has for that network, no longer through the node its I-Am came from.
+
+- Allow the router of every network with a device recipient.
+- A confirmed notification without an allowed route is skipped and not sent later; the diagnostic is `event`, "event recipient network has no known router". An unconfirmed one is broadcast locally.
+- With more than 64 remote networks, raise `RecipientLimits.Routes` (`WithRecipientLimits`).
+
+### The BBMD holds back repeated broadcasts from foreign devices
+
+What a peer BBMD forwards reaches the foreign devices by one way, and at most
+8 equal copies in the 10 seconds from the first ([Broadcast suppression](SERVER_SUPPORT.md#broadcast-suppression)).
+
+- Nothing to change where no sender behind another BBMD repeats the same
+  broadcast more often than that. Give one that does a longer interval.
+- A registration from a broadcast address that reaches the BBMD or a peer is
+  refused. Register from the unicast address of the device.
+
 ## v0.26.0 to v0.27.0
 
 ### Calls into an application's own BBMD are bounded

@@ -28,7 +28,7 @@ func (c *Client) DeviceCommunicationControl(ctx context.Context, target Target, 
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceDeviceCommunicationControl, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }
@@ -51,7 +51,7 @@ func (c *Client) ReinitializeDevice(ctx context.Context, target Target, req serv
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceReinitializeDevice, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }

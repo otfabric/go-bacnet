@@ -112,7 +112,8 @@ type NodeConfig struct {
 	// MaxBVLCLength and MaxNPDULength are the node's limits, sent in its
 	// Connect-Request and Advertisements (AB.2.8.1, AB.2.10.1). A longer
 	// message received ends the connection (the transport's read limit);
-	// a longer NPDU is not sent (ErrTooLong). Defaults
+	// a longer NPDU is not sent (ErrTooLong), nor is one whose message
+	// is longer than the Max-BVLC-Length the hub declared. Defaults
 	// DefaultMaxBVLCLength and DefaultMaxNPDULength.
 	MaxBVLCLength, MaxNPDULength int
 
@@ -478,8 +479,10 @@ func (n *Node) connector() {
 				delay = n.cfg.Reconnect
 				if primary := n.serveFailover(p); primary != nil {
 					n.serve(primary, HubPrimary)
-					n.wait(delay)
 				}
+				// Either connection was lost: the reconnect timeout
+				// too (AB.6.1).
+				n.wait(delay)
 				continue
 			}
 		}
@@ -1073,7 +1076,10 @@ func (n *Node) Local() bip.Endpoint { return n.VMAC().Endpoint() }
 // set), an Original-Broadcast-NPDU to all nodes, through the hub. Other
 // functions are ErrUnsupportedFunction. It queues the message and does not
 // wait for the transport; ErrNotConnected while there is no hub connection,
-// ErrQueueFull when the send queue is full. It implements bip.Transport.
+// ErrQueueFull when the send queue is full, ErrTooLong for an NPDU over
+// NodeConfig.MaxNPDULength, or one whose message is longer than the
+// Max-BVLC-Length the hub declared in its Connect-Accept. It implements
+// bip.Transport.
 func (n *Node) Send(ctx context.Context, pkt bip.OutboundPacket) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1112,6 +1118,9 @@ func (n *Node) Send(ctx context.Context, pkt bip.OutboundPacket) error {
 		Function: bvlcsc.FunctionEncapsulatedNPDU, MessageID: n.nextMsgID(),
 		Dest: bvlcsc.VMAC(dest), HasDest: true, Payload: m.Payload,
 	})
+	if !p.takes(len(b)) {
+		return ErrTooLong // a hub that enforces its limit would end the connection
+	}
 	if !p.send(b) {
 		if p.ctx.Err() != nil {
 			return ErrNotConnected

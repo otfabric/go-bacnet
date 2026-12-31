@@ -72,43 +72,52 @@ type learnt struct {
 	decide bool
 }
 
-// learn records that router reaches network, heard at now. announced says
+// learn records that router reaches network, heard at heard. announced says
 // that the router said so itself (I-Am-Router-To-Network), which makes it
 // the answer to a Who-Is-Router-To-Network sent within window.
-func (t *routeTable) learn(network uint16, router bip.Endpoint, now time.Time, announced bool, window time.Duration) learnt {
-	return t.learnIf(network, router, now, announced, window, true)
+func (t *routeTable) learn(network uint16, router bip.Endpoint, heard time.Time, announced bool, window time.Duration) learnt {
+	return t.learnIf(network, router, heard, announced, window, true)
 }
 
 // learnIf is learn when decided; otherwise it changes nothing and returns
 // decide where learn would record router for a network that the table
 // does not route through router (a new network, another router), so that
 // the caller asks the route decision first and calls it again.
-func (t *routeTable) learnIf(network uint16, router bip.Endpoint, now time.Time, announced bool, window time.Duration, decided bool) learnt {
+//
+// What was heard waits for the link goroutine and for decisions, so it may
+// come here after what was heard later: a route heard before the one the
+// table has through another router changes nothing, unless it is an answer
+// and that one is not.
+func (t *routeTable) learnIf(network uint16, router bip.Endpoint, heard time.Time, announced bool, window time.Duration, decided bool) learnt {
 	if network == 0 || network == 0xFFFF || !router.IsValid() {
 		return learnt{}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	at, asked := t.asked[network]
-	answer := announced && asked && now.Sub(at) < window
+	answer := announced && asked && !heard.Before(at) && heard.Sub(at) < window
 	cur, known := t.routes[network]
 	same := known && cur.router == router
 	switch {
+	case known && !same && cur.seen.After(heard) && (cur.answered || !answer):
+		return learnt{}
 	case !same && !decided && (answer || !known || !cur.answered):
 		return learnt{decide: true}
 	case answer:
-		cur = route{router: router, answered: true}
+		cur = route{router: router, seen: cur.seen, answered: true}
 	case same:
 	case cur.answered:
 		return learnt{recheck: true}
 	default:
-		cur = route{router: router}
+		cur = route{router: router, seen: cur.seen}
 	}
 	var out learnt
 	if !known && len(t.routes) >= t.limit {
 		out = learnt{evicted: true, network: t.evictLocked()}
 	}
-	cur.seen = now
+	if heard.After(cur.seen) {
+		cur.seen = heard
+	}
 	t.routes[network] = cur
 	return out
 }
@@ -182,46 +191,81 @@ func (t *routeTable) unasked(network uint16) {
 // that would change the table is decided first, on the link goroutine:
 // onLink reports that the caller runs there.
 func (s *Server) learnRoutes(n npdu.NPDU, p peer, onLink bool) {
+	asked := false
 	if n.Source.Scope() == bacnet.AddressRemoteStation {
-		s.learnRoute(n.Source.Network(), n.Source, p, false, onLink)
+		asked = s.learnRoute(n.Source.Network(), n.Source, p, false, onLink)
 	}
 	if n.NetworkMessage && n.NetMsgType == npdu.NetMsgIAmRouterToNetwork {
 		nets, err := npdu.DecodeNetworkList(n.NetMsgData)
 		if err != nil {
 			return
 		}
-		for _, net := range nets {
-			s.learnRoute(net, bacnet.Address{}, p, true, onLink)
+		if s.cfg.routeDecision != nil {
+			nets = distinct(nets) // a refused network is not remembered
+		}
+		s.learnList(nets, p, onLink, asked)
+	}
+}
+
+// learnList learns the routes to the networks an I-Am-Router-To-Network
+// lists. On the link goroutine at most one of them asks the application's
+// code in a turn (asked: this turn has): the rest of the list waits behind
+// the other sources' work, in the place this work holds.
+func (s *Server) learnList(nets []uint16, p peer, onLink, asked bool) {
+	for i, net := range nets {
+		if asked && onLink {
+			rest := nets[i:]
+			s.links.again(sourceOf(p.immediate.Addr), func() { s.learnList(rest, p, true, false) })
+			return
+		}
+		asked = s.learnRoute(net, bacnet.Address{}, p, true, onLink)
+	}
+}
+
+// distinct returns nets with each network once, in the order they came.
+func distinct(nets []uint16) []uint16 {
+	seen := make(map[uint16]bool, len(nets))
+	out := nets[:0]
+	for _, n := range nets {
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
 		}
 	}
+	return out
 }
 
 // learnRoute records that p.origin routes to network; source is the
 // station the NPDU came from when it was not announced. A route the
 // decision has to be asked about is queued for the link goroutine when the
 // caller is not on it, and dropped, reported, when that queue is full.
-func (s *Server) learnRoute(network uint16, source bacnet.Address, p peer, announced, onLink bool) {
+// asked reports that the application's code ran for it on the link
+// goroutine: the route decision, or a BBMD's LocalBroadcast.
+func (s *Server) learnRoute(network uint16, source bacnet.Address, p peer, announced, onLink bool) (asked bool) {
 	router := p.origin
-	l := s.routes.learnIf(network, router, s.clock.Now(), announced, s.answerWindow(), s.cfg.routeDecision == nil)
+	l := s.routes.learnIf(network, router, p.heard, announced, s.answerWindow(), s.cfg.routeDecision == nil)
 	if l.decide {
 		if !onLink {
 			if queued, overShare := s.toLink(p.immediate, func() { s.learnRoute(network, source, p, announced, true) }); !queued {
 				r := Request{Kind: RequestRoute, Network: network, Requester: Requester{Endpoint: p.origin, Via: p.immediate}, Broadcast: p.broadcast}
 				s.linkBusy("route decision", r, overShare)
 			}
-			return
+			return false
 		}
+		asked = true
 		if s.decideRoute(network, source, p, announced) != nil {
-			return
+			return asked
 		}
-		l = s.routes.learnIf(network, router, s.clock.Now(), announced, s.answerWindow(), true)
+		l = s.routes.learnIf(network, router, p.heard, announced, s.answerWindow(), true)
 	}
 	if l.evicted {
 		s.report(diag.KindRegistryEviction, "route dropped for a newer one: table full", map[string]any{"network": l.network, "limit": s.routes.limit})
 	}
 	if l.recheck && s.routes.ask(network, s.clock.Now(), s.routes.recheck) {
 		s.askRouter(network, p, onLink)
+		asked = asked || onLink && s.cfg.bbmd != nil
 	}
+	return asked
 }
 
 // askRouter is whoIsRouter for a route an NPDU from p revealed. With a
@@ -275,6 +319,14 @@ func (s *Server) whoIsRouter(network uint16) {
 // A route heard again through the router the table has is not asked: it
 // was decided when it was recorded, and only its age is renewed.
 //
+// With it the event notifications to a device recipient on a remote network
+// go through the router the table has for that network, as those to an
+// address recipient do, and not through the node that sent the device's
+// I-Am. The decision is about routes only: which address a device
+// recipient has is learnt from its I-Am, and a node that claims to be the
+// device on the local network, or as another station of a network with an
+// allowed router, is for the Authorizer to refuse.
+//
 // Without it the table records every route it learns, as before; the
 // Authorizer is not asked about routes. The decision is supplemental: the
 // table's own rules (the answered route kept against observations, the
@@ -288,7 +340,11 @@ func (s *Server) whoIsRouter(network uint16) {
 // meanwhile, and the route is recorded once the decision allows it. With
 // the link goroutine held and its queue full, the route is not learnt
 // (a FactLimit with ErrLinkBusy and a queue_drop diagnostic), and the next
-// NPDU that reveals it asks again (see Authorizer). The context carries
+// NPDU that reveals it asks again (see Authorizer). An
+// I-Am-Router-To-Network that lists several networks is decided network by
+// network, each once; when it is served on the link goroutine (with an
+// Authorizer or a BBMD) one is decided in a turn, and the work of other
+// sources is served between two. The context carries
 // the APDU timeout (WithTransactionOptions) and ends at Close; the server
 // waits for the decision that long at most, as for the Authorizer. A
 // decision that panics or calls runtime.Goexit refuses (ErrDecisionFailed),

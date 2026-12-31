@@ -296,7 +296,7 @@ func TestReadFDTAndDeleteFDTVirtual(t *testing.T) {
 	}
 
 	tr2 := virtual.New(local, clk, 16)
-	c2, err := New(WithTransport(AdaptVirtual(tr2)), withClock(clk), WithTransactionOptions(200*time.Millisecond, 0, 0))
+	c2, err := New(WithTransport(AdaptVirtual(tr2)), withClock(clk), WithNetworkManagementEnabled(NetworkManagementConfirm), WithTransactionOptions(200*time.Millisecond, 0, 0))
 	if err != nil {
 		t.Fatal(err)
 	}

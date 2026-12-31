@@ -22,7 +22,7 @@ func (c *Client) ConfirmedPrivateTransfer(ctx context.Context, target Target, re
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK && pdu.Type != apdu.TypeComplexACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceConfirmedPrivateTransfer, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }
@@ -47,7 +47,7 @@ func (c *Client) ConfirmedTextMessage(ctx context.Context, target Target, req se
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceConfirmedTextMessage, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }

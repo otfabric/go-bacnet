@@ -58,10 +58,13 @@ func startUlbios(t *testing.T, env ...string) *peerHandle {
 	return startPeer(t, ulbiosImage(), "ulbios", env...)
 }
 
-// ulbiosSilentClient waits ulbiosSilentTimeout once, without retries.
+// ulbiosSilentClient waits ulbiosSilentTimeout once, without retries. It opts
+// in to device management: the unanswered requests include
+// DeviceCommunicationControl and ReinitializeDevice.
 func ulbiosSilentClient(t *testing.T) *client.Client {
 	t.Helper()
-	return newClientOpts(t, client.WithTransactionOptions(ulbiosSilentTimeout, 0, ulbiosSilentTimeout))
+	return newClientOpts(t, client.WithTransactionOptions(ulbiosSilentTimeout, 0, ulbiosSilentTimeout),
+		client.WithDeviceManagementEnabled(client.DeviceManagementConfirm))
 }
 
 // requireUnanswered asserts that the adapter reported the request of

@@ -485,7 +485,11 @@ func (e *eventEngine) report(tr object.EventTransition) {
 // resolve finds where a destination is. A device recipient whose address
 // is not known yet gets a Who-Is and this notification is skipped, as
 // bacnet-stack does (nc.c). One Who-Is is sent per recipient and answer
-// window, however many notifications are skipped meanwhile.
+// window, however many notifications are skipped meanwhile. With a route
+// decision (WithRouteDecision) a device on a remote network is reached like
+// an address recipient there, through the router the table has for the
+// network, and not through the node its I-Am came from, which the decision
+// may have refused.
 func (e *eventEngine) resolve(d object.Destination) (to bip.Endpoint, dest bacnet.Address, broadcast, ok bool) {
 	s := e.s
 	if d.Device != nil {
@@ -495,6 +499,9 @@ func (e *eventEngine) resolve(d object.Destination) (to bip.Endpoint, dest bacne
 		ask := !known && e.askLocked(inst, s.clock.Now())
 		e.bmu.Unlock()
 		if known {
+			if s.cfg.routeDecision != nil && b.addr.Scope() == bacnet.AddressRemoteStation {
+				return e.route(b.addr, d.Confirmed)
+			}
 			return b.to, b.addr, false, true
 		}
 		if !ask {
@@ -519,30 +526,35 @@ func (e *eventEngine) resolve(d object.Destination) (to bip.Endpoint, dest bacne
 		// its DNET, for the routers to forward.
 		return bip.Endpoint{}, addr, true, true
 	case addr.Scope() == bacnet.AddressRemoteStation:
-		// Through the router of the network (routeTable). When it is not
-		// known yet a Who-Is-Router-To-Network asks for it (clause 6.4.1),
-		// as bacnet-stack does for an address recipient (nc.c
-		// Notification_Class_find_recipient). A confirmed notification is
-		// then skipped, like one to an unbound device; an unconfirmed one
-		// still goes out as a local broadcast with its DNET, as
-		// bacnet-stack sends a remote destination without a router MAC
-		// (h_bbmd.c bvlc_send_pdu).
-		if router, known := s.routes.lookup(addr.Network()); known {
-			return router, addr, false, true
-		}
-		msg := "event recipient network has no known router"
-		if s.routes.ask(addr.Network(), s.clock.Now(), s.answerWindow()) {
-			s.whoIsRouter(addr.Network())
-			msg += "; Who-Is-Router-To-Network sent"
-		}
-		if d.Confirmed {
-			s.report(diag.KindEvent, msg, map[string]any{"to": addr.String()})
-			return bip.Endpoint{}, bacnet.Address{}, false, false
-		}
-		return bip.Endpoint{}, addr, true, true
+		return e.route(addr, d.Confirmed)
 	}
 	ep, ok := endpointFromMAC(addr.MAC().Bytes())
 	return ep, addr, false, ok
+}
+
+// route finds the way to a station on a remote network: the router of the
+// network (routeTable). When it is not known yet a
+// Who-Is-Router-To-Network asks for it (clause 6.4.1), as bacnet-stack does
+// for an address recipient (nc.c Notification_Class_find_recipient). A
+// confirmed notification is then skipped, like one to an unbound device; an
+// unconfirmed one still goes out as a local broadcast with its DNET, as
+// bacnet-stack sends a remote destination without a router MAC (h_bbmd.c
+// bvlc_send_pdu).
+func (e *eventEngine) route(addr bacnet.Address, confirmed bool) (to bip.Endpoint, dest bacnet.Address, broadcast, ok bool) {
+	s := e.s
+	if router, known := s.routes.lookup(addr.Network()); known {
+		return router, addr, false, true
+	}
+	msg := "event recipient network has no known router"
+	if s.routes.ask(addr.Network(), s.clock.Now(), s.answerWindow()) {
+		s.whoIsRouter(addr.Network())
+		msg += "; Who-Is-Router-To-Network sent"
+	}
+	if confirmed {
+		s.report(diag.KindEvent, msg, map[string]any{"to": addr.String()})
+		return bip.Endpoint{}, bacnet.Address{}, false, false
+	}
+	return bip.Endpoint{}, addr, true, true
 }
 
 // iAm records the address of a device that is an event recipient.

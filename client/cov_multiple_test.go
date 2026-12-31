@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -137,7 +138,8 @@ func TestSubscribeCOVPropertyMultipleProtocolViolation(t *testing.T) {
 	injectUnicastNPDU(t, env.ClientTr, env.Peer, env.Clk.Now(), apdu.AppendComplexACK(nil, apdu.ComplexACK{
 		InvokeID: invokeID, ServiceChoice: apdu.ServiceSubscribeCOVPropertyMultiple,
 	}))
-	if err := <-errCh; err != bacnet.ErrProtocolViolation {
+	err := <-errCh
+	if _, unknown := errors.AsType[*bacnet.OutcomeUnknownError](err); !unknown || !errors.Is(err, bacnet.ErrProtocolViolation) {
 		t.Fatalf("got %v", err)
 	}
 }

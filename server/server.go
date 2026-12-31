@@ -47,8 +47,10 @@ var ErrInvalidConfig = bacnet.ErrInvalidConfig
 
 // Server serves one Device.
 type Server struct {
-	cfg    config
-	dev    *object.Device
+	cfg config
+	dev *object.Device
+	// detach takes one object out of dev; dev gives it when it is bound.
+	detach func(id bacnet.ObjectIdentifier, want object.Object) (object.Object, error)
 	tr     bip.Transport
 	limits bacnet.DecodeLimits
 	diag   diag.Sink

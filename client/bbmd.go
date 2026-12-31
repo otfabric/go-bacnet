@@ -172,14 +172,6 @@ func (f *fdState) clearAttempt(a *fdAttempt) {
 	}
 }
 
-// attemptPendingFrom reports whether a registration attempt with from is
-// awaiting its BVLC-Result.
-func (f *fdState) attemptPendingFrom(from bip.Endpoint) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.pending != nil && from.Equal(f.pending.bbmd)
-}
-
 func (f *fdState) handleResult(code uint16, from bip.Endpoint) {
 	if code == bvlc.ResultDistributeBroadcastToNetworkNAK && from.Equal(f.bbmd) {
 		// The BBMD could not forward a Distribute-Broadcast-To-Network (J.4.5),
@@ -196,6 +188,14 @@ func (f *fdState) handleResult(code uint16, from bip.Endpoint) {
 		case f.kick <- struct{}{}:
 		default:
 		}
+		return
+	}
+	if code != bvlc.ResultRegisterForeignDeviceNAK && operationNAK(code) {
+		f.diag.Report(diag.Event{
+			Kind:    diag.KindForeignDevice,
+			Message: "BVLC-Result of an operation that has ended",
+			Fields:  map[string]any{"code": code, "from": from.String()},
+		})
 		return
 	}
 	f.mu.Lock()
@@ -427,6 +427,14 @@ func (c *Client) fdWait(wait time.Duration, ended time.Time, expiry *fdExpiry) b
 // an expiry that falls into the wait is handled here.
 func (c *Client) registerFD(ctx context.Context, expiry *fdExpiry) (time.Time, error) {
 	f := c.fd
+	if err := c.bvlcTurn(ctx, f.bbmd, nil, expiry); err != nil {
+		return c.clock.Now(), err
+	}
+	unanswered := false
+	left := c.clock.Now() // when Send returned: the request had left by then
+	defer func() {        // one APDU timeout after the wait for its Result
+		c.bvlcOps.registrationEnded(f.bbmd, unanswered, left.Add(2*c.cfg.apduTimeout))
+	}()
 	a := f.beginAttempt()
 	defer f.clearAttempt(a)
 
@@ -438,7 +446,10 @@ func (c *Client) registerFD(ctx context.Context, expiry *fdExpiry) (time.Time, e
 		return time.Time{}, err
 	}
 	sent := c.clock.Now()
-	if err := c.send(ctx, OutboundPacket{Data: frame, Destination: f.bbmd}); err != nil {
+	err = c.send(ctx, OutboundPacket{Data: frame, Destination: f.bbmd})
+	left = c.clock.Now()
+	if err != nil {
+		unanswered = true
 		return sent, err
 	}
 	timer := c.clock.NewTimer(c.cfg.apduTimeout)
@@ -455,6 +466,7 @@ func (c *Client) registerFD(ctx context.Context, expiry *fdExpiry) (time.Time, e
 			// BACnet BVLC-Result has no attempt identifier. A delayed Result for an
 			// earlier registration to the same BBMD is indistinguishable from a
 			// Result for the current attempt once a later attempt is pending.
+			unanswered = true
 			return sent, bacnet.ErrTimeout
 		case code := <-a.ch:
 			if code != 0 {

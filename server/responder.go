@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +25,9 @@ import (
 // executed, is dropped. Once the final reply is sent the transaction state
 // machine returns to IDLE and is released (clause 5.4.5): a later request
 // with the same requester and invoke ID is a new request and is executed.
+// The requester can have the reply before that release, so another request
+// with the key of an answered transaction takes its place (supersedeLocked);
+// one with equal content still counts as the repeat it may be.
 // Requesters that start every run with the same invoke ID from the same
 // address (the bacnet-stack command-line tools) depend on that; bacnet-stack
 // keeps no cache of completed replies either.
@@ -63,6 +67,9 @@ type rtx struct {
 	acks      chan *apdu.SegmentACK
 	aborted   chan struct{}
 	abortOnce sync.Once
+	// answered: the whole answer was sent, or is just being sent. The requester may have it before
+	// done runs, and use the invoke ID again (supersedeLocked).
+	answered bool
 	// counted: the reassembly holds a share of the reassembly limits, with
 	// buffered octets; replying: a segmented reply holds a share of the
 	// reply limits.
@@ -148,6 +155,45 @@ func (r *responder) done(t *rtx) {
 	}
 }
 
+// answer marks t before its answer, or the last segment of it, is sent.
+func (r *responder) answer(t *rtx) {
+	r.mu.Lock()
+	t.answered = true
+	r.mu.Unlock()
+}
+
+// abort answers t with an Abort, unless its invoke ID belongs to another
+// transaction by now. The requester can use the ID again as soon as it has it.
+func (r *responder) abort(t *rtx, reason uint8) {
+	r.mu.Lock()
+	current := r.tx[t.key] == t
+	t.answered = true
+	r.mu.Unlock()
+	if current {
+		r.s.sendAbort(t.peer, t.invokeID, reason)
+	}
+}
+
+// supersedeLocked ends t when a request with its key is another one: the
+// requester takes an invoke ID again only when it has done with it, and can
+// have the answer before the worker that sent it ends the transaction. While
+// t is being executed, or its answer is sent in part only, nothing is
+// superseded: what arrives then can be a duplicate of an earlier request that
+// was under way for long, and a requester that gives up sends an Abort. Such a
+// duplicate is still taken for a new request between the last segment and its
+// SegmentACK. An equal request counts as a
+// repeat of t until t ended. The caller holds r.mu.
+func (r *responder) supersedeLocked(t *rtx, equal bool) bool {
+	if !t.answered || equal {
+		return false
+	}
+	if t.aborted != nil {
+		t.abortOnce.Do(func() { close(t.aborted) }) // no more segments of it
+	}
+	delete(r.tx, t.key) // done gives back the shares
+	return true
+}
+
 // expire drops stale reassemblies.
 func (r *responder) expire(now time.Time) {
 	r.mu.Lock()
@@ -175,7 +221,7 @@ func (r *responder) confirmed(req *apdu.ConfirmedRequest, p peer) {
 	}
 	content := string(append([]byte{req.ServiceChoice}, req.Payload...))
 	r.mu.Lock()
-	if t, busy := r.tx[key]; busy {
+	if t, busy := r.tx[key]; busy && !r.supersedeLocked(t, t.content == content) {
 		r.mu.Unlock()
 		if t.content == content || t.segmented {
 			r.s.report(diag.KindTransaction, "repeated request dropped while executing", map[string]any{"invoke_id": req.InvokeID, "from": p.origin.String()})
@@ -189,6 +235,13 @@ func (r *responder) confirmed(req *apdu.ConfirmedRequest, p peer) {
 	r.execute(t, req.Payload)
 }
 
+// startsWith reports whether the first segment req can be a repeat of t's,
+// which was answered: before the last segment t has no content.
+func (t *rtx) startsWith(req *apdu.ConfirmedRequest) bool {
+	return t.header.SegmentedMessage && t.service == req.ServiceChoice &&
+		strings.HasPrefix(t.content[1:], string(req.Payload))
+}
+
 // segment handles one segment of a segmented confirmed request.
 func (r *responder) segment(req *apdu.ConfirmedRequest, p peer, key string) {
 	s := r.s
@@ -199,6 +252,9 @@ func (r *responder) segment(req *apdu.ConfirmedRequest, p peer, key string) {
 	now := s.clock.Now()
 	r.mu.Lock()
 	t, ok := r.tx[key]
+	if ok && t.answered && req.SequenceNumber == 0 && r.supersedeLocked(t, t.startsWith(req)) {
+		ok = false
+	}
 	if !ok {
 		if req.SequenceNumber != 0 {
 			r.mu.Unlock()
@@ -345,21 +401,24 @@ func (r *responder) finish(ctx context.Context, t *rtx, req *apdu.ConfirmedReque
 	remoteMax, _ := apdu.DecodeMaxAPDUSize(apdu.MaxAPDUCode(req.MaxAPDU))
 	limit := int(min(remoteMax, s.cfg.maxAPDU))
 	if !complex || len(reply) <= limit {
-		if err := s.reply(t.peer, reply); err == nil && res.after != nil {
+		r.answer(t)
+		err := s.reply(t.peer, reply)
+		r.done(t) // before after, which may take its time
+		if err == nil && res.after != nil {
 			res.after()
 		}
 		return
 	}
 	// The reply needs segmentation (clause 5.2, 5.4.5).
 	if !req.SegmentedResponseAccepted || !s.cfg.segmentation {
-		s.sendAbort(t.peer, req.InvokeID, bacnet.AbortReasonSegmentationNotSupported)
+		r.abort(t, bacnet.AbortReasonSegmentationNotSupported)
 		return
 	}
 	segSize := limit - 5 // segmented ComplexACK header
 	count := segment.Count(len(payload), segSize)
 	maxSegs := decodeMaxSegments(req.MaxSegments)
 	if (maxSegs > 0 && count > maxSegs) || count > s.cfg.maxSegments || count > segment.MaxSegments {
-		s.sendAbort(t.peer, req.InvokeID, bacnet.AbortReasonBufferOverflow)
+		r.abort(t, bacnet.AbortReasonBufferOverflow)
 		return
 	}
 	if ctx.Err() != nil {
@@ -368,7 +427,7 @@ func (r *responder) finish(ctx context.Context, t *rtx, req *apdu.ConfirmedReque
 	if !r.admitReply(t) {
 		s.report(diag.KindTransaction, "segmented reply refused: reply limits reached", map[string]any{"invoke_id": req.InvokeID, "from": t.peer.origin.String()})
 		s.limitReached(ctx, Request{Kind: RequestConfirmed, Service: req.ServiceChoice, InvokeID: req.InvokeID, Requester: t.peer.requester()}, ErrSegmentLimit)
-		s.sendAbort(t.peer, req.InvokeID, bacnet.AbortReasonOutOfResources)
+		r.abort(t, bacnet.AbortReasonOutOfResources)
 		return
 	}
 	acks := make(chan *apdu.SegmentACK, 16)
@@ -388,7 +447,7 @@ func (r *responder) finish(ctx context.Context, t *rtx, req *apdu.ConfirmedReque
 		defer cancel()
 		if err := r.sendSegments(sctx, t, &hdr, payload, segSize, count, acks); err != nil {
 			if ctx.Err() == nil && sctx.Err() != nil {
-				s.sendAbort(t.peer, hdr.InvokeID, bacnet.AbortReasonTSMTimeout)
+				r.abort(t, bacnet.AbortReasonTSMTimeout)
 			}
 			s.report(diag.KindTransaction, "segmented reply ended", map[string]any{"invoke_id": hdr.InvokeID, "error": err.Error()})
 		}
@@ -447,6 +506,14 @@ func (r *responder) sendSegments(ctx context.Context, t *rtx, req *apdu.Confirme
 	for acked < count-1 {
 		end := min(acked+1+window, count)
 		for i := acked + 1; i < end; i++ {
+			select {
+			case <-t.aborted:
+				return errAborted
+			default:
+			}
+			if i == count-1 {
+				r.answer(t)
+			}
 			if err := s.reply(t.peer, encode(i)); err != nil {
 				return err
 			}
@@ -464,7 +531,7 @@ func (r *responder) sendSegments(ctx context.Context, t *rtx, req *apdu.Confirme
 			case <-timer.C():
 				retries++
 				if retries > s.cfg.retries {
-					s.sendAbort(t.peer, req.InvokeID, bacnet.AbortReasonTSMTimeout)
+					r.abort(t, bacnet.AbortReasonTSMTimeout)
 					return errSegmentTimeout
 				}
 				progressed = true // resend the window

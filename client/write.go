@@ -28,7 +28,7 @@ func (c *Client) WriteProperty(ctx context.Context, target Target, object bacnet
 		return err
 	}
 	if pdu.Type != apdu.TypeSimpleACK {
-		return bacnet.ErrProtocolViolation
+		return unusableAnswer(apdu.ServiceWriteProperty, bacnet.ErrProtocolViolation)
 	}
 	return nil
 }

@@ -15,7 +15,7 @@ import (
 func writerless(v VMAC, queue int) *peer {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &peer{conn: newStuckConn(), info: ConnInfo{PeerVMAC: v}, ctx: ctx, cancel: cancel,
-		out: make(chan outbound, queue), ended: make(chan struct{})}
+		out: make(chan outbound, queue), ended: make(chan struct{}), peerMaxBVLC: 1600, peerMaxNPDU: 1497}
 }
 
 // register makes the peers connections of h.
@@ -30,8 +30,8 @@ func register(h *Hub, ps ...*peer) {
 // FuzzHubHandle feeds arbitrary messages from a node to the hub function:
 // no panic; every message queued for the sender or another node is a
 // well-formed BVLC-SC message; what reaches another node carries the
-// sender's VMAC as its origin, and a destination only when it is a
-// broadcast.
+// sender's VMAC as its origin, a destination only when it is a broadcast,
+// and is within the Max-BVLC-Length that node declared.
 func FuzzHubHandle(f *testing.F) {
 	seeds := []bvlcsc.Message{
 		{Function: bvlcsc.FunctionEncapsulatedNPDU, MessageID: 1, HasDest: true, Dest: bvlcsc.VMAC(vmacB), Payload: npdu},
@@ -79,6 +79,9 @@ func FuzzHubHandle(f *testing.F) {
 			}
 			if !m.HasOrigin || VMAC(m.Origin) != vmacA || (m.HasDest && m.Dest != bvlcsc.BroadcastVMAC) {
 				t.Fatalf("forwarded %+v", m)
+			}
+			if len(o.data) > 1600 {
+				t.Fatalf("forwarded %d octets", len(o.data))
 			}
 		}
 	})

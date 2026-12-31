@@ -24,7 +24,8 @@ Defined in package `bacnet`:
 | `ErrDeviceManagementDisabled` | DeviceCommunicationControl / ReinitializeDevice without `WithDeviceManagementEnabled` |
 
 Package `client` adds `ErrNoRoute` (no known router to a remote network),
-`ErrNetworkManagementDisabled`, `ErrMissingServicePolicy` and
+`ErrNetworkManagementDisabled` (Write-BDT or Delete-FDT without
+`WithNetworkManagementEnabled`; nothing was sent), `ErrMissingServicePolicy` and
 `ErrServiceNotAllowed` (a service `WithAllowedConfirmedServices` or
 `WithAllowedUnconfirmedServices` does not list; nothing was sent); all four
 wrap `bacnet.ErrUnsupported`.
@@ -77,8 +78,14 @@ if errors.Is(err, bacnet.ErrAPDUTooLarge) {
 
 Returned when a request **may have executed** remotely but no definitive
 response was observed. After transmission has been attempted, timeout, context
-cancellation, `Close`, or an ambiguous transport failure wraps as
-`*OutcomeUnknownError` for:
+cancellation, `Close`, an ambiguous transport failure, a SegmentACK for a
+segment that was not sent, a segmented answer that could not be
+reassembled, or an acknowledgement before the last segment was sent wraps as
+`*OutcomeUnknownError` (`InvokeConfirmed` with `SideEffecting` wraps in the
+same cases for any service choice). So does, in the typed helpers, a positive
+answer that cannot be used: the wrong kind of acknowledgement, or a payload
+that does not decode (`ErrProtocolViolation` or `ErrMalformed` as the cause).
+This holds for:
 
 every service that changes the device, i.e. every entry of the
 confirmed-service policy registry with `OutcomeUnknownAfterSend`
@@ -87,8 +94,12 @@ SubscribeCOV / SubscribeCOVProperty / SubscribeCOVPropertyMultiple (including
 cancellation and renewal), AcknowledgeAlarm, AtomicWriteFile, CreateObject,
 DeleteObject, Add/RemoveListElement, ConfirmedPrivateTransfer,
 ConfirmedTextMessage, LifeSafetyOperation, VT services, AuthRequest,
-DeviceCommunicationControl and ReinitializeDevice. Reads return the plain
-cause (`ErrTimeout`, `ctx.Err()`, `ErrClosed`).
+DeviceCommunicationControl and ReinitializeDevice; and for the writes to a
+BBMD's tables, `WriteBroadcastDistributionTable` (`Operation` `Write-BDT`) and
+`DeleteForeignDeviceTableEntry` (`Delete-FDT`). Reads return the plain
+cause (`ErrTimeout`, `ctx.Err()`, `ErrClosed`). So does a state-changing
+request of which nothing was sent, for instance because the context had ended
+before the call.
 
 ```go
 var unknown *bacnet.OutcomeUnknownError
@@ -135,11 +146,25 @@ These represent peer PDUs, not local validation failures:
 | `*RejectError` | Reject (invoke ID, reason) |
 | `*AbortError` | Abort (invoke ID, server flag, reason) |
 
-A remote error is a **definite** answer: the device received the request and
-refused it. It is never wrapped in `OutcomeUnknownError`.
+An Error or a Reject is a **definite** answer: the device received the request
+and did not carry it out. (A WritePropertyMultiple-Error names the first
+element that failed; the ones before it were written.) It is never wrapped in
+`OutcomeUnknownError`.
 
-An `*AbortError` with `Server` false was not sent by the device: the client
-ended the transaction itself. While it receives a segmented response the
+An Abort is an answer, but no proof that nothing was done. A device also sends
+one when it carried out the request and then cannot return the answer, and
+BACpypes3 0.2.2 sends one after it applied the first writes of a
+WritePropertyMultiple ([INTEROP.md](INTEROP.md)). No abort reason says that
+nothing was done. So the Abort of a state-changing request is an
+`OutcomeUnknownError` whose cause is the `*AbortError`, which `errors.As`
+finds: read the value back before you repeat the request. Only an Abort that
+arrives before the last segment of the request was sent is returned as it is:
+the device had nothing to carry out yet. The Abort of a read is a plain
+`*AbortError`.
+
+An `*AbortError` with `Server` false usually comes from the client itself,
+which ended the transaction; some devices send their Aborts without the server
+flag too, and the two look the same. While it receives a segmented response the
 reason is tsm-timeout (a segment is overdue), or a limit on the reply. The
 device had then begun its ComplexACK, so it had carried out the request, and
 only its answer is incomplete: do not read this error as a refusal.
@@ -364,7 +389,8 @@ ended or after `Close`), and the `Fact.Err` values `server.ErrWorkersBusy`,
 for `errors.Is`; they reach the application in a `server.Fact`, never the
 network as text. `bbmd.ErrRegistrationsRejected`, `ErrPeerRegistration`,
 `ErrTableFull`, `ErrNotRegistered` and `ErrConfirmedBroadcast` are the
-reasons of a `bbmd.Fact`.
+reasons of a `bbmd.Fact`. `ErrPeerRegistration` covers a BDT peer, the BBMD
+itself, and a broadcast address that reaches one of them.
 
 The client's `Authorizer` (`client.WithAuthorizer`) selects the answer to a
 refused confirmed notification the same way, as a bare Error by default;
@@ -409,7 +435,7 @@ Package `sc` returns these from `NewNode`, `NewHub`, `Send`, `Recv` and
 | `sc.ErrClosed` | the node is closed; wraps `bacnet.ErrClosed` |
 | `sc.ErrNotConnected` | `Send` while the node has no hub connection |
 | `sc.ErrQueueFull` | the send queue was full (`Send`), or the receive queue (`FactLimit`) |
-| `sc.ErrTooLong` | an NPDU over `MaxNPDULength` (`Send`), or one no Annex J frame carries (`FactLimit`) |
+| `sc.ErrTooLong` | an NPDU over `MaxNPDULength`, or whose message is longer than the Max-BVLC-Length the hub declared (`Send`); an NPDU no Annex J frame carries, or a message a hub did not forward to one or more nodes because it is longer than the Max-BVLC-Length they declared (`FactLimit`: `Conn` is the connection the message came from and no evidence of misbehaviour, and the text names one of the nodes that did not get it) |
 | `sc.ErrUnsupportedFunction` | `Send` of an Annex J frame other than Original-Unicast-NPDU or Original-Broadcast-NPDU |
 | `sc.ErrSubprotocol` | a connection whose WebSocket subprotocol is not the hub one (`FactRefused`) |
 | `sc.ErrConnectWait` | no Connect-Accept within the connect wait timeout (`FactRefused`) |

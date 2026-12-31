@@ -152,6 +152,13 @@ func writeRaw(t testing.TB, c *sctest.Conn, b []byte) {
 // the Connect-Request and answers Connect-Accept.
 func accept(t testing.TB, c *sctest.Conn) bvlcsc.Connect {
 	t.Helper()
+	return acceptLimits(t, c, 1600, 1497)
+}
+
+// acceptLimits is accept with the Max-BVLC-Length and Max-NPDU-Length of
+// the Connect-Accept.
+func acceptLimits(t testing.TB, c *sctest.Conn, maxBVLC, maxNPDU uint16) bvlcsc.Connect {
+	t.Helper()
 	m := read(t, c)
 	if m.Function != bvlcsc.FunctionConnectRequest {
 		t.Fatalf("got %v, want Connect-Request", m.Function)
@@ -161,7 +168,7 @@ func accept(t testing.TB, c *sctest.Conn) bvlcsc.Connect {
 		t.Fatal(err)
 	}
 	write(t, c, bvlcsc.Message{Function: bvlcsc.FunctionConnectAccept, MessageID: m.MessageID,
-		Payload: bvlcsc.Connect{VMAC: bvlcsc.VMAC(hubVMAC), DeviceUUID: hubUUID, MaxBVLCLength: 1600, MaxNPDULength: 1497}.Append(nil)})
+		Payload: bvlcsc.Connect{VMAC: bvlcsc.VMAC(hubVMAC), DeviceUUID: hubUUID, MaxBVLCLength: maxBVLC, MaxNPDULength: maxNPDU}.Append(nil)})
 	return req
 }
 

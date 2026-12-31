@@ -4,6 +4,7 @@ package server
 
 import (
 	"net/netip"
+	"sync"
 	"testing"
 	"testing/synctest"
 )
@@ -183,4 +184,135 @@ func TestFairQueueShareBindsAt(t *testing.T) {
 	if ok, over := q.push(src(2), 0); !ok || over {
 		t.Fatalf("another source at bindAt: queued %v, over %v", ok, over)
 	}
+}
+
+// holdTakers starts n goroutines that take the works of q and hold each
+// until release is closed. The function it returns reports how many works
+// of a source were taken so far.
+func holdTakers(q *fairQueue[int], n int, done, release <-chan struct{}) func(netip.Prefix) int {
+	var mu sync.Mutex
+	taken := make(map[netip.Prefix]int)
+	for range n {
+		go func() {
+			for {
+				s, _, ok := q.next(done)
+				if !ok {
+					return
+				}
+				mu.Lock()
+				taken[s]++
+				mu.Unlock()
+				<-release
+				q.finish(s)
+			}
+		}()
+	}
+	return func(s netip.Prefix) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return taken[s]
+	}
+}
+
+// The places the waiting goroutines give are for work they may take: a
+// source that runs its running share does not use them up, and other
+// sources' work is queued and taken while goroutines wait.
+func TestFairQueueIdleCreditRespectsRunShare(t *testing.T) {
+	t.Run("no places", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			q := newFairQueue[int](4, 0, 1, 0, 1, false)
+			done, release := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			defer close(done)
+			taken := holdTakers(q, 4, done, release)
+			synctest.Wait()
+			admitted := 0
+			for i := range 4 {
+				if ok, _ := q.push(src(1), i); ok {
+					admitted++
+				}
+				synctest.Wait()
+			}
+			for n := byte(2); n <= 4; n++ {
+				if ok, over := q.push(src(n), 0); !ok || over {
+					t.Fatalf("source %d with goroutines waiting: queued %v, over %v", n, ok, over)
+				}
+				synctest.Wait()
+				if taken(src(n)) != 1 {
+					t.Fatalf("source %d's work not taken", n)
+				}
+			}
+			if admitted != 2 || taken(src(1)) != 1 {
+				t.Fatalf("source 1: %d admitted, %d running, want 2 and 1: one waits behind the running one", admitted, taken(src(1)))
+			}
+			// None waits any more, and there is no place.
+			if ok, over := q.push(src(5), 0); ok || over {
+				t.Fatalf("with every goroutine busy: queued %v, over %v", ok, over)
+			}
+		})
+	})
+	t.Run("fewer places than goroutines", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			q := newFairQueue[int](64, 16, 2, 8, 8, false)
+			done, release := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			defer close(done)
+			taken := holdTakers(q, 64, done, release)
+			synctest.Wait()
+			// All at once, whichever goroutines have run meanwhile.
+			admitted := 0
+			for i := range 100 {
+				if ok, _ := q.push(src(1), i); ok {
+					admitted++
+				}
+			}
+			synctest.Wait()
+			if n := taken(src(1)); n != 8 || admitted != 16 || q.len() != 8 {
+				t.Fatalf("source 1: %d admitted, %d running, %d queued; want 16, 8 and half of the queue", admitted, n, q.len())
+			}
+			for n := byte(2); n <= 8; n++ {
+				for i := range 8 {
+					if ok, over := q.push(src(n), i); !ok || over {
+						t.Fatalf("source %d's work %d: queued %v, over %v", n, i, ok, over)
+					}
+				}
+			}
+			synctest.Wait()
+			for n := byte(2); n <= 8; n++ {
+				if taken(src(n)) != 8 {
+					t.Fatalf("source %d runs %d, want 8", n, taken(src(n)))
+				}
+			}
+		})
+	})
+}
+
+// A work is answered before its goroutine calls finish, so the next one of
+// a source that sends one at a time may come while the source still runs
+// its running share: with a goroutine idle it is queued, also without
+// places, and taken once the first ends.
+func TestFairQueueNextWorkBeforeFinish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newFairQueue[int](4, 0, 1, 0, 1, false)
+		done, release := make(chan struct{}), make(chan struct{})
+		end := sync.OnceFunc(func() { close(release) })
+		defer end()
+		defer close(done)
+		taken := holdTakers(q, 4, done, release)
+		synctest.Wait()
+		for i := range 2 {
+			if ok, over := q.push(src(1), i); !ok || over {
+				t.Fatalf("work %d with goroutines waiting: queued %v, over %v", i, ok, over)
+			}
+			synctest.Wait()
+		}
+		if n := taken(src(1)); n != 1 {
+			t.Fatalf("%d run, want the running share of 1", n)
+		}
+		end()
+		synctest.Wait()
+		if n := taken(src(1)); n != 2 || q.holders() != 0 {
+			t.Fatalf("%d taken, %d sources left", n, q.holders())
+		}
+	})
 }

@@ -793,3 +793,298 @@ func TestRecipientLimitsRouteRecheck(t *testing.T) {
 		h.silent(0)
 	})
 }
+
+// silentDestinations is how many destinations at
+// maxPendingPerDestination requests each would hold every invoke ID.
+const silentDestinations = 256 / maxPendingPerDestination
+
+// subscribeSilently makes, or renews, maxPendingPerDestination confirmed
+// COV subscriptions of each of silentDestinations destinations.
+func (h *harness) subscribeSilently(from func(i int) (bip.Endpoint, bacnet.Address)) {
+	h.t.Helper()
+	for i := range silentDestinations {
+		ep, source := from(i)
+		for pid := range maxPendingPerDestination {
+			p := mustEncode(h.t)(service.EncodeSubscribeCOV(service.SubscribeCOVRequest{ProcessIdentifier: uint32(pid + 1), MonitoredObject: av1, IssueConfirmed: true, Lifetime: 600}))
+			h.injectFrom(ep, bvlc.FunctionOriginalUnicastNPDU, npdu.NPDU{Version: npdu.Version1, ExpectingReply: true, Source: source,
+				APDU: apdu.AppendConfirmedRequest(nil, apdu.ConfirmedRequest{MaxAPDU: 5, InvokeID: uint8(pid), ServiceChoice: apdu.ServiceSubscribeCOV, Payload: p})})
+			idle()
+		}
+	}
+	if n := h.s.cov.count(); n != silentDestinations*maxPendingPerDestination {
+		h.t.Fatalf("%d subscriptions", n)
+	}
+}
+
+// claimedStation is the i-th remote station behind clientEP.
+func claimedStation(i int) (bip.Endpoint, bacnet.Address) {
+	return clientEP, bacnet.RemoteStation(5, bacnet.MustMAC([]byte{byte(i + 1)}))
+}
+
+// twoAddresses is the i-th of the destinations on the ports of two
+// addresses.
+func twoAddresses(i int) (bip.Endpoint, bacnet.Address) {
+	return sourceEP(1+i%2, uint16(47808+i)), bacnet.Address{}
+}
+
+// operatorAlarm adds AI-9 reporting to operatorEP with confirmed
+// notifications.
+func operatorAlarm(t *testing.T, h *harness) *object.Point {
+	t.Helper()
+	nc, err := object.NewNotificationClass(object.NotificationClassConfig{Instance: 7, Name: "NC-7",
+		Recipients: []object.Destination{{ValidDays: 0x7F, To: allDay, MAC: macOf(operatorEP), ProcessID: 4, Confirmed: true, Transitions: 7}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.dev.Add(nc); err != nil {
+		t.Fatal(err)
+	}
+	return reportingAI(t, h, 7)
+}
+
+// Subscribers that do not answer, however many destinations they are, hold
+// at most 224 of the 256 invoke IDs, and those of one address (claimed
+// stations behind it, or its ports) 192, so that a confirmed event
+// notification to another recipient is sent at once. The COV notifications
+// past that wait for an invoke ID and are sent.
+func TestConfirmedEventNotificationWithSilentSubscribersOnManyDestinations(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		from func(i int) (bip.Endpoint, bacnet.Address)
+		held int
+	}{
+		{"claimed stations", claimedStation, 192},
+		{"ports", func(i int) (bip.Endpoint, bacnet.Address) { return sourceEP(1, uint16(47808+i)), bacnet.Address{} }, 192},
+		{"two addresses", twoAddresses, 224},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inBubble(t, func(t *testing.T) {
+				h := newHarness(t, WithTransactionOptions(3*time.Second, 3, 2*time.Second))
+				ai := operatorAlarm(t, h)
+				h.subscribeSilently(tc.from)
+				pending := h.pendingInvokeIDs()
+				if err := ai.SetPresentValue(bacnet.RealValue(95)); err != nil {
+					t.Fatal(err)
+				}
+				idle()
+				if n := h.sentTo(operatorEP, isConfirmed(apdu.ServiceConfirmedEventNotification)); n != 1 {
+					t.Fatalf("%d event notifications sent with %d invoke IDs held by the subscribers, want 1; diagnostics %+v", n, pending, h.diagnostics("event"))
+				}
+				if pending != tc.held {
+					t.Fatalf("the subscribers hold %d invoke IDs, want %d", pending, tc.held)
+				}
+				// The pending requests time out after four attempts; those
+				// that waited are sent then.
+				time.Sleep(13 * time.Second)
+				idle()
+				notified := make(map[string]bool)
+				for _, p := range h.tr.Outbox() {
+					if s := decodeSent(t, p); isConfirmed(apdu.ServiceConfirmedCOVNotification)(s) {
+						n, err := service.DecodeCOVNotification(s.pdu.ConfirmedRequest.Payload, bacnet.DefaultDecodeLimits())
+						if err != nil {
+							t.Fatal(err)
+						}
+						notified[fmt.Sprint(s.pkt.Destination, s.npdu.Destination, n.ProcessIdentifier)] = true
+					}
+				}
+				if want := silentDestinations * maxPendingPerDestination; len(notified) != want {
+					t.Fatalf("%d subscriptions notified, want %d", len(notified), want)
+				}
+				for _, d := range h.diagnostics("cov") {
+					if d.Fields["error"] == errNoInvokeID.Error() {
+						t.Fatalf("a COV notification found no invoke ID: %+v", d)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A COV notification that waits for an invoke ID gives up when its
+// subscription ends, and gives its destination's place back.
+func TestCOVNotificationWaitingForAnInvokeIDEndsWithItsSubscription(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t, WithTransactionOptions(3*time.Second, 3, 2*time.Second))
+		h.subscribeSilently(twoAddresses)
+		if n := h.s.CancelSubscriptions(func(Requester) bool { return true }); n != silentDestinations*maxPendingPerDestination {
+			t.Fatalf("%d subscriptions ended", n)
+		}
+		idle()
+		h.s.req.mu.Lock()
+		dests := len(h.s.req.dests)
+		h.s.req.mu.Unlock()
+		if n := h.pendingInvokeIDs(); n != 0 || dests != 0 {
+			t.Fatalf("%d invoke IDs and %d destinations still held", n, dests)
+		}
+		// Every place was given back: as many can be held again.
+		h.subscribeSilently(twoAddresses)
+		if n := h.pendingInvokeIDs(); n != 224 {
+			t.Fatalf("%d invoke IDs held by new subscriptions, want 224", n)
+		}
+	})
+}
+
+var av2 = bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeAnalogValue, Instance: 2}
+
+// newAV2 adds AV-2, which the subscribers that answer watch.
+func newAV2(t *testing.T, h *harness) *object.Point {
+	t.Helper()
+	o, err := object.NewAnalogValue(object.PointConfig{Instance: av2.Instance, Name: "AV-2", Value: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.dev.Add(o); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+// subscribeConfirmed makes a confirmed COV subscription of ep, or of the
+// station source behind it.
+func (h *harness) subscribeConfirmed(ep bip.Endpoint, source bacnet.Address, pid uint32, obj bacnet.ObjectIdentifier) {
+	h.t.Helper()
+	p := mustEncode(h.t)(service.EncodeSubscribeCOV(service.SubscribeCOVRequest{ProcessIdentifier: pid, MonitoredObject: obj, IssueConfirmed: true, Lifetime: 6000}))
+	h.injectFrom(ep, bvlc.FunctionOriginalUnicastNPDU, npdu.NPDU{Version: npdu.Version1, ExpectingReply: true, Source: source,
+		APDU: apdu.AppendConfirmedRequest(nil, apdu.ConfirmedRequest{MaxAPDU: 5, InvokeID: uint8(pid), ServiceChoice: apdu.ServiceSubscribeCOV, Payload: p})})
+	idle()
+}
+
+// acknowledger answers the confirmed requests to ep.
+type acknowledger struct {
+	h    *harness
+	ep   bip.Endpoint
+	seen int
+}
+
+// answer answers those sent since the last call, and what follows at once,
+// and returns how many of each service there were.
+func (a *acknowledger) answer() map[uint8]int {
+	a.h.t.Helper()
+	got := make(map[uint8]int)
+	for idle(); ; idle() {
+		out := a.h.tr.Outbox()
+		if a.seen == len(out) {
+			return got
+		}
+		for ; a.seen < len(out); a.seen++ {
+			if s := decodeSent(a.h.t, out[a.seen]); s.pkt.Destination.Equal(a.ep) && s.pdu.Type == apdu.TypeConfirmedRequest {
+				r := s.pdu.ConfirmedRequest
+				got[r.ServiceChoice]++
+				a.h.injectFrom(a.ep, bvlc.FunctionOriginalUnicastNPDU, npdu.NPDU{Version: npdu.Version1, Source: s.npdu.Destination,
+					APDU: apdu.AppendSimpleACK(nil, apdu.SimpleACK{InvokeID: r.InvokeID, ServiceChoice: r.ServiceChoice})})
+			}
+		}
+	}
+}
+
+// COV notifications that wait for an invoke ID hold no place of their
+// destination: an event notification to a recipient that also has as many
+// COV subscriptions as it may have requests pending is sent at once, while
+// silent subscribers hold every ID COV notifications may.
+func TestWaitingCOVNotificationsLeaveTheDestinationToEvents(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t, WithTransactionOptions(3*time.Second, 3, 2*time.Second))
+		id := deviceID(200)
+		nc, err := object.NewNotificationClass(object.NotificationClassConfig{Instance: 7, Name: "NC-7",
+			Recipients: []object.Destination{{ValidDays: 0x7F, To: allDay, Device: &id, ProcessID: 4, Confirmed: true, Transitions: 7}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.dev.Add(nc); err != nil {
+			t.Fatal(err)
+		}
+		ai, watched := reportingAI(t, h, 7), newAV2(t, h)
+		h.iAmFrom(operatorEP, 200)
+		operator := &acknowledger{h: h, ep: operatorEP}
+		for pid := range uint32(maxPendingPerDestination) {
+			h.subscribeConfirmed(operatorEP, bacnet.Address{}, pid, av2)
+			operator.answer()
+		}
+		for i := range 248 {
+			ep, source := twoAddresses(i / maxPendingPerDestination)
+			h.subscribeConfirmed(ep, source, uint32(i%maxPendingPerDestination), av1)
+		}
+		if n := h.pendingInvokeIDs(); n != 224 {
+			t.Fatalf("%d invoke IDs held, want 224", n)
+		}
+		if err := watched.SetPresentValue(bacnet.RealValue(50)); err != nil {
+			t.Fatal(err)
+		}
+		operator.answer()
+		if err := ai.SetPresentValue(bacnet.RealValue(95)); err != nil {
+			t.Fatal(err)
+		}
+		if got := operator.answer(); got[apdu.ServiceConfirmedEventNotification] != 1 {
+			t.Fatalf("the operator got %v, want the event notification; diagnostics %+v", got, h.diagnostics("event"))
+		}
+		// The COV notifications that waited are sent once IDs are free.
+		time.Sleep(13 * time.Second)
+		if got := operator.answer(); got[apdu.ServiceConfirmedCOVNotification] != maxPendingPerDestination {
+			t.Fatalf("the operator got %v, want its %d COV notifications", got, maxPendingPerDestination)
+		}
+	})
+}
+
+// While one address does not answer, whatever it has subscribed, the
+// subscribers at other addresses are notified at once.
+func TestSilentAddressDoesNotDelayOtherSubscribers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		from func(i int) (bip.Endpoint, bacnet.Address)
+	}{
+		{"claimed stations", claimedStation},
+		{"ports", func(i int) (bip.Endpoint, bacnet.Address) { return sourceEP(1, uint16(47808+i)), bacnet.Address{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inBubble(t, func(t *testing.T) {
+				h := newHarness(t, WithTransactionOptions(3*time.Second, 3, 2*time.Second))
+				watched := newAV2(t, h)
+				operator := &acknowledger{h: h, ep: operatorEP}
+				const honest = 8
+				for pid := range uint32(honest) {
+					h.subscribeConfirmed(operatorEP, bacnet.Address{}, pid, av2)
+					operator.answer()
+				}
+				for i := range 256 - honest {
+					ep, source := tc.from(i / maxPendingPerDestination)
+					h.subscribeConfirmed(ep, source, uint32(i%maxPendingPerDestination), av1)
+				}
+				start := time.Now()
+				for v := range 5 {
+					if err := watched.SetPresentValue(bacnet.RealValue(float32(50 + v))); err != nil {
+						t.Fatal(err)
+					}
+					if got := operator.answer(); got[apdu.ServiceConfirmedCOVNotification] != honest {
+						t.Fatalf("change %d: %v sent at once, want %d COV notifications", v, got, honest)
+					}
+				}
+				if d := time.Since(start); d != 0 {
+					t.Fatalf("%v passed", d)
+				}
+			})
+		})
+	}
+}
+
+// A COV notification that waits for an invoke ID ends with its own
+// subscription, while the others go on holding every ID they may.
+func TestWaitingCOVNotificationEndsAlone(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t, WithTransactionOptions(3*time.Second, 3, 2*time.Second))
+		for i := range 224 {
+			ep, source := twoAddresses(i / maxPendingPerDestination)
+			h.subscribeConfirmed(ep, source, uint32(i%maxPendingPerDestination), av1)
+		}
+		for pid := range uint32(maxPendingPerDestination) {
+			h.subscribeConfirmed(operatorEP, bacnet.Address{}, pid, av1)
+		}
+		n := h.s.CancelSubscriptions(func(r Requester) bool { return r.Endpoint.Equal(operatorEP) })
+		idle()
+		h.s.req.mu.Lock()
+		dests := len(h.s.req.dests)
+		h.s.req.mu.Unlock()
+		if held := h.pendingInvokeIDs(); n != maxPendingPerDestination || dests != 224/maxPendingPerDestination || held != 224 {
+			t.Fatalf("%d subscriptions ended, %d destinations and %d invoke IDs held, want 8, 28 and 224", n, dests, held)
+		}
+	})
+}

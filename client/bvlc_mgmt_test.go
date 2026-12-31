@@ -100,7 +100,7 @@ func TestWriteBDTResultNAK(t *testing.T) {
 				time.Sleep(5 * time.Millisecond)
 				continue
 			}
-			frame, _ := bvlc.Append(nil, bvlc.Message{Function: bvlc.FunctionResult, ResultCode: 0x0030})
+			frame, _ := bvlc.Append(nil, bvlc.Message{Function: bvlc.FunctionResult, ResultCode: bvlc.ResultWriteBroadcastDistributionTableNAK})
 			tr.Inject(virtual.InboundPacket{Data: frame, ImmediatePeer: bbmd, ReceivedAt: clk.Now()})
 			return
 		}
@@ -110,7 +110,7 @@ func TestWriteBDTResultNAK(t *testing.T) {
 	defer cancel()
 	err = c.WriteBroadcastDistributionTable(ctx, bbmd, nil)
 	var opErr *BVLCOperationError
-	if !errors.As(err, &opErr) || opErr.Code != 0x0030 {
+	if !errors.As(err, &opErr) || opErr.Code != bvlc.ResultWriteBroadcastDistributionTableNAK {
 		t.Fatalf("got %v", err)
 	}
 }

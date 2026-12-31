@@ -32,7 +32,7 @@ func TestTxCompleteQuarantine(t *testing.T) {
 	m := newTxManager(4, time.Now)
 	tx := &pendingTx{invokeID: 2, result: make(chan txResult, 1), timer: nopTimer{}}
 	m.register(tx)
-	if !m.complete(2, txResult{}, time.Second) {
+	if !m.complete(m.lookup(2), txResult{}, time.Second) {
 		t.Fatal("complete failed")
 	}
 	m.mu.Lock()

@@ -4,6 +4,7 @@ package object
 
 import (
 	"context"
+	"reflect"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -230,6 +231,9 @@ func (d *Device) Bind(rt Runtime) {
 	d.tmu.Lock()
 	d.rt = rt
 	d.tmu.Unlock()
+	if u, ok := rt.(detachUser); ok {
+		u.UseDetach(d.detach)
+	}
 }
 
 func (d *Device) runtime() Runtime {
@@ -326,7 +330,8 @@ func (d *Device) DatabaseRevision() uint32 {
 }
 
 // Add adds an object. Identifier and name must be unique in the device
-// (clause 12.1); the Device installs its change notifier in the object.
+// (clause 12.1); the Device installs its change notifier in the object, and
+// does not keep an object whose SetNotifier panics.
 func (d *Device) Add(o Object) error {
 	id := o.Identifier()
 	name := o.Name()
@@ -355,13 +360,22 @@ func (d *Device) Add(o Object) error {
 	d.revision++
 	d.tmu.Unlock()
 	if n, ok := o.(Notifying); ok {
+		installed := false
+		defer func() {
+			if !installed { // SetNotifier, the application's code, panicked
+				_, _ = d.detach(id, o)
+			}
+		}()
 		n.SetNotifier(d.dispatch)
+		installed = true
 	}
 	d.dispatch(Change{Object: d.Identifier(), Properties: []bacnet.PropertyIdentifier{bacnet.PropertyObjectList, bacnet.PropertyDatabaseRevision}})
 	return nil
 }
 
-// Remove removes an object. The Device itself cannot be removed.
+// Remove removes an object. The Device itself cannot be removed. The COV
+// subscriptions on the object end, as after DeleteObject: an object added
+// later under the same identifier has none until it is subscribed to.
 func (d *Device) Remove(id bacnet.ObjectIdentifier) error {
 	o, err := d.Detach(id)
 	if err != nil {
@@ -374,16 +388,22 @@ func (d *Device) Remove(id bacnet.ObjectIdentifier) error {
 }
 
 // Detach is Remove without a call of the object: it takes the object out of
-// the Device and returns it, with the notifier it was given still set. The
-// caller calls SetNotifier(nil) (Notifying) itself. The server uses it, so
-// that an object whose code does not return can be removed.
-func (d *Device) Detach(id bacnet.ObjectIdentifier) (Object, error) {
+// the Device, ends the COV subscriptions on it and returns it, with the
+// notifier it was given still set. The caller calls SetNotifier(nil)
+// (Notifying) itself. The server uses it, so that an object whose code does
+// not return can be removed.
+func (d *Device) Detach(id bacnet.ObjectIdentifier) (Object, error) { return d.detach(id, nil) }
+
+// detach is Detach of the object want only, unless that is nil: another
+// object that has the identifier by now stays, and the answer is
+// ErrUnknownObject. The check and the removal are one step.
+func (d *Device) detach(id bacnet.ObjectIdentifier, want Object) (Object, error) {
 	if id == d.Identifier() {
 		return nil, ErrNotDeletable
 	}
 	d.tmu.Lock()
 	o, ok := d.objects[id]
-	if !ok {
+	if !ok || want != nil && !same(o, want) {
 		d.tmu.Unlock()
 		return nil, ErrUnknownObject
 	}
@@ -394,8 +414,21 @@ func (d *Device) Detach(id bacnet.ObjectIdentifier) (Object, error) {
 	delete(d.nameOf, id)
 	d.revision++
 	d.tmu.Unlock()
+	// Like dispatch: with no lock of the Device held.
+	if s, ok := d.runtime().(removalSink); ok {
+		s.ObjectRemoved(id, o)
+	}
 	d.dispatch(Change{Object: d.Identifier(), Properties: []bacnet.PropertyIdentifier{bacnet.PropertyObjectList, bacnet.PropertyDatabaseRevision}})
 	return o, nil
+}
+
+// same reports whether a and b are the same object. Two values of one type
+// that cannot be compared are taken to be.
+func same(a, b Object) bool {
+	if reflect.TypeOf(a) != reflect.TypeOf(b) {
+		return false
+	}
+	return !reflect.ValueOf(a).Comparable() || !reflect.ValueOf(b).Comparable() || a == b
 }
 
 // IdentifierByName returns the identifier under which the object named name
@@ -504,8 +537,9 @@ func (d *Device) Create(t bacnet.ObjectType, instance *uint32, name string) (Obj
 	return d.CreateContext(context.Background(), t, instance, name)
 }
 
-// CreateContext is Create bounded by ctx: an object whose factory returned
-// it after ctx ended is not added, and the context's error is returned. The
+// CreateContext is Create bounded by ctx: an object that its factory
+// returned, or that took its notifier (Notifying), after ctx ended is not
+// kept, and the context's error is returned. The
 // server creates the objects of CreateObject with it, with the request's
 // context.
 func (d *Device) CreateContext(ctx context.Context, t bacnet.ObjectType, instance *uint32, name string) (Object, error) {
@@ -559,7 +593,16 @@ func (d *Device) CreateContext(ctx context.Context, t bacnet.ObjectType, instanc
 	if b, ok := baseOf(o); ok {
 		b.SetDeletable(true)
 	}
+	id := o.Identifier()
 	if err := d.Add(o); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		if _, gone := d.detach(id, o); gone == nil {
+			if n, ok := o.(Notifying); ok {
+				n.SetNotifier(nil)
+			}
+		}
 		return nil, err
 	}
 	return o, nil

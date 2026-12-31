@@ -11,12 +11,21 @@ import (
 // ConfirmedInvokeOptions controls a low-level confirmed request.
 //
 // Typed helpers always look up ConfirmedServicePolicy. This escape hatch
-// requires the caller to state retransmission and side-effect intent explicitly
-// (or accept the safe default: no retransmit, outcome-unknown after send).
+// requires the caller to state retransmission and side-effect intent explicitly.
+// The zero value repeats an unanswered request only for a service whose
+// ConfirmedServicePolicy says RetransmitSafe. A failure after sending is an
+// unknown outcome for the services whose ConfirmedServicePolicy says so; for a
+// service without one it is the plain cause (bacnet.ErrTimeout …) unless
+// SideEffecting is set.
 type ConfirmedInvokeOptions struct {
 	// SegmentedResponseAccepted is written into the confirmed-request header.
 	SegmentedResponseAccepted bool
-	// Retransmit controls exact-APDU retransmission. Zero means RetransmitDisabled.
+	// Retransmit controls exact-APDU retransmission. With RetransmitEnabled,
+	// the zero value, a request is repeated only when its
+	// ConfirmedServicePolicy says RetransmitSafe and SideEffecting is not
+	// set. A state-changing request, and one of a service without a policy,
+	// is sent once and waits one APDU timeout: whether to send it again is the
+	// caller's decision.
 	Retransmit RetransmitPolicy
 	// SideEffecting, when true, wraps ambiguous post-send failures as
 	// *bacnet.OutcomeUnknownError with Operation "InvokeConfirmed".
@@ -25,11 +34,19 @@ type ConfirmedInvokeOptions struct {
 
 // InvokeConfirmed is a raw confirmed-request escape hatch.
 //
-// Prefer typed helpers for production traffic. Default policy is non-retransmitting
-// and outcome-unknown after send when SideEffecting is true.
+// Prefer typed helpers for production traffic. See ConfirmedInvokeOptions for
+// which requests are repeated and what a failure after sending returns. The answer
+// is not decoded or checked for its type.
+//
+// The operation class of the service applies as for the typed helpers:
+// DeviceCommunicationControl and ReinitializeDevice fail with
+// bacnet.ErrDeviceManagementDisabled, and nothing is sent, without
+// WithDeviceManagementEnabled. A service choice without a
+// ConfirmedServicePolicy has no class; WithAllowedConfirmedServices
+// restricts those.
 func (c *Client) InvokeConfirmed(ctx context.Context, target Target, serviceChoice uint8, payload []byte, opts ConfirmedInvokeOptions) (apdu.PDU, error) {
 	policy := opts.Retransmit
-	if policy != RetransmitEnabled {
+	if opts.SideEffecting || DefaultRetransmitPolicy(serviceChoice) != RetransmitEnabled {
 		policy = RetransmitDisabled
 	}
 	pdu, err := c.confirmedRequestOpts(ctx, target, serviceChoice, payload, confirmedOpts{

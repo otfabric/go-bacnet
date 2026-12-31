@@ -97,7 +97,7 @@ func TestPeerNotForeignDevice(t *testing.T) {
 	if len(b.FDT()) != 0 {
 		t.Fatalf("FDT: %+v", b.FDT())
 	}
-	// Entries placed directly, as if left from an earlier configuration.
+	// Entries placed directly, past admit, to test distribute alone.
 	b.mu.Lock()
 	b.fdt[peerOne] = foreign{ttl: 60, expires: clk.t.Add(time.Hour)}
 	b.fdt[fd] = foreign{ttl: 60, expires: clk.t.Add(time.Hour)}
@@ -107,7 +107,7 @@ func TestPeerNotForeignDevice(t *testing.T) {
 	b.HandleBVLC(ctx, fw, peerOne, r.send)
 	d := dests(r.take())
 	if _, ok := d[peerOne.String()]; ok || len(d) != 2 {
-		t.Fatalf("one-hop forward: %v", d)
+		t.Fatalf("two-hop forward: %v", d)
 	}
 	b.HandleBVLC(ctx, bvlc.Message{Function: bvlc.FunctionDistributeBroadcastToNetwork, Payload: whoIs}, fd, r.send)
 	d = dests(r.take())
@@ -214,5 +214,147 @@ func TestTwoPeerBBMDsDoNotLoop(t *testing.T) {
 	a.HandleBVLC(ctx, fw, bEP, ra.send)
 	if hops := relay(t, nodes, recs, aEP, 100); hops != 0 {
 		t.Fatalf("forwarded %d hops, want 0", hops)
+	}
+}
+
+// oneHopPair is two BBMDs in each other's BDT with a /24 mask, so that each
+// reaches the other at the broadcast address of its subnet.
+func oneHopPair(t *testing.T, aEP, bEP bip.Endpoint) (a, bb *BBMD, clk *fakeClock) {
+	t.Helper()
+	clk = &fakeClock{t: time.Unix(1000, 0)}
+	bdt := []bvlc.BDTEntry{{Endpoint: aEP, Mask: c24}, {Endpoint: bEP, Mask: c24}}
+	a, err := clocked(Config{Self: aEP, BDT: bdt}, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bb, err = clocked(Config{Self: bEP, BDT: bdt}, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, bb, clk
+}
+
+// The addresses at which a one-hop peer or the BBMD itself receives
+// broadcasts cannot register as a foreign device; other addresses of the
+// same subnets, and the same address with another port, can.
+func TestBroadcastAddressNotForeignDevice(t *testing.T) {
+	a, _, _ := oneHopPair(t, ep("10.0.1.1:47808"), ep("10.0.2.1:47808"))
+	r := &recorder{}
+	ctx := context.Background()
+	reg := bvlc.Message{Function: bvlc.FunctionRegisterForeignDevice, TTL: 60}
+	for _, from := range []string{"10.0.2.255:47808", "10.0.1.255:47808", "10.0.2.0:47808", "10.0.1.0:47808", "255.255.255.255:47808", "10.0.2.1:47808", "10.0.1.1:47808"} {
+		if err := a.admit(ep(from), 60); !errors.Is(err, ErrPeerRegistration) {
+			t.Errorf("admit %s: %v, want ErrPeerRegistration", from, err)
+		}
+	}
+	a.HandleBVLC(ctx, reg, ep("10.0.2.255:47808"), r.send)
+	if code := resultCode(t, r.take(), ep("10.0.2.255:47808")); code != bvlc.ResultRegisterForeignDeviceNAK {
+		t.Errorf("register the peer's broadcast address: %#x", code)
+	}
+	if fdt := a.FDT(); len(fdt) != 0 {
+		t.Errorf("FDT: %+v", fdt)
+	}
+	for _, from := range []string{"10.0.2.20:47808", "10.0.2.254:47808", "10.0.1.20:47808", "10.0.2.255:47809"} {
+		a.HandleBVLC(ctx, reg, ep(from), r.send)
+		if code := resultCode(t, r.take(), ep(from)); code != bvlc.ResultSuccessfulCompletion {
+			t.Errorf("register %s: %#x", from, code)
+		}
+	}
+}
+
+// One-hop peers whose FDTs hold an address at which the other receives
+// broadcasts: a broadcast is forwarded once and stops there.
+func TestOneHopPeerBBMDsDoNotLoop(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		a, b     string
+		atA, atB string // foreign device entries
+	}{
+		{"directed broadcast", "10.0.1.1:47808", "10.0.2.1:47808", "10.0.2.255:47808", "10.0.1.255:47808"},
+		{"all-zeros broadcast", "10.0.1.1:47808", "10.0.2.1:47808", "10.0.2.0:47808", "10.0.1.0:47808"},
+		{"limited broadcast on one link", "10.0.1.1:47808", "10.0.1.2:47808", "255.255.255.255:47808", "255.255.255.255:47808"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			aEP, bEP := ep(tc.a), ep(tc.b)
+			a, bb, clk := oneHopPair(t, aEP, bEP)
+			// Entries placed directly, past admit, to test distribute alone.
+			a.fdt[ep(tc.atA)] = foreign{ttl: 0xFFFF, expires: clk.t.Add(time.Hour)}
+			bb.fdt[ep(tc.atB)] = foreign{ttl: 0xFFFF, expires: clk.t.Add(time.Hour)}
+			ra, rb := &recorder{}, &recorder{}
+			ctx := context.Background()
+			whois := bvlc.Message{Function: bvlc.FunctionOriginalBroadcastNPDU, Payload: whoIs}
+			a.HandleBVLC(ctx, whois, ep("10.0.1.20:47808"), ra.send)
+			// The first hop goes to B through the BDT only.
+			first := ra.take()
+			if len(first) != 1 || !first[0].Destination.Equal(forwardAddress(bvlc.BDTEntry{Endpoint: bEP, Mask: c24})) {
+				t.Fatalf("A sent %+v", first)
+			}
+			// What each BBMD sends on is relayed to the other.
+			m, err := bvlc.Parse(first[0].Data, bacnet.DefaultDecodeLimits())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bb.HandleBVLC(ctx, m, aEP, rb.send)
+			if pk := rb.take(); len(pk) != 0 {
+				t.Fatalf("B sent the peer's broadcast on to %v", pk[0].Destination)
+			}
+			// The other direction, from B as the peer.
+			a.HandleBVLC(ctx, m, bEP, ra.send)
+			if pk := ra.take(); len(pk) != 0 {
+				t.Fatalf("A sent the peer's broadcast on to %v", pk[0].Destination)
+			}
+		})
+	}
+}
+
+// The all-zeros address of a subnet is a broadcast address only where the
+// mask leaves a subnet with one: an all-ones mask names a host, and both
+// addresses of a /31 are hosts.
+func TestAllZerosAddressOfHostMasksCanRegister(t *testing.T) {
+	for _, tc := range []struct {
+		mask bvlc.IPv4Mask
+		peer string
+		from string
+		want error
+	}{
+		{ones, "10.0.2.1:47808", "10.0.2.0:47808", nil},
+		{bvlc.IPv4Mask{255, 255, 255, 254}, "10.0.2.1:47808", "10.0.2.0:47808", nil},
+		{bvlc.IPv4Mask{255, 255, 255, 252}, "10.0.2.1:47808", "10.0.2.0:47808", ErrPeerRegistration},
+		{bvlc.IPv4Mask{255, 255, 254, 0}, "10.0.3.1:47808", "10.0.2.0:47808", ErrPeerRegistration},
+		{bvlc.IPv4Mask{255, 255, 254, 0}, "10.0.3.1:47808", "10.0.3.0:47808", nil},
+	} {
+		b, err := New(Config{Self: self, BDT: []bvlc.BDTEntry{{Endpoint: ep(tc.peer), Mask: tc.mask}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.admit(ep(tc.from), 60); !errors.Is(err, tc.want) {
+			t.Errorf("mask %v, peer %s: admit %s: %v, want %v", tc.mask, tc.peer, tc.from, err, tc.want)
+		}
+	}
+}
+
+// A broadcast address of a peer's subnet is refused as a foreign device,
+// but it is not the peer: a Forwarded-NPDU from it is delivered to the
+// local device only.
+func TestForwardedFromPeerBroadcastAddressDeliveredLocallyOnly(t *testing.T) {
+	b, r, _ := newTest(t)
+	ctx := context.Background()
+	b.HandleBVLC(ctx, bvlc.Message{Function: bvlc.FunctionRegisterForeignDevice, TTL: 60}, fd, r.send)
+	r.take()
+	origin := ep("10.2.0.30:47808")
+	fw := bvlc.Message{Function: bvlc.FunctionForwardedNPDU, OriginIP: origin.Addr.Addr().As4(), OriginPort: origin.Addr.Port(), Payload: whoIs}
+	for _, from := range []bip.Endpoint{ep("10.2.0.255:47808"), ep("10.2.0.0:47808"), ep("255.255.255.255:47808")} {
+		deliver, o := b.HandleBVLC(ctx, fw, from, r.send)
+		if !deliver || !o.Equal(origin) {
+			t.Errorf("from %s: deliver=%v origin=%s", from, deliver, o)
+		}
+		if pk := r.take(); len(pk) != 0 {
+			t.Errorf("from %s: redistributed to %v", from, dests(pk))
+		}
+	}
+	// From the peer itself it goes to the foreign device.
+	b.HandleBVLC(ctx, fw, peerTwo, r.send)
+	if d := dests(r.take()); len(d) != 1 || d[fd.String()].Function != bvlc.FunctionForwardedNPDU {
+		t.Errorf("from the peer: %v", d)
 	}
 }

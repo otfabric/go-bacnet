@@ -42,12 +42,17 @@ type peer struct {
 	// Disconnect-ACK or a NAK to the Disconnect-Request then ends the
 	// connection.
 	disconnecting atomic.Bool
+	// starting is set by the first of the hub's disconnections of this
+	// connection, which alone writes localReason.
+	starting atomic.Bool
 	// localReason is why a local disconnection was started: written
 	// before disconnecting is set, read after it is seen set.
 	localReason error
 
 	// peerMaxBVLC and peerMaxNPDU are the limits of the peer's
-	// Connect-Request or Connect-Accept (claimed).
+	// Connect-Request or Connect-Accept (claimed), written before the
+	// connection is CONNECTED. Max-BVLC-Length is enforced (takes);
+	// Max-NPDU-Length is only recorded.
 	peerMaxBVLC, peerMaxNPDU uint16
 
 	errOnce sync.Once
@@ -151,6 +156,12 @@ func (p *peer) read(ctx context.Context) (b []byte, err error, ok bool) {
 	ok = p.inline(func() { b, err = p.conn.ReadMessage(ctx) })
 	return b, err, ok
 }
+
+// takes reports whether a message of n octets is within the
+// Max-BVLC-Length the peer declared (AB.2.10.1). A longer one may end the
+// connection: that length is a node's or hub's read limit here
+// (DialRequest.MaxMessage, ListenRequest.MaxMessage).
+func (p *peer) takes(n int) bool { return n <= int(p.peerMaxBVLC) }
 
 // send queues data without waiting. It reports false when the queue is
 // full or the connection has ended.

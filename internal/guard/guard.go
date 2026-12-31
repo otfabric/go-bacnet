@@ -28,6 +28,9 @@ type Result struct {
 	// (CallUntil), or did not start it. The function may still run; how
 	// it ends is not reported.
 	Abandoned bool
+	// Skipped is true, besides Abandoned, when the function was not
+	// started because the owner had stopped calling (package group).
+	Skipped bool
 }
 
 // Call runs fn on a new goroutine and waits for it to end. The caller's

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"sort"
 	"sync"
 	"time"
@@ -57,6 +58,7 @@ type covRef struct {
 
 type covTarget struct {
 	obj  bacnet.ObjectIdentifier
+	o    object.Object // the object the request was checked against
 	refs []*covRef
 }
 
@@ -160,6 +162,13 @@ func (e *covEngine) upsert(sub *covSub) (*covSub, error) {
 	refs := sub.refCount()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// An object that left the Device since the request was checked has no
+	// subscription: objectRemoved, which waits for e.mu, may have run.
+	for _, t := range sub.targets {
+		if o, ok := s.dev.Object(t.obj); !ok || !sameObject(o, t.o) {
+			return nil, sub.unknownObject(t)
+		}
+	}
 	old, replacing := e.subs[sub.key]
 	held := 0
 	if replacing {
@@ -179,6 +188,31 @@ func (e *covEngine) upsert(sub *covSub) (*covSub, error) {
 	sub.ctx, sub.stop = context.WithCancel(s.ctx)
 	e.subs[sub.key] = sub
 	return sub, nil
+}
+
+// unknownObject is the error for the subscription sub, whose target t is
+// not in the Device any more.
+func (sub *covSub) unknownObject(t *covTarget) error {
+	if sub.kind != subMultiple {
+		return object.ErrUnknownObject
+	}
+	err := &covMultipleError{err: object.AsError(object.ErrUnknownObject), obj: t.obj}
+	if len(t.refs) > 0 {
+		err.prop = t.refs[0].prop
+	}
+	return err
+}
+
+// sameObject reports whether a and b are the same object; nil is none. Two
+// values of one type that cannot be compared are taken to be the same.
+func sameObject(a, b object.Object) bool {
+	if a == nil || b == nil || reflect.TypeOf(a) != reflect.TypeOf(b) {
+		return false
+	}
+	if !reflect.ValueOf(a).Comparable() || !reflect.ValueOf(b).Comparable() {
+		return true
+	}
+	return a == b
 }
 
 func (e *covEngine) cancel(key string) {
@@ -231,16 +265,17 @@ func (e *covEngine) expire(now time.Time) {
 	}
 }
 
-// objectRemoved drops a deleted object from the subscriptions; one that
-// has no object left ends.
-func (e *covEngine) objectRemoved(id bacnet.ObjectIdentifier) {
+// objectRemoved drops o, which left the Device, from the subscriptions; one
+// that has no object left ends. A later object with its identifier id keeps
+// the subscriptions it has.
+func (e *covEngine) objectRemoved(id bacnet.ObjectIdentifier, o object.Object) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for k, sub := range e.subs {
 		sub.mu.Lock()
 		kept := sub.targets[:0:0]
 		for _, t := range sub.targets {
-			if t.obj != id {
+			if t.obj != id || !sameObject(t.o, o) {
 				kept = append(kept, t)
 			} else {
 				e.refs -= len(t.refs)
@@ -442,8 +477,8 @@ func (e *covEngine) evaluate(sub *covSub, initial bool) {
 	sub.mu.Unlock()
 	for _, t := range targets {
 		o, ok := s.dev.Object(t.obj)
-		if !ok {
-			continue
+		if !ok || !sameObject(o, t.o) {
+			continue // it left the Device
 		}
 		ov := objValues{obj: t.obj}
 		inc, analog := float32(0), false
@@ -729,7 +764,7 @@ func (s *Server) subscribeCOV(ctx context.Context, req *apdu.ConfirmedRequest, p
 	sub := &covSub{
 		kind: subObject, key: key, to: p.immediate, dest: p.source, recipient: p, pid: r.ProcessIdentifier,
 		confirmed: r.IssueConfirmed, lifetime: r.Lifetime,
-		targets: []*covTarget{{obj: id, refs: []*covRef{
+		targets: []*covTarget{{obj: id, o: o, refs: []*covRef{
 			{prop: bacnet.PropertyReference{Identifier: bacnet.PropertyPresentValue}},
 			{prop: bacnet.PropertyReference{Identifier: bacnet.PropertyStatusFlags}},
 		}}},
@@ -788,7 +823,7 @@ func (s *Server) subscribeCOVProperty(ctx context.Context, req *apdu.ConfirmedRe
 	sub := &covSub{
 		kind: subProperty, key: key, to: p.immediate, dest: p.source, recipient: p, pid: r.ProcessIdentifier,
 		confirmed: r.IssueConfirmed, lifetime: r.Lifetime,
-		targets: []*covTarget{{obj: id, refs: refs}},
+		targets: []*covTarget{{obj: id, o: o, refs: refs}},
 	}
 	return s.startSubscription(ctx, req, sub)
 }
@@ -819,7 +854,7 @@ func (s *Server) subscribeCOVPropertyMultiple(ctx context.Context, req *apdu.Con
 		if !ok {
 			return fail(&covMultipleError{err: object.AsError(object.ErrUnknownObject), obj: spec.Object, prop: firstProp(spec)})
 		}
-		t := &covTarget{obj: s.canonical(spec.Object)}
+		t := &covTarget{obj: s.canonical(spec.Object), o: o}
 		for _, ref := range spec.Properties {
 			if refs++; refs > perSub {
 				// The notification of every reference must fit one APDU.

@@ -531,3 +531,49 @@ func TestObjectCallLimits(t *testing.T) {
 		t.Fatalf("not given back: %d %v %v %v", c.n, c.by, c.src, c.obj)
 	}
 }
+
+// AddListElement and RemoveListElement for a property of the application's
+// end with the request: its GetContext gets the request's context, and an
+// object whose function gives up then is served to the same source again.
+func TestListChangeEndsWithTheRequest(t *testing.T) {
+	for _, svc := range []uint8{apdu.ServiceAddListElement, apdu.ServiceRemoveListElement} {
+		t.Run(fmt.Sprint(svc), func(t *testing.T) {
+			inBubble(t, func(t *testing.T) {
+				gate := make(chan struct{})
+				defer close(gate)
+				h := newHarness(t)
+				c, err := object.NewCalendar(object.CalendarConfig{Instance: 3, Name: "CAL-3"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var asked atomic.Bool
+				c.Define(bacnet.PropertyDescription, &object.Property{GetContext: func(ctx context.Context) bacnet.ApplicationValue {
+					_, ok := RequesterOf(ctx)
+					asked.Store(ok)
+					select {
+					case <-ctx.Done():
+					case <-gate:
+					}
+					return object.CharString("d")
+				}})
+				if err := h.dev.Add(c); err != nil {
+					t.Fatal(err)
+				}
+				el := mustEncode(t)(service.EncodeListElementRequest(service.ListElementRequest{Object: c.Identifier(),
+					Property: bacnet.PropertyReference{Identifier: bacnet.PropertyDescription}, Elements: []bacnet.Element{{Value: bacnet.UnsignedValue(1)}}}))
+				h.confirmed(1, svc, el)
+				time.Sleep(350 * time.Millisecond) // past the 200 ms deadline and overrunGrace
+				idle()
+				h.expectType(apdu.TypeError)
+				h.confirmed(2, apdu.ServiceReadProperty, mustEncode(t)(service.EncodeReadProperty(service.ReadPropertyRequest{
+					Object: c.Identifier(), Property: bacnet.PropertyReference{Identifier: bacnet.PropertyDateList}})))
+				if got := h.next(); got.pdu.Type != apdu.TypeComplexACK {
+					t.Fatalf("Date_List read by the same source: %+v", got.pdu)
+				}
+				if n := h.s.ObjectCallsOverrun(); n != 0 || !asked.Load() {
+					t.Fatalf("%d calls overran; the function saw the requester: %v", n, asked.Load())
+				}
+			})
+		})
+	}
+}

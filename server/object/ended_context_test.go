@@ -116,3 +116,46 @@ func (guardRuntime) APDUSegmentTimeout() time.Duration        { return time.Seco
 func (guardRuntime) APDURetries() int                         { return 0 }
 func (guardRuntime) ActiveCOVSubscriptions() []bacnet.Element { return nil }
 func (guardRuntime) Now() time.Time                           { return t0 }
+
+type listCtxKey struct{}
+
+// AddListElements and RemoveListElements read a property that is not their
+// list with the context they are given: the application's GetContext sees
+// its deadline and values, and is not called once it ended.
+func TestListMethodsPassTheContext(t *testing.T) {
+	cal, err := NewCalendar(CalendarConfig{Instance: 1, Name: "CAL"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc, err := NewNotificationClass(NotificationClassConfig{Instance: 1, Name: "NC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, o := range map[string]interface {
+		ListModifier
+		Define(bacnet.PropertyIdentifier, *Property)
+	}{"Calendar": cal, "NotificationClass": nc} {
+		var got []context.Context
+		o.Define(bacnet.PropertyDescription, &Property{GetContext: func(ctx context.Context) bacnet.ApplicationValue {
+			got = append(got, ctx)
+			return CharString("d")
+		}})
+		ref := bacnet.PropertyReference{Identifier: bacnet.PropertyDescription}
+		for method, change := range map[string]func(context.Context, bacnet.PropertyReference, []bacnet.Element) error{
+			"add": o.AddListElements, "remove": o.RemoveListElements,
+		} {
+			got = nil
+			if err := change(endedContext(), ref, nil); !errors.Is(err, context.Canceled) || len(got) != 0 {
+				t.Errorf("%s, %s with an ended context: %v, %d calls; want context.Canceled and none", name, method, err, len(got))
+			}
+			got = nil
+			ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), listCtxKey{}, 1), time.Hour)
+			if err := change(ctx, ref, nil); !errors.Is(err, ErrPropertyIsNotAList) || len(got) != 1 {
+				t.Errorf("%s, %s: %v, %d calls; want property-is-not-a-list and one", name, method, err, len(got))
+			} else if _, ok := got[0].Deadline(); !ok || got[0].Value(listCtxKey{}) != 1 {
+				t.Errorf("%s, %s: the function got another context", name, method)
+			}
+			cancel()
+		}
+	}
+}

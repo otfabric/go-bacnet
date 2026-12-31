@@ -164,7 +164,7 @@ func runDeleteFDTEntry(t *testing.T, image, adapter string, bbmdEnv ...string) {
 	awaitForeignDevice(t, fdClient, 8*time.Second)
 
 	// Use the address the BBMD recorded (not LocalEndpoint, which may be 0.0.0.0).
-	mgmt := newClientOpts(t)
+	mgmt := newClientOpts(t, client.WithNetworkManagementEnabled(client.NetworkManagementConfirm))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	before, err := mgmt.ReadForeignDeviceTable(ctx, peer.endpoint)

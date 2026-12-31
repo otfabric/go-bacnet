@@ -19,8 +19,8 @@ func ep(s string) bip.Endpoint { return bip.NewEndpoint(netip.MustParseAddrPort(
 
 var (
 	self    = ep("10.0.0.1:47808")
-	peerOne = ep("10.1.0.1:47808") // one-hop peer: all-ones mask
-	peerTwo = ep("10.2.0.1:47808") // two-hop peer: /24 mask
+	peerOne = ep("10.1.0.1:47808") // two-hop peer: all-ones mask
+	peerTwo = ep("10.2.0.1:47808") // one-hop peer: /24 mask
 	fd      = ep("192.168.5.5:47808")
 	local   = ep("10.0.0.20:47808")
 	ones    = bvlc.IPv4Mask{255, 255, 255, 255}
@@ -175,7 +175,7 @@ func TestForwarding(t *testing.T) {
 	b.HandleBVLC(ctx, bvlc.Message{Function: bvlc.FunctionRegisterForeignDevice, TTL: 60}, fd, r.send)
 	r.take()
 
-	// A local Original-Broadcast goes to the peers (two-hop as a directed
+	// A local Original-Broadcast goes to the peers (one-hop as a directed
 	// broadcast) and the foreign device, and to the local device.
 	deliver, origin := b.HandleBVLC(ctx, bvlc.Message{Function: bvlc.FunctionOriginalBroadcastNPDU, Payload: whoIs}, local, r.send)
 	if !deliver || !origin.Equal(local) {
@@ -200,8 +200,8 @@ func TestForwarding(t *testing.T) {
 		t.Fatal("confirmed broadcast forwarded")
 	}
 
-	// A Forwarded-NPDU from a one-hop peer is rebroadcast locally and sent
-	// to the foreign device; from a two-hop peer only to the foreign device.
+	// A Forwarded-NPDU from a two-hop peer is rebroadcast locally and sent
+	// to the foreign device; from a one-hop peer only to the foreign device.
 	remote := ep("10.1.0.30:47808")
 	fw := bvlc.Message{Function: bvlc.FunctionForwardedNPDU, OriginIP: remote.Addr.Addr().As4(), OriginPort: remote.Addr.Port(), Payload: whoIs}
 	deliver, origin = b.HandleBVLC(ctx, fw, peerOne, r.send)
@@ -210,11 +210,13 @@ func TestForwarding(t *testing.T) {
 	}
 	d = dests(r.take())
 	if _, ok := d["broadcast"]; !ok || len(d) != 2 {
-		t.Fatalf("one-hop forward: %v", d)
-	}
-	b.HandleBVLC(ctx, fw, peerTwo, r.send)
-	if d := dests(r.take()); len(d) != 1 {
 		t.Fatalf("two-hop forward: %v", d)
+	}
+	fw.OriginPort++ // another broadcast: a copy of the first is TestCopyByAnotherWay
+	b.HandleBVLC(ctx, fw, peerTwo, r.send)
+	fw.OriginPort--
+	if d := dests(r.take()); len(d) != 1 {
+		t.Fatalf("one-hop forward: %v", d)
 	}
 	// Our own forward looped back is dropped.
 	mine := fw

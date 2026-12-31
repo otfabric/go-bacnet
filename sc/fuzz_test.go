@@ -90,7 +90,7 @@ func TestAllocations(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	q := &peer{conn: newStuckConn(), info: ConnInfo{PeerVMAC: hubVMAC}, ctx: ctx, cancel: cancel,
-		out: make(chan outbound, 1), ended: make(chan struct{})}
+		out: make(chan outbound, 1), ended: make(chan struct{}), peerMaxBVLC: 1600, peerMaxNPDU: 1497}
 	n.setCurrent(q, HubPrimary)
 	frame, _ := bvlc.Append(nil, bvlc.Message{Function: bvlc.FunctionOriginalUnicastNPDU, Payload: npdu})
 	pkt := bip.OutboundPacket{Data: frame, Destination: VMAC{0x12, 0, 0, 0, 0, 1}.Endpoint()}

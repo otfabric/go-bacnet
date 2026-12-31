@@ -259,7 +259,7 @@ func (r *segmentReceiver) watchTimeout(st *segState) {
 		r.removeLocked(st.invokeID)
 		r.mu.Unlock()
 		r.flush(out)
-		c.finishTx(id, txResult{err: err}, timeout)
+		c.failTx(id, err, timeout)
 	case <-st.done:
 	}
 }

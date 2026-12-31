@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -42,7 +43,7 @@ type segmentSender struct {
 }
 
 type segSendState struct {
-	invokeID  uint8
+	tx        *pendingTx
 	address   bacnet.Address
 	origin    bip.Endpoint
 	immediate bip.Endpoint
@@ -55,7 +56,7 @@ func newSegmentSender() *segmentSender {
 
 func (s *segmentSender) register(tx *pendingTx) <-chan *apdu.SegmentACK {
 	st := &segSendState{
-		invokeID:  tx.invokeID,
+		tx:        tx,
 		address:   tx.address,
 		origin:    tx.origin,
 		immediate: tx.immediate,
@@ -67,9 +68,13 @@ func (s *segmentSender) register(tx *pendingTx) <-chan *apdu.SegmentACK {
 	return st.ch
 }
 
-func (s *segmentSender) unregister(invokeID uint8) {
+// unregister ends the delivery of SegmentACKs to tx, not to a later
+// transaction with the same invoke ID.
+func (s *segmentSender) unregister(tx *pendingTx) {
 	s.mu.Lock()
-	delete(s.active, invokeID)
+	if st := s.active[tx.invokeID]; st != nil && st.tx == tx {
+		delete(s.active, tx.invokeID)
+	}
 	s.mu.Unlock()
 }
 
@@ -160,7 +165,11 @@ func buildConfirmedSegments(req apdu.ConfirmedRequest, remoteMax int, proposedWi
 	return out, nil
 }
 
-func (c *Client) sendConfirmedSegments(ctx context.Context, target Target, tx *pendingTx, serviceChoice uint8, segments [][]byte, ackCh <-chan *apdu.SegmentACK) error {
+// errTxEnded is what sendConfirmedSegments returns when the transaction ended
+// meanwhile: its result says how.
+var errTxEnded = errors.New("bacnet: transaction ended")
+
+func (c *Client) sendConfirmedSegments(ctx context.Context, target Target, tx *pendingTx, segments [][]byte, ackCh <-chan *apdu.SegmentACK) error {
 	// The first segment goes alone: the responder's SegmentACK for it
 	// carries the actual window (clause 5.4.4, SEGMENTED_REQUEST). The
 	// proposed window (Client configuration) is encoded in every segment.
@@ -172,10 +181,16 @@ func (c *Client) sendConfirmedSegments(ctx context.Context, target Target, tx *p
 
 	for highestAcked+1 < len(segments) {
 		for inFlight < int(window) && nextToSend < len(segments) {
-			// Mark before Send: a transport error does not prove non-delivery.
-			tx.sent.Store(true)
+			select {
+			case <-tx.ended:
+				return errTxEnded
+			default:
+			}
+			if !c.maySend(tx, nextToSend == len(segments)-1) {
+				return bacnet.ErrClosed // or ended, and then that result counts
+			}
 			if err := c.sendAPDU(ctx, target.Endpoint, false, target.Address, true, segments[nextToSend]); err != nil {
-				return wrapOutcomeUnknown(serviceChoice, err)
+				return tx.failure(err)
 			}
 			nextToSend++
 			inFlight++
@@ -188,14 +203,19 @@ func (c *Client) sendConfirmedSegments(ctx context.Context, target Target, tx *p
 			case <-ctx.Done():
 				segTimer.Stop()
 				c.sendClientAbort(target, tx.invokeID, abortReasonOther)
-				return wrapOutcomeUnknown(serviceChoice, ctx.Err())
+				return tx.failure(ctx.Err())
+			case <-tx.ended:
+				// The device ended it (Error, Reject, Abort) or Close did: the
+				// result is there, and the invoke ID may be another's soon.
+				segTimer.Stop()
+				return errTxEnded
 			case <-c.closeCh:
 				segTimer.Stop()
-				return wrapOutcomeUnknown(serviceChoice, bacnet.ErrClosed)
+				return tx.failure(bacnet.ErrClosed)
 			case <-segTimer.C():
 				c.sendClientAbort(target, tx.invokeID, abortReasonTSMTimeout)
 				err := &bacnet.AbortError{InvokeID: tx.invokeID, Server: false, Reason: abortReasonTSMTimeout}
-				return wrapOutcomeUnknown(serviceChoice, err)
+				return tx.failure(err)
 			case ack := <-ackCh:
 				if ack.InvokeID != tx.invokeID || !ack.Server {
 					continue
@@ -208,7 +228,7 @@ func (c *Client) sendConfirmedSegments(ctx context.Context, target Target, tx *p
 					if nakRounds > c.cfg.retryCount+3 {
 						segTimer.Stop()
 						c.sendClientAbort(target, tx.invokeID, abortReasonTSMTimeout)
-						return wrapOutcomeUnknown(serviceChoice, bacnet.ErrTimeout)
+						return tx.failure(bacnet.ErrTimeout)
 					}
 					// The NAK names the last segment received in order; resend
 					// from the one after it. Sequence numbers are mod 256, so
@@ -222,7 +242,7 @@ func (c *Client) sendConfirmedSegments(ctx context.Context, target Target, tx *p
 						// Names a segment that was never sent.
 						segTimer.Stop()
 						c.sendClientAbort(target, tx.invokeID, abortReasonInvalidAPDU)
-						return bacnet.ErrProtocolViolation
+						return tx.failure(bacnet.ErrProtocolViolation)
 					}
 					if resume <= highestAcked {
 						// Rewinds behind segments already acknowledged: a stale
@@ -246,7 +266,7 @@ func (c *Client) sendConfirmedSegments(ctx context.Context, target Target, tx *p
 				if acked >= nextToSend {
 					segTimer.Stop()
 					c.sendClientAbort(target, tx.invokeID, abortReasonInvalidAPDU)
-					return bacnet.ErrProtocolViolation
+					return tx.failure(bacnet.ErrProtocolViolation)
 				}
 				newly := acked - highestAcked
 				highestAcked = acked

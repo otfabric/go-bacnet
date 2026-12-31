@@ -417,9 +417,9 @@ func (d Destination) sameRecipientProcess(o Destination) bool {
 	return d.Network == o.Network && bytes.Equal(d.MAC, o.MAC)
 }
 
-func (nc *NotificationClass) listProperty(prop bacnet.PropertyReference) error {
+func (nc *NotificationClass) listProperty(ctx context.Context, prop bacnet.PropertyReference) error {
 	if prop.Identifier != bacnet.PropertyRecipientList {
-		if _, err := nc.ReadProperty(context.Background(), bacnet.PropertyReference{Identifier: prop.Identifier}); err != nil {
+		if _, err := nc.ReadProperty(ctx, bacnet.PropertyReference{Identifier: prop.Identifier}); err != nil {
 			return err
 		}
 		return ErrPropertyIsNotAList
@@ -432,8 +432,8 @@ func (nc *NotificationClass) listProperty(prop bacnet.PropertyReference) error {
 
 // AddListElements implements ListModifier for Recipient_List; a
 // destination already in the list is not added again (clause 15.1).
-func (nc *NotificationClass) AddListElements(_ context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error {
-	if err := nc.listProperty(prop); err != nil {
+func (nc *NotificationClass) AddListElements(ctx context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error {
+	if err := nc.listProperty(ctx, prop); err != nil {
 		return err
 	}
 	ds, first, err := ParseDestinations(els)
@@ -465,8 +465,8 @@ func (nc *NotificationClass) AddListElements(_ context.Context, prop bacnet.Prop
 // RemoveListElements implements ListModifier for Recipient_List; a
 // destination that is not in the list fails the request and nothing is
 // removed (clause 15.2).
-func (nc *NotificationClass) RemoveListElements(_ context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error {
-	if err := nc.listProperty(prop); err != nil {
+func (nc *NotificationClass) RemoveListElements(ctx context.Context, prop bacnet.PropertyReference, els []bacnet.Element) error {
+	if err := nc.listProperty(ctx, prop); err != nil {
 		return err
 	}
 	ds, first, err := ParseDestinations(els)

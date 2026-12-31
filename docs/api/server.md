@@ -128,7 +128,7 @@ The context carries the deadline the server gives the decision (the APDU timeout
 
 The server waits for a decision until that deadline, and 100 ms for it to return once its context ended, not longer, whether or not the decision watches its context. One that has not returned by then refuses (an error that matches ErrLateDecision), is counted in Server.Abandoned until it returns and is reported as a callback diagnostic. Until it returns, the server asks the Authorizer nothing about the requests of the same source (the datagram sender's IPv4 address, or its IPv6 /64) and calls none of the Hooks for them: they are refused the same way, counted, and reported once a second as one callback diagnostic. The server leaves at most 64 such calls (decisions and hooks) running at a time; past that it makes none until one returns.
 
-The goroutine that waits for it: a request worker for a confirmed or unconfirmed request, so a slow decision holds that worker up to its deadline. The workers take the requests of the source with the fewest running first, the sources in turn, and once half of the queue is taken one source holds at most an eighth of it (WithWorkers), so that a source whose decisions are slow delays another source's requests by no more than the work already running. With every worker held and the queue full, or the source's share of it taken, requests get Abort out-of-resources. The link goroutine for a BVLC function or a network layer message, so a slow decision there holds the link-layer work behind it (BBMD functions, network layer messages, route decisions) and not the receive loop. The link goroutine takes the work of the sources in turn, one datagram each, so that a source whose decisions are slow delays another source's by about one decision. With the link goroutine held and its queue full (64 datagrams), the next such work is refused at once: a BVLC function that has a NAK is answered with it, a broadcast, a network layer message or a route is dropped, each reported as a FactLimit with ErrLinkBusy and a queue\_drop diagnostic. One source holds at most 8 of those places, queued or running: the datagrams of one IPv4 address, whatever their port (an IPv4 address mapped into IPv6 counts as the IPv4 address), so that it takes 8 sources to fill the queue. A source's next such work is refused the same way while the work of other sources is still queued; that refusal is counted rather than reported on the receive loop, and the server's expiry goroutine reports the count once a second as one queue\_drop diagnostic, not as a FactLimit. A source address can be forged over UDP: the share binds the senders that do not forge it, and the queue's bound caps the others.
+The goroutine that waits for it: a request worker for a confirmed or unconfirmed request, so a slow decision holds that worker up to its deadline. The workers take the requests of the source with the fewest running first, the sources in turn, and once half of the queue is taken one source holds at most an eighth of it (WithWorkers), so that a source whose decisions are slow delays another source's requests by no more than the work already running. With every worker held and the queue full, or the source's share of it taken, requests get Abort out-of-resources. The link goroutine for a BVLC function or a network layer message, so a slow decision there holds the link-layer work behind it (BBMD functions, network layer messages, route decisions) and not the receive loop. The link goroutine takes the work of the sources in turn, one datagram each, and of an I-Am-Router-To-Network one network that needs a decision, so that a source whose decisions are slow delays another source's by about one turn: the Authorizer's decision about the datagram, where it asks one, and one route decision. With the link goroutine held and its queue full (64 datagrams), the next such work is refused at once: a BVLC function that has a NAK is answered with it, a broadcast, a network layer message or a route is dropped, each reported as a FactLimit with ErrLinkBusy and a queue\_drop diagnostic. One source holds at most 8 of those places, queued or running: the datagrams of one IPv4 address, whatever their port (an IPv4 address mapped into IPv6 counts as the IPv4 address), so that it takes 8 sources to fill the queue. A source's next such work is refused the same way while the work of other sources is still queued; that refusal is counted rather than reported on the receive loop, and the server's expiry goroutine reports the count once a second as one queue\_drop diagnostic, not as a FactLimit. A source address can be forged over UDP: the share binds the senders that do not forge it, and the queue's bound caps the others.
 
 The Request is the Authorizer's: its Payload is a copy made for the call, so nothing the Authorizer does to it, then or later, changes what the server decodes or answers.
 
@@ -447,9 +447,11 @@ func WithRouteDecision(d Authorizer) Option
 
 WithRouteDecision installs a decision point for the server's router table: d is asked, with a Request of kind RequestRoute, before the table records a router for a network that it does not reach through that router yet, whether the route was learnt from the SNET/SADR of a received NPDU or from an I-Am-Router-To-Network. It returns nil to allow and an error to refuse; a refused route is not recorded, and the next NPDU that reveals it is asked again (nothing is remembered between two). A route heard again through the router the table has is not asked: it was decided when it was recorded, and only its age is renewed.
 
+With it the event notifications to a device recipient on a remote network go through the router the table has for that network, as those to an address recipient do, and not through the node that sent the device's I-Am. The decision is about routes only: which address a device recipient has is learnt from its I-Am, and a node that claims to be the device on the local network, or as another station of a network with an allowed router, is for the Authorizer to refuse.
+
 Without it the table records every route it learns, as before; the Authorizer is not asked about routes. The decision is supplemental: the table's own rules (the answered route kept against observations, the limit of WithRecipientLimits) apply after an allow. It grants one route, which lasts until a newer route replaces it, the table makes room for another, Server.ForgetRoute removes it, or Close.
 
-It runs on the server's link goroutine, on a goroutine of its own while that one waits, so a blocking decision holds the link-layer work behind it, not the receive loop: the datagram that revealed the route is served meanwhile, and the route is recorded once the decision allows it. With the link goroutine held and its queue full, the route is not learnt (a FactLimit with ErrLinkBusy and a queue\_drop diagnostic), and the next NPDU that reveals it asks again (see Authorizer). The context carries the APDU timeout (WithTransactionOptions) and ends at Close; the server waits for the decision that long at most, as for the Authorizer. A decision that panics or calls runtime.Goexit refuses (ErrDecisionFailed), one that allows after its context ended or after Close, or that has not returned by its deadline, refuses (ErrLateDecision). Each decision is reported as a FactDecided. A nil decision is invalid.
+It runs on the server's link goroutine, on a goroutine of its own while that one waits, so a blocking decision holds the link-layer work behind it, not the receive loop: the datagram that revealed the route is served meanwhile, and the route is recorded once the decision allows it. With the link goroutine held and its queue full, the route is not learnt (a FactLimit with ErrLinkBusy and a queue\_drop diagnostic), and the next NPDU that reveals it asks again (see Authorizer). An I-Am-Router-To-Network that lists several networks is decided network by network, each once; when it is served on the link goroutine (with an Authorizer or a BBMD) one is decided in a turn, and the work of other sources is served between two. The context carries the APDU timeout (WithTransactionOptions) and ends at Close; the server waits for the decision that long at most, as for the Authorizer. A decision that panics or calls runtime.Goexit refuses (ErrDecisionFailed), one that allows after its context ended or after Close, or that has not returned by its deadline, refuses (ErrLateDecision). Each decision is reported as a FactDecided. A nil decision is invalid.
 
 #### func WithSegmentLimits
 
@@ -497,7 +499,7 @@ WithTransport serves on t instead of opening a UDP socket. Close closes t.
 func WithWorkers(workers, queue int) Option
 ```
 
-WithWorkers sets the number of request workers (default 4) and the number of requests that may wait for one (default 64). The requests of one source (the datagram sender's IPv4 address, whatever the port, or its IPv6 /64) run on an eighth of the workers at most (at least one; WithSourceWorkers), so that one source's slow requests leave the other workers to other sources; its other requests wait. Once half of the queue is taken, they take at most an eighth of its places (at least one), so that one source fills half of it at most and the rest holds four more sources' shares. The workers take the requests of the source with the fewest running first, and the sources in turn. A confirmed request that finds the queue full, or its source's share of it taken, is answered with Abort (out-of-resources); an unconfirmed one is dropped.
+WithWorkers sets the number of request workers (default 4) and the number of requests that may wait for one (default 64). The requests of one source (the datagram sender's IPv4 address, whatever the port, or its IPv6 /64) run on an eighth of the workers at most (at least one; WithSourceWorkers), so that one source's slow requests leave the other workers to other sources; its other requests wait. Once half of the queue is taken, they take at most an eighth of its places (at least one), so that one source fills half of it at most and the rest holds four more sources' shares. A request that an idle worker takes at once needs no place, nor does the first request that waits behind those of its source while a worker is idle; the others of a source whose requests run on all the workers it may have do. The workers take the requests of the source with the fewest running first, and the sources in turn. A confirmed request that finds the queue full, or its source's share of it taken, is answered with Abort (out-of-resources); an unconfirmed one is dropped.
 
 ### type RecipientLimits
 
@@ -506,7 +508,11 @@ type RecipientLimits struct {
 	// PendingPerDestination bounds the server's confirmed requests that
 	// wait for an answer from one destination (default 8). Beyond it a
 	// confirmed COV notification waits its turn and a confirmed event
-	// notification is dropped with an "event" diagnostic.
+	// notification is dropped with an "event" diagnostic. Whatever it is,
+	// COV notifications to all destinations hold at most 224 of the
+	// server's 256 invoke IDs, and wait for one beyond that, so that
+	// recipients that do not answer them leave some to event
+	// notifications.
 	PendingPerDestination int
 	// Addresses bounds the device address cache (default 256): the event
 	// recipients whose I-Am the server keeps, and the Who-Is requests for
@@ -554,7 +560,12 @@ type Request struct {
 	// Requester is where the request came from. Each field says how it
 	// was established (Requester); none is authenticated.
 	Requester Requester
-	// Broadcast is true for a request that came as a broadcast.
+	// Broadcast is true for a request that arrived in a BVLC function that
+	// carries a broadcast (Original-Broadcast-NPDU, Forwarded-NPDU,
+	// Distribute-Broadcast-To-Network) or, for a request read from an NPDU,
+	// with the global broadcast as its DNET. For a RequestBVLC it follows
+	// from the function alone. It does not say that the datagram was sent to
+	// a broadcast address: the transport does not report that.
 	Broadcast bool
 	// Payload is the service request (confirmed, unconfirmed), the BVLC
 	// payload (the NPDU of a broadcast, the BDT entries of a
@@ -685,6 +696,8 @@ SegmentLimits bound the server's segmented transactions as a whole. A zero field
 
 ```go
 type Server struct {
+
+	// detach takes one object out of dev; dev gives it when it is bound.
 
 	// jobs queues the requests for the workers, by source (workerShare).
 
