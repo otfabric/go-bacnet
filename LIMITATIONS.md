@@ -188,6 +188,10 @@ and the hub:
   wait timeout, or in the hub's TLS handshake the listener's handshake
   timeout) and is counted as abandoned until it returns, so a slow
   revocation source refuses connections rather than admitting them.
+- The certificate is judged when a connection opens, and not again: a
+  connection that is open stays open when the certificate expires or is
+  revoked afterwards, on the node and on the hub. The hub has no call that
+  ends one connection; closing the hub, or the node, ends them.
 - The default verification (`sc.BACnetSCValidation`, 135-2024 AB.7.4,
   printed pp. 1488-1489) checks the peer's operational certificate: well
   formed, valid at the current time, not revoked when known, and directly
@@ -349,7 +353,10 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   is not decided again: the subscription is.
 - **What the client sends.** The operation class gates device and network
   management (`WithDeviceManagementEnabled`,
-  `WithNetworkManagementEnabled`, `client.ConfirmedServicePolicyFor`);
+  `WithNetworkManagementEnabled`, `client.ConfirmedServicePolicyFor`); of
+  the BVLC requests it gates Write-Broadcast-Distribution-Table only, not
+  the foreign device functions (registration, and
+  `DeleteForeignDeviceTableEntry`);
   `WithAllowedConfirmedServices` and `WithAllowedUnconfirmedServices` are
   the application's per-service tables beside it. There is no
   per-destination table: the destination is the application's own

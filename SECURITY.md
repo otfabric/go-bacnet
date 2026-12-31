@@ -251,8 +251,9 @@ only as the peer's claim: it is never taken as a permission.
 What it authenticates is the hub. The other nodes are what the hub says
 they are: the originating VMAC of a message, and the address the client
 and the server see, are the hub's claims. The Device UUID and VMAC in a
-Connect-Accept are the hub's claims too (`sc.ConnInfo`). Revocation is not
-checked unless the application does it in `VerifyConnection`.
+Connect-Accept are the hub's claims too (`sc.ConnInfo`). Revocation is
+checked only against what the application reports
+(`sc.VerifyOptions.Revoked`, or its own `VerifyConnection`).
 
 The node bounds what a hub can make it hold: messages longer than
 `MaxBVLCLength` end the connection (the transport's read limit), the
@@ -283,7 +284,8 @@ towards the rest.
 
 The hub bounds what nodes can make it hold: at most `MaxConnections`
 connections, those waiting for their Connect-Request included (one more
-is closed at once); the opening of a connection, its TLS handshake (the
+is closed at once, unless 64 such connections already wait to be closed:
+that one is left to its transport and counted in `RefusedUnclosed`); the opening of a connection, its TLS handshake (the
 TLS configuration's callbacks included) and its upgrade request together,
 bounded by `scws.Listener.HandshakeTimeout` from the TCP accept, after
 which the connection is closed and its place given back even while a

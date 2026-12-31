@@ -6,8 +6,8 @@
 //
 // It is a wire codec and nothing more: no WebSocket, no TLS, no connection
 // state machine, no hub function, hub connector or node switch. The package
-// is internal: go-bacnet does not implement BACnet/SC, and nothing in the
-// public API uses this codec.
+// is internal: package sc, which has the node and the hub function, uses it
+// on what it receives from the network.
 //
 // Parse never panics, allocates at most one slice per header option list
 // (bounded by DecodeLimits.MaxElements), and returns option data and

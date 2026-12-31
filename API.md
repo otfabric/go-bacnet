@@ -372,7 +372,9 @@ transparently retried on another route.
   reports LAST_ITEM or a limit (`MaxItems` in items kept, `MaxBytes`,
   `MaxPages`) is reached; `Partial` and `StoppedReason` say which. A page
   counts as the larger of the device's ItemCount and the items decoded, and
-  a page beyond `MaxItems` is cut to it.
+  a page beyond `MaxItems` is cut to it. An item is one record or one
+  top-level element, however many values it holds, so set `MaxBytes` (off by
+  default) as well when the device is not trusted with the client's memory.
 - `device.ReadSnapshot` reads a device's identity and objects through a
   `PropertyReader` (the client does not import `device`). It keeps only the
   requested properties of the requested objects, at most `MaxProperties`
