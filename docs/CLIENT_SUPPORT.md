@@ -106,6 +106,7 @@ transport the client uses lives in package `bip` from v0.6.0
 | SubscribeCOVProperty | Implemented | Multi-peer | BACnet4J, System.IO.BACnet, bacnet-js (adapter; COV increment honoured), legacy BACpypes (which accepts a property the object does not have) |
 | SubscribeCOVPropertyMultiple | Implemented | Codec evidence | `SubscribeCOVMultiple` is the managed subscription: subscribe, renewal and cancellation decoded by BACpypes3, the request and cancellation parsed by BACnet4J. No stack executes the subscription |
 | COVNotification / ConfirmedCOVNotification | Implemented | Multi-peer | |
+| Unsubscribed COV notification, device restart notification (Clauses 13.1.1, 19.3) | Implemented | Codec/unit | An UnconfirmedCOVNotification with process identifier 0 reaches `WithUnsubscribedCOVHandler`; `Restart()` marks a device's restart notification. No independent stack's restart notification recorded |
 | COVNotificationMultiple | Implemented | Codec evidence | BACnet4J's encoder, confirmed and unconfirmed. Delivered whole (`SubscriptionEvent.Multiple`) with timestamp and time-of-change |
 | EventNotification receive | Implemented | Multi-peer | Practical NotificationParameters typed (incl. life-safety/extended) |
 | AcknowledgeAlarm | Implemented | Multi-peer | |

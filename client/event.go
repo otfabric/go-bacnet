@@ -16,8 +16,8 @@ type EventNotificationDelivery struct {
 	Address      bacnet.Address
 	Origin       bip.Endpoint
 	Immediate    bip.Endpoint
-	// LostBefore is the number of EventNotification and Who-Am-I handler
-	// calls the client dropped, because their queue was full or the client
+	// LostBefore is the number of EventNotification, Who-Am-I and
+	// unsubscribed COV handler calls the client dropped, because their queue was full or the client
 	// was closed, just before this one (see Client.ObservationsDropped).
 	// It is 0 for a delivery of the event dispatcher or the event stream,
 	// which count their own (EventDispatcher.Dropped, EventStreamEvent.Gap).
@@ -29,7 +29,8 @@ type EventNotificationDelivery struct {
 // Confirmed notifications are SimpleACK'd before the handler is invoked.
 // Without an event dispatcher (WithEventDispatcher) the handler runs on a
 // goroutine of its own, never on the receive loop: the client queues each
-// delivery, together with the Who-Am-I handler's, without waiting, and
+// delivery, together with the Who-Am-I and unsubscribed COV handlers',
+// without waiting, and
 // delivers them one at a time in the order they arrived. The queue holds
 // 256 deliveries; one that does not fit, or that arrives once the client is
 // closed, is dropped and counted (Client.ObservationsDropped), and the next

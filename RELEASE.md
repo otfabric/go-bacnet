@@ -1,5 +1,15 @@
 # go-bacnet Releases
 
+## Unreleased
+
+### Added
+
+- `bip.UDPConfig.ReuseAddr`, `client.WithReuseAddr` and `server.WithReuseAddr` (Unix): the socket is bound with SO_REUSEADDR, so that it shares its port with other sockets that set it on other addresses of the host. A client or server on every address and a socket on a broadcast address of port 47808 then both receive the broadcasts to that address, and a unicast reaches only the one on every address, so an application can hear the local broadcasts of the BACnet port (a device's restart notification, Clause 19.3) beside a socket on another port, without taking the unicasts of the socket that serves the port. Up to v0.27.0 the sockets were bound without it, and a second socket on the port was refused (EADDRINUSE). On Linux another local process that sets the option too can take the port's unicasts (SECURITY.md). Windows refuses the option: there SO_REUSEADDR lets a socket take a port another holds.
+- `WithUnsubscribedCOVHandler` / `SetUnsubscribedCOVHandler`: an UnconfirmedCOVNotification whose 'Subscriber Process Identifier' is 0, sent without a subscription (Clause 13.1.1), reaches the handler with the path it came on (`UnsubscribedCOVDelivery`, `Target()`). A device's restart notification is one (Clause 19.3: the Device object, Time Remaining 0, System_Status, Time_Of_Device_Restart and Last_Restart_Reason; `UnsubscribedCOVDelivery.Restart()`, which is false for other properties of a Device object), so a client learns that a device restarted, and that the COV subscriptions it held are gone, when the device finishes its restart. Up to v0.27.0 such a notification went to the subscription with process identifier 0, of which there is none, and was dropped.
+- `PropertyLastRestartReason`, `PropertyRestartNotificationRecipients` and `PropertyTimeOfDeviceRestart`.
+
+---
+
 ## v0.27.0
 
 **Date:** 2026-12-23

@@ -142,7 +142,7 @@ one injected `Transport`), one invoke-ID space, one set of caches.
 | COV renewal, one per subscription | `SubscribeCOV…` | `Subscription.Close` or `Close` |
 | Event dispatcher workers | `New` with `WithEventDispatcher` | `Close` |
 | Decisions, queue 64: the `Authorizer`, then what the client does with an indication it allowed | `New` | `Close` |
-| Handler calls, queue 256: the EventNotification handler (without a dispatcher) and the Who-Am-I handler | `New` | `Close` |
+| Handler calls, queue 256: the EventNotification handler (without a dispatcher), the Who-Am-I handler and the unsubscribed COV handler | `New` | `Close` |
 | Facts, queue 256: the observer's `FactDecided` | `New`, with an observer | `Close` |
 | Diagnostics, queue 256: the diagnostic function, the logger | `New`, with either | `Close` |
 

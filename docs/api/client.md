@@ -344,7 +344,8 @@ type Client struct {
 	// the receive loop: facts delivers the observer's facts, obs what goes
 	// to the diagnostic function and the logger, so that neither of those
 	// delays a fact or takes its place; handlers the EventNotification handler
-	// (without an event dispatcher) and the Who-Am-I handler; decisions
+	// (without an event dispatcher), the Who-Am-I handler and the
+	// unsubscribed COV handler; decisions
 	// asks the Authorizer about the indications, in the order they arrived,
 	// and acts on those it allows. Each is bounded: what does not fit is
 	// dropped and counted.
@@ -659,7 +660,7 @@ Objects returns the I-Have object observation registry snapshot.
 func (c *Client) ObservationsDropped() uint64
 ```
 
-ObservationsDropped returns how many of the application's callback calls the client dropped because their queue was full or the client was closed: facts, diagnostics (and their log entries), and EventNotification and Who-Am-I handler calls. The next call delivered after a drop from the same queue carries the number dropped just before it (LostBefore). FactsDropped counts the facts among them.
+ObservationsDropped returns how many of the application's callback calls the client dropped because their queue was full or the client was closed: facts, diagnostics (and their log entries), and EventNotification, Who-Am-I and unsubscribed COV handler calls. The next call delivered after a drop from the same queue carries the number dropped just before it (LostBefore). FactsDropped counts the facts among them.
 
 #### func (Client) OpenAuditStream
 
@@ -850,6 +851,14 @@ func (c *Client) SetEventNotificationHandler(h EventNotificationHandler)
 ```
 
 SetEventNotificationHandler installs or clears the inbound EventNotification handler. It may be called concurrently with reception.
+
+#### func (Client) SetUnsubscribedCOVHandler
+
+```go
+func (c *Client) SetUnsubscribedCOVHandler(h UnsubscribedCOVHandler)
+```
+
+SetUnsubscribedCOVHandler installs or clears the unsubscribed COV notification handler. It may be called concurrently with reception.
 
 #### func (Client) SetWhoAmIHandler
 
@@ -1251,8 +1260,8 @@ type EventNotificationDelivery struct {
 	Address      bacnet.Address
 	Origin       bip.Endpoint
 	Immediate    bip.Endpoint
-	// LostBefore is the number of EventNotification and Who-Am-I handler
-	// calls the client dropped, because their queue was full or the client
+	// LostBefore is the number of EventNotification, Who-Am-I and
+	// unsubscribed COV handler calls the client dropped, because their queue was full or the client
 	// was closed, just before this one (see Client.ObservationsDropped).
 	// It is 0 for a delivery of the event dispatcher or the event stream,
 	// which count their own (EventDispatcher.Dropped, EventStreamEvent.Gap).
@@ -1270,7 +1279,7 @@ type EventNotificationHandler func(EventNotificationDelivery)
 
 EventNotificationHandler receives decoded EventNotifications.
 
-Confirmed notifications are SimpleACK'd before the handler is invoked. Without an event dispatcher (WithEventDispatcher) the handler runs on a goroutine of its own, never on the receive loop: the client queues each delivery, together with the Who-Am-I handler's, without waiting, and delivers them one at a time in the order they arrived. The queue holds 256 deliveries; one that does not fit, or that arrives once the client is closed, is dropped and counted (Client.ObservationsDropped), and the next one delivered carries the number dropped just before it (LostBefore). A handler that blocks delays only the deliveries queued behind it; it may call the Client's methods, Close included. Handler panics are recovered and reported.
+Confirmed notifications are SimpleACK'd before the handler is invoked. Without an event dispatcher (WithEventDispatcher) the handler runs on a goroutine of its own, never on the receive loop: the client queues each delivery, together with the Who-Am-I and unsubscribed COV handlers', without waiting, and delivers them one at a time in the order they arrived. The queue holds 256 deliveries; one that does not fit, or that arrives once the client is closed, is dropped and counted (Client.ObservationsDropped), and the next one delivered carries the number dropped just before it (LostBefore). A handler that blocks delays only the deliveries queued behind it; it may call the Client's methods, Close included. Handler panics are recovered and reported.
 
 ### type EventOverflowPolicy
 
@@ -1720,6 +1729,14 @@ func WithRegistryOptions(opts RegistryOptions) Option
 
 WithRegistryOptions configures device-observation retention bounds. Zero fields select package defaults (see RegistryOptions).
 
+#### func WithReuseAddr
+
+```go
+func WithReuseAddr() Option
+```
+
+WithReuseAddr binds the client's UDP socket with SO\_REUSEADDR (bip.UDPConfig.ReuseAddr), so that it can share its port with other sockets that set it on other addresses of the host, such as a socket on a broadcast address. Two sockets that set it on the same address and port share the unicasts in a way the system chooses: bind only one there. On Linux any other local process that sets the option too can bind the same address and port and take the unicasts: use it only on a host whose processes are trusted. Unix only; elsewhere New fails. Unused with WithTransport.
+
 #### func WithSegmentWindow
 
 ```go
@@ -1745,6 +1762,14 @@ func WithTransport(t Transport) Option
 ```
 
 WithTransport runs the client on t instead of opening a UDP socket. The client takes ownership: Close closes t, and New closes it when construction fails.
+
+#### func WithUnsubscribedCOVHandler
+
+```go
+func WithUnsubscribedCOVHandler(h UnsubscribedCOVHandler) Option
+```
+
+WithUnsubscribedCOVHandler registers a handler for unsubscribed COV notifications (Clause 13.1.1), a device's restart notification among them (Clause 19.3). Nil disables the handler; without one they are ignored, as no subscription has process identifier 0. An unsubscribed UnconfirmedCOVNotificationMultiple (Clause 13.1.2) is not delivered.
 
 #### func WithWhoAmIHandler
 
@@ -2083,6 +2108,56 @@ func AdaptVirtual(t *virtual.Transport) Transport
 ```
 
 AdaptVirtual returns t as a client.Transport. virtual.Transport is internal; this helper is for in-module tests only.
+
+### type UnsubscribedCOVDelivery
+
+```go
+type UnsubscribedCOVDelivery struct {
+	Notification service.COVNotification
+	// Address is the sender's BACnet address: its network and station
+	// address behind a router, else its B/IP address on the local network.
+	Address bacnet.Address
+	// Origin is the B/IP node that sent the notification (the
+	// Forwarded-NPDU's origin when a BBMD forwarded it); Immediate is the
+	// node the datagram came from (a router or a BBMD, else Origin).
+	Origin    bip.Endpoint
+	Immediate bip.Endpoint
+	// LostBefore is the number of handler calls the client dropped, because
+	// their queue was full or the client was closed, just before this one
+	// (see Client.ObservationsDropped).
+	LostBefore uint64
+}
+```
+
+UnsubscribedCOVDelivery is an unsubscribed COV notification: an UnconfirmedCOVNotification whose 'Subscriber Process Identifier' is 0 (Clause 13.1.1), sent without a subscription. A device's restart notification is one (Clause 19.3): its 'Monitored Object Identifier' is the Device object, its 'Time Remaining' 0, and its values System\_Status, Time\_Of\_Device\_Restart and Last\_Restart\_Reason.
+
+#### func (UnsubscribedCOVDelivery) Restart
+
+```go
+func (d UnsubscribedCOVDelivery) Restart() bool
+```
+
+Restart reports whether the notification is a device restart notification as Clause 19.3 defines it: the initiating device's own Device object monitored, Time Remaining 0, and System\_Status, Time\_Of\_Device\_Restart and Last\_Restart\_Reason among the values. Any object, a Device object too, may send other properties without a subscription (Clause 13.1.1): those are no restart.
+
+A device sends it once its restart is complete. The notification is not authenticated: any node on the network can send one.
+
+#### func (UnsubscribedCOVDelivery) Target
+
+```go
+func (d UnsubscribedCOVDelivery) Target() Target
+```
+
+Target addresses the sender over the path its notification came on, as DeviceObservation.Target does.
+
+### type UnsubscribedCOVHandler
+
+```go
+type UnsubscribedCOVHandler func(UnsubscribedCOVDelivery)
+```
+
+UnsubscribedCOVHandler receives unsubscribed COV notifications.
+
+The handler runs on a goroutine of its own, never on the receive loop, queued together with the EventNotification and Who-Am-I handlers' calls (see EventNotificationHandler for the bound, the order and LostBefore). A handler that blocks delays only the calls queued behind it; it may call the Client's methods, Close included. Handler panics are recovered and reported.
 
 ### type WPMBatchOptions
 

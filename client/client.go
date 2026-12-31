@@ -45,7 +45,8 @@ type Client struct {
 	// the receive loop: facts delivers the observer's facts, obs what goes
 	// to the diagnostic function and the logger, so that neither of those
 	// delays a fact or takes its place; handlers the EventNotification handler
-	// (without an event dispatcher) and the Who-Am-I handler; decisions
+	// (without an event dispatcher), the Who-Am-I handler and the
+	// unsubscribed COV handler; decisions
 	// asks the Authorizer about the indications, in the order they arrived,
 	// and acts on those it allows. Each is bounded: what does not fit is
 	// dropped and counted.
@@ -76,11 +77,12 @@ type Client struct {
 	seg     *segmentReceiver
 	objReg  *objectRegistry
 
-	eventMu         sync.Mutex
-	eventHandler    EventNotificationHandler
-	whoAmIHandler   WhoAmIHandler
-	eventStream     *eventStream
-	eventDispatcher *eventDispatcher
+	eventMu                sync.Mutex
+	eventHandler           EventNotificationHandler
+	whoAmIHandler          WhoAmIHandler
+	unsubscribedCOVHandler UnsubscribedCOVHandler
+	eventStream            *eventStream
+	eventDispatcher        *eventDispatcher
 
 	auditMu     sync.Mutex
 	auditStream *auditStream
@@ -146,25 +148,26 @@ func New(opts ...Option) (*Client, error) {
 	}
 
 	c := &Client{
-		cfg:           cfg,
-		tr:            tr,
-		reg:           newRegistry(cfg.diag, cfg.clock, cfg.registry),
-		tx:            newTxManager(cfg.maxTransactions, cfg.clock.Now),
-		clock:         cfg.clock,
-		diag:          cfg.diag,
-		limits:        cfg.limits,
-		closeCh:       make(chan struct{}),
-		gr:            gr,
-		routers:       newRouterCache(),
-		subs:          newSubscriptionManager(cfg.diag),
-		seg:           newSegmentReceiver(cfg.limits, cfg.diag, cfg.clock, cfg.segmentTimeout, cfg.segmentReceiveWindow),
-		objReg:        newObjectRegistry(cfg.diag, cfg.clock, cfg.registry),
-		eventHandler:  cfg.eventHandler,
-		whoAmIHandler: cfg.whoAmIHandler,
-		facts:         lane.New(lane.DefaultLimit, nil),
-		obs:           obs,
-		handlers:      lane.New(lane.DefaultLimit, nil),
-		decisions:     lane.New(maxPendingDecisions, nil),
+		cfg:                    cfg,
+		tr:                     tr,
+		reg:                    newRegistry(cfg.diag, cfg.clock, cfg.registry),
+		tx:                     newTxManager(cfg.maxTransactions, cfg.clock.Now),
+		clock:                  cfg.clock,
+		diag:                   cfg.diag,
+		limits:                 cfg.limits,
+		closeCh:                make(chan struct{}),
+		gr:                     gr,
+		routers:                newRouterCache(),
+		subs:                   newSubscriptionManager(cfg.diag),
+		seg:                    newSegmentReceiver(cfg.limits, cfg.diag, cfg.clock, cfg.segmentTimeout, cfg.segmentReceiveWindow),
+		objReg:                 newObjectRegistry(cfg.diag, cfg.clock, cfg.registry),
+		eventHandler:           cfg.eventHandler,
+		whoAmIHandler:          cfg.whoAmIHandler,
+		unsubscribedCOVHandler: cfg.unsubscribedCOVHandler,
+		facts:                  lane.New(lane.DefaultLimit, nil),
+		obs:                    obs,
+		handlers:               lane.New(lane.DefaultLimit, nil),
+		decisions:              lane.New(maxPendingDecisions, nil),
 	}
 	gr.Go(c.facts.Run)
 	gr.Go(c.obs.Run)
@@ -290,7 +293,7 @@ func (c *Client) Abandoned() Abandonment {
 // ObservationsDropped returns how many of the application's callback calls
 // the client dropped because their queue was full or the client was
 // closed: facts, diagnostics (and their log entries), and
-// EventNotification and Who-Am-I handler calls. The next call delivered
+// EventNotification, Who-Am-I and unsubscribed COV handler calls. The next call delivered
 // after a drop from the same queue carries the number dropped just before
 // it (LostBefore). FactsDropped counts the facts among them.
 func (c *Client) ObservationsDropped() uint64 {

@@ -93,6 +93,14 @@ alternative only; the `character` alternative is skipped.
 - **AuthRequest**: opaque parameters inside context tag [0], codec and unit
   evidence only; no stable
   stack implements the service.
+- **Unsubscribed COV notifications**: the client delivers those of the
+  UnconfirmedCOVNotification service (`WithUnsubscribedCOVHandler`); an
+  unsubscribed UnconfirmedCOVNotificationMultiple (Clause 13.1.2) is ignored.
+  The server sends neither, and no restart notification (Clause 19.3).
+- **`WithReuseAddr`** works on Unix only; elsewhere `New` fails with
+  `errors.ErrUnsupported`. A socket bound to a subnet's broadcast address
+  does not receive the limited broadcast 255.255.255.255, which some devices
+  use.
 - **VT-Open, VT-Close, VT-Data**: codec evidence only, no session anywhere;
   inbound VT-Data is not handled.
 - **Network-layer messages** beyond those the client needs: typed codecs and

@@ -190,6 +190,11 @@ func (c *Client) serveUnconfirmed(req *apdu.UnconfirmedRequest, src packetSource
 			c.diag.Report(diag.Event{Kind: diag.KindMalformed, Message: err.Error()})
 			return
 		}
+		if note.ProcessIdentifier == 0 {
+			// unsubscribed (Clause 13.1.1): no subscription has process identifier 0
+			c.deliverUnsubscribedCOV(note, src)
+			return
+		}
 		c.subs.deliver(SubscriptionEvent{
 			Notification: &note,
 			State:        SubscriptionActive,

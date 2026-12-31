@@ -78,6 +78,11 @@ otherwise. Its access control:
 - A broadcast Who-Is gets a broadcast I-Am, so the server can be used to
   make one datagram produce one broadcast. Bind it to one interface
   (`WithInterface`, `WithLocalAddr`) on networks where that matters.
+- <a id="sharing-the-port"></a>`WithReuseAddr` (client and server, off by
+  default) shares the UDP port with other sockets of the host that set
+  SO_REUSEADDR. On Linux another local process, of any user, can then bind
+  the same address and port and receive the unicasts meant for this one. Use
+  it only on a host whose processes are trusted.
 - The `bbmd` package configures its BDT locally only:
   Write-Broadcast-Distribution-Table is refused. Foreign-device registration
   is accepted from any peer unless `RejectRegistrations` is set, except

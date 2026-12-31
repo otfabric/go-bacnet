@@ -222,4 +222,8 @@ var propertyIdentifierNames = map[PropertyIdentifier]string{
 	PropertyNodeType:                       "node-type",
 	PropertySubordinateAnnotations:         "subordinate-annotations",
 	PropertySubordinateList:                "subordinate-list",
+
+	PropertyLastRestartReason:             "last-restart-reason",
+	PropertyRestartNotificationRecipients: "restart-notification-recipients",
+	PropertyTimeOfDeviceRestart:           "time-of-device-restart",
 }

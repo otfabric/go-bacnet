@@ -19,7 +19,7 @@ type InboundPacket = bip.InboundPacket
 type OutboundPacket = bip.OutboundPacket
 
 func newUDPTransport(cfg config) (Transport, error) {
-	return bip.ListenUDP(bip.UDPConfig{Port: cfg.port, LocalAddr: cfg.localAddr, Interface: cfg.iface})
+	return bip.ListenUDP(bip.UDPConfig{Port: cfg.port, LocalAddr: cfg.localAddr, Interface: cfg.iface, ReuseAddr: cfg.reuseAddr})
 }
 
 // AdaptVirtual returns t as a client.Transport.

@@ -431,6 +431,14 @@ func WithRecipientLimits(l RecipientLimits) Option
 
 WithRecipientLimits bounds the confirmed requests pending per destination, the device address cache, the router table and how often a route is asked for again (see RecipientLimits). Negative values are invalid.
 
+#### func WithReuseAddr
+
+```go
+func WithReuseAddr() Option
+```
+
+WithReuseAddr binds the server's UDP socket with SO\_REUSEADDR (bip.UDPConfig.ReuseAddr), so that it can share its port with other sockets that set it on other addresses of the host, such as a socket on a broadcast address. Two sockets that set it on the same address and port share the unicasts in a way the system chooses: bind only one there. On Linux any other local process that sets the option too can bind the same address and port and take the unicasts: use it only on a host whose processes are trusted. Unix only; elsewhere New fails. Unused with WithTransport.
+
 #### func WithRouteDecision
 
 ```go

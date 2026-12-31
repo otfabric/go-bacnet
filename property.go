@@ -145,3 +145,11 @@ const (
 	PropertySubordinateAnnotations         PropertyIdentifier = 210
 	PropertySubordinateList                PropertyIdentifier = 211
 )
+
+// Property identifiers of the Device object's restart procedure (ASHRAE 135
+// clause 19.3; numbers cross-checked against bacnet-stack bacenum.h).
+const (
+	PropertyLastRestartReason             PropertyIdentifier = 196
+	PropertyRestartNotificationRecipients PropertyIdentifier = 202
+	PropertyTimeOfDeviceRestart           PropertyIdentifier = 203
+)

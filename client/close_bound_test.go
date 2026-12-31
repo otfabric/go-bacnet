@@ -60,6 +60,13 @@ var callbackKinds = []struct {
 		trigger: injectWhoAmI,
 	},
 	{
+		name: "unsubscribed COV handler",
+		opt:  func(cb func()) Option { return WithUnsubscribedCOVHandler(func(UnsubscribedCOVDelivery) { cb() }) },
+		trigger: func(t *testing.T, env *virtualPair) {
+			injectBroadcastNPDU(t, env.ClientTr, env.Peer, time.Now(), restartNotification(t, 1))
+		},
+	},
+	{
 		name:    "diagnostic function",
 		opt:     func(cb func()) Option { return WithDiagnosticFunc(func(Diagnostic) { cb() }) },
 		trigger: injectMalformed,

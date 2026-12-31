@@ -22,6 +22,7 @@ type config struct {
 	transport      bip.Transport
 	port           int
 	localAddr      string
+	reuseAddr      bool
 	iface          string
 	limits         bacnet.DecodeLimits
 	logger         *slog.Logger
@@ -218,6 +219,17 @@ func WithLocalAddr(addr string) Option { return func(c *config) { c.localAddr = 
 
 // WithInterface limits broadcasts (I-Am, I-Have) to one interface.
 func WithInterface(name string) Option { return func(c *config) { c.iface = name } }
+
+// WithReuseAddr binds the server's UDP socket with SO_REUSEADDR
+// (bip.UDPConfig.ReuseAddr), so that it can share its port with other
+// sockets that set it on other addresses of the host, such as a socket on a
+// broadcast address. Two sockets that set it on the same address and port
+// share the unicasts in a way the system chooses: bind only one there.
+// On Linux any other local process that sets the option too can bind the same
+// address and port and take the unicasts: use it only on a host whose
+// processes are trusted.
+// Unix only; elsewhere New fails. Unused with WithTransport.
+func WithReuseAddr() Option { return func(c *config) { c.reuseAddr = true } }
 
 // defaultLimits are bacnet.DefaultDecodeLimits with no APDU bound below the
 // datagram bound. Max_APDU_Length_Accepted (WithMaxAPDU) is what requesters

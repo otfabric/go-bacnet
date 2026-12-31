@@ -1631,6 +1631,16 @@ const (
 
 Property identifiers of the Calendar, Schedule, value and Structured View objects (ASHRAE 135 clause 21 BACnetPropertyIdentifier; numbers cross-checked against bacnet-stack bacenum.h at 7a53f0a7).
 
+```go
+const (
+	PropertyLastRestartReason             PropertyIdentifier = 196
+	PropertyRestartNotificationRecipients PropertyIdentifier = 202
+	PropertyTimeOfDeviceRestart           PropertyIdentifier = 203
+)
+```
+
+Property identifiers of the Device object's restart procedure (ASHRAE 135 clause 19.3; numbers cross-checked against bacnet-stack bacenum.h).
+
 #### func ParsePropertyIdentifier
 
 ```go
