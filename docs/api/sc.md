@@ -625,11 +625,13 @@ type HubConfig struct {
 	// Connect-Accept (ErrRefused). Nil admits every such connection. ctx
 	// ends at the connect wait timeout (ConnectWait), which also bounds
 	// the wait for the answer: an Admit that has not returned by then
-	// refuses the connection at once, freeing its connection slot
-	// (MaxConnections), and is counted in Abandoned until it returns; its
-	// answer changes nothing. It runs on a goroutine of its own, gets its
-	// own copy of the peer's certificate, and may call Close
-	// (Hub.Close).
+	// refuses the connection, and is counted in Abandoned until it
+	// returns; its answer changes nothing. A refused connection ends with
+	// the WebSocket closing handshake (AB.7.5.5) and holds its place
+	// (MaxConnections) until then: with a peer that does not answer, for
+	// the close timeout of the transport. Admit runs on a goroutine of
+	// its own, gets its own copy of the peer's certificate, and may call
+	// Close (Hub.Close).
 	Admit func(ctx context.Context, peer ConnInfo) error
 
 	// ConnectWait bounds the wait for the Connect-Request, and the
