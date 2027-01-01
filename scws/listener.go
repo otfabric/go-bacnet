@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -206,7 +207,7 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 	}
 	go func() {
 		defer close(a.served)
-		_ = a.srv.Serve(tls.NewListener(openingListener{ln, a}, cfg))
+		a.serveErr = a.srv.Serve(tls.NewListener(openingListener{ln, a}, cfg))
 	}()
 	return a, nil
 }
@@ -232,17 +233,19 @@ func withoutALPN(cfg *tls.Config) *tls.Config {
 }
 
 type acceptor struct {
-	ln      net.Listener
-	srv     *http.Server
-	conns   chan *conn
-	closed  chan struct{}
-	served  chan struct{} // closed when the goroutine of srv.Serve ended
-	req     sc.ListenRequest
-	hs      time.Duration
-	ct      time.Duration
-	maxOpen int
-	share   int
-	stats   *Stats
+	ln     net.Listener
+	srv    *http.Server
+	conns  chan *conn
+	closed chan struct{}
+	served chan struct{} // closed when the goroutine of srv.Serve ended
+	// serveErr is why srv.Serve ended: read once served is closed.
+	serveErr error
+	req      sc.ListenRequest
+	hs       time.Duration
+	ct       time.Duration
+	maxOpen  int
+	share    int
+	stats    *Stats
 
 	mu   sync.Mutex
 	done bool
@@ -533,12 +536,24 @@ func offers(h http.Header, subprotocol string) bool {
 	return false
 }
 
+// Accept returns the next connection whose upgrade completed. Once the TCP
+// listener failed for good (net/http retries a temporary error), it returns
+// the connections still waiting, then that error.
 func (a *acceptor) Accept(ctx context.Context) (sc.Conn, error) {
 	select {
 	case c := <-a.conns:
 		return c, nil
 	case <-a.closed:
 		return nil, ErrListenerClosed
+	case <-a.served:
+		select {
+		case <-a.closed: // Close ended it
+			return nil, ErrListenerClosed
+		case c := <-a.conns:
+			return c, nil
+		default:
+			return nil, fmt.Errorf("scws: listener: %w", a.serveErr)
+		}
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

@@ -4,9 +4,11 @@ package scws
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -84,5 +86,38 @@ func TestListenerALPNWithGetConfigForClient(t *testing.T) {
 			}
 			c.Abort()
 		}
+	}
+}
+
+// connections that were waiting; Close then works as before.
+func TestAcceptReturnsListenerError(t *testing.T) {
+	leak.Check(t)
+	p := newPKI()
+	a := listen(t, p, Listener{})
+	c, err := dialTo(t, a, p.nodeTLS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Abort()
+	for len(a.conns) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	_ = a.ln.Close() // as the system would: not through the acceptor's Close
+	<-a.served
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	got, err := a.Accept(ctx)
+	if err != nil {
+		t.Fatalf("the connection waiting: %v", err)
+	}
+	got.Abort()
+	if _, err := a.Accept(ctx); !errors.Is(err, net.ErrClosed) || errors.Is(err, ErrListenerClosed) {
+		t.Fatalf("Accept: %v", err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Accept(ctx); !errors.Is(err, ErrListenerClosed) {
+		t.Fatalf("Accept after Close: %v", err)
 	}
 }
