@@ -1003,6 +1003,12 @@ registration refused with the reason, deleted, expired, Distribute-Broadcast
 refused); under `server.WithBBMD` each is queued for the delivery goroutine
 of the server's facts and carries `LostBefore`, and `FDT` and `DeleteForeignDevice`
 pass theirs before they return. `DeleteForeignDevice` ends a registration.
+With `Config.CheckRegistrations` (off by default, needs `Observe`) the BBMD
+also asks each node that registers for its Broadcast Distribution Table and
+reports `FactLoopSuspected` when the registration may lead back to a BBMD. That
+is a suspicion for an operator to check, and changes nothing: no registration
+is ended, and repeated broadcasts are held back the same with and without it
+([docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md#suspected-loops)).
 A BBMD keeps time with `time.Now`.
 Which BVLC functions reach the BBMD at all is the server's `Authorizer` to
 decide.

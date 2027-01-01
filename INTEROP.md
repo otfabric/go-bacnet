@@ -430,6 +430,17 @@ notification then goes to them and not to the BBMD. The test takes the place
 of the BBMD and writes the forwarded I-Am in the device's name; what the device
 does with the notification is not checked.
 
+**A registration that leads back to a BBMD** (`TestBBMDSuspectedLoop`): the
+go-bacnet BBMD and a peer's BBMD are registered with each other under a further
+address, which the test simulates on this side; the peer's code is real.
+
+| Peer BBMD | Copies sent to it / returned by it | `FactLoopSuspected` | After the test deletes the registration |
+|---|---|---|---|
+| bacnet-stack, BACnet4J, legacy BACpypes | 8 / 8, the limit of the [suppression](docs/SERVER_SUPPORT.md#broadcast-suppression) | reported, and no other registration | nothing goes round |
+| BACpypes3 | 1 / 0: it drops a Forwarded-NPDU from a BBMD that is not in its table | **reported although nothing goes round** | nothing goes round |
+
+So a report is a suspicion and no confirmed loop.
+
 ## cB-Sigma
 
 `interop/cbsigma_test.go`, against bacnet-interop's `cbsigma` image (from

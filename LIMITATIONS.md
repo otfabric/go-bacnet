@@ -417,7 +417,10 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   address of a BBMD, and accepts a registration from such an address. The
   broadcasts then reach that BBMD more than once, at most 8 times in the 10 seconds from
   the first copy for each foreign device. A cycle ends, except one with slow turns
-  ([SECURITY.md](SECURITY.md)).
+  ([SECURITY.md](SECURITY.md)): a residual risk that is accepted.
+  `bbmd.Config.CheckRegistrations` can make such a registration visible, by a
+  heuristic that neither finds every one nor proves one
+  ([docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md#suspected-loops)).
 - **A foreign device can miss a copy of a broadcast that peers forward.** A
   second copy by another peer, and more than 8 equal ones of the same
   origin in the 10 seconds from the first, are not sent to the foreign devices: they got an

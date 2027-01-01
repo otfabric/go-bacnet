@@ -53,6 +53,10 @@ type BBMD struct {
 
 	// paths ends cycles of BBMDs (path.go).
 
+	// trial finds registrations that lead back to a BBMD (check.go).
+
+	// asking is set while an answer is waited for (WantsBVLC).
+
 	// gone holds the registrations fdtLocked found expired, until report
 	// passes them to Observe outside the lock.
 
@@ -109,6 +113,14 @@ func (b *BBMD) LocalBroadcast(ctx context.Context, npdu []byte, send sendFunc)
 
 LocalBroadcast implements server.BBMD: a broadcast of the local device also goes to the peers and the foreign devices (Annex J.4.5).
 
+#### func (BBMD) WantsBVLC
+
+```go
+func (b *BBMD) WantsBVLC(fn bvlc.Function) bool
+```
+
+WantsBVLC reports whether the BBMD waits for fn as an answer (Read-Broadcast-Distribution-Table-Ack, BVLC-Result) to a question of its own. The server hands it such a message only then. It takes no lock.
+
 ### type Config
 
 ```go
@@ -125,6 +137,14 @@ type Config struct {
 	MaxForeignDevices int
 	// RejectRegistrations refuses Register-Foreign-Device.
 	RejectRegistrations bool
+	// CheckRegistrations asks each node that registers, when the BBMD has a
+	// peer in its BDT, for its Broadcast Distribution Table, and reports a
+	// registration that may lead back to a BBMD (FactLoopSuspected). It is
+	// a suspicion for an operator to check: it ends no registration, and
+	// the suppression of repeated broadcasts does not depend on it. It
+	// costs a message for each registration and renewal, and more when a
+	// peer's answer starts a search. It needs Observe.
+	CheckRegistrations bool
 	// Observe receives the BBMD's admission facts (Fact): registrations
 	// made, refused and ended, and Distribute-Broadcast-To-Network refused.
 	// Under server.WithBBMD each fact of a message the server handed over
@@ -202,5 +222,17 @@ const (
 	// (ErrNotRegistered) or the message is a confirmed request
 	// (ErrConfirmedBroadcast).
 	FactDistributeRefused
+	// FactLoopSuspected: what is sent to the foreign device Entry may reach
+	// a BBMD that passes this one's broadcasts on, so that they could go
+	// round (Config.CheckRegistrations). It is a suspicion, not a verified
+	// fact: it rests on BVLC answers, which nobody authenticates, and a
+	// legitimate registration can cause it. From is the address the answer
+	// claimed to come from: Entry itself, a BDT peer, or this BBMD. The
+	// registration stays. Check the site before you end it, and do not end
+	// it automatically: whoever can forge answers could then cut off any
+	// foreign device. It is reported once until the registration ends, and
+	// again when the address registers after that. No report does not mean
+	// that there is no loop.
+	FactLoopSuspected
 )
 ```

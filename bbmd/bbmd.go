@@ -39,6 +39,7 @@ import (
 	"net/netip"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-bacnet"
@@ -68,6 +69,14 @@ type Config struct {
 	MaxForeignDevices int
 	// RejectRegistrations refuses Register-Foreign-Device.
 	RejectRegistrations bool
+	// CheckRegistrations asks each node that registers, when the BBMD has a
+	// peer in its BDT, for its Broadcast Distribution Table, and reports a
+	// registration that may lead back to a BBMD (FactLoopSuspected). It is
+	// a suspicion for an operator to check: it ends no registration, and
+	// the suppression of repeated broadcasts does not depend on it. It
+	// costs a message for each registration and renewal, and more when a
+	// peer's answer starts a search. It needs Observe.
+	CheckRegistrations bool
 	// Observe receives the BBMD's admission facts (Fact): registrations
 	// made, refused and ended, and Distribute-Broadcast-To-Network refused.
 	// Under server.WithBBMD each fact of a message the server handed over
@@ -93,6 +102,7 @@ type BBMD struct {
 	now    func() time.Time
 	max    int
 	reject bool
+	check  bool
 
 	observe func(Fact)
 
@@ -101,6 +111,10 @@ type BBMD struct {
 	fdt map[bip.Endpoint]foreign
 	// paths ends cycles of BBMDs (path.go).
 	paths paths
+	// trial finds registrations that lead back to a BBMD (check.go).
+	trial trial
+	// asking is set while an answer is waited for (WantsBVLC).
+	asking atomic.Bool
 	// gone holds the registrations fdtLocked found expired, until report
 	// passes them to Observe outside the lock.
 	gone []Fact
@@ -131,6 +145,18 @@ const (
 	// (ErrNotRegistered) or the message is a confirmed request
 	// (ErrConfirmedBroadcast).
 	FactDistributeRefused
+	// FactLoopSuspected: what is sent to the foreign device Entry may reach
+	// a BBMD that passes this one's broadcasts on, so that they could go
+	// round (Config.CheckRegistrations). It is a suspicion, not a verified
+	// fact: it rests on BVLC answers, which nobody authenticates, and a
+	// legitimate registration can cause it. From is the address the answer
+	// claimed to come from: Entry itself, a BDT peer, or this BBMD. The
+	// registration stays. Check the site before you end it, and do not end
+	// it automatically: whoever can forge answers could then cut off any
+	// foreign device. It is reported once until the registration ends, and
+	// again when the address registers after that. No report does not mean
+	// that there is no loop.
+	FactLoopSuspected
 )
 
 // Fact is an admission fact of the BBMD (Config.Observe). Every address in
@@ -167,6 +193,7 @@ var (
 type foreign struct {
 	ttl     uint16
 	expires time.Time
+	check   check
 }
 
 // New returns a BBMD.
@@ -186,7 +213,7 @@ func New(cfg Config) (*BBMD, error) {
 		cfg.MaxForeignDevices = 128
 	}
 	return &BBMD{
-		self: cfg.Self, now: time.Now, max: cfg.MaxForeignDevices, reject: cfg.RejectRegistrations, observe: cfg.Observe,
+		self: cfg.Self, now: time.Now, max: cfg.MaxForeignDevices, reject: cfg.RejectRegistrations, check: cfg.CheckRegistrations && cfg.Observe != nil, observe: cfg.Observe,
 		bdt: append([]bvlc.BDTEntry(nil), cfg.BDT...), fdt: make(map[bip.Endpoint]foreign), paths: newPaths(),
 	}, nil
 }
@@ -449,13 +476,30 @@ func confirmedRequest(npdu []byte) bool {
 
 // HandleBVLC implements server.BBMD.
 func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoint, send sendFunc) (bool, bip.Endpoint) {
+	deliver, origin := b.handleBVLC(ctx, msg, from, send)
+	b.proceed(ctx, send) // after the answer to msg, and after msg as an answer
+	return deliver, origin
+}
+
+func (b *BBMD) handleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoint, send sendFunc) (bool, bip.Endpoint) {
 	if !from.IsValid() {
 		// Only an IPv4 B/IP node can be answered, registered or named as
 		// the origin of a Forwarded-NPDU.
 		return false, bip.Endpoint{}
 	}
+	switch msg.Function {
+	case bvlc.FunctionResult, bvlc.FunctionReadBroadcastDistributionTableAck:
+		b.answer(ctx, msg, from)
+		return false, bip.Endpoint{}
+	default:
+	}
 	if from.Equal(b.self) {
-		return false, bip.Endpoint{} // our own broadcast looped back
+		// Our own broadcast looped back, or the question to a registration
+		// that leads to this BBMD itself.
+		if msg.Function == bvlc.FunctionReadBroadcastDistributionTable {
+			b.answer(ctx, msg, from)
+		}
+		return false, bip.Endpoint{}
 	}
 	switch msg.Function {
 	case bvlc.FunctionOriginalBroadcastNPDU:
@@ -523,6 +567,9 @@ func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 			b.emit(ctx, Fact{Kind: FactRegistered, From: from, Entry: from, TTL: msg.TTL})
 		}
 		result(ctx, from, code, send)
+		if err == nil {
+			b.checkRegistration(ctx, from, send)
+		}
 	case bvlc.FunctionReadBroadcastDistributionTable:
 		body, err := bvlc.EncodeBDTEntries(nil, b.BDT())
 		if err != nil {
@@ -558,8 +605,8 @@ func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 		}
 		result(ctx, from, code, send)
 	default:
-		// Original-Unicast-NPDU, BVLC-Result and the table ACKs are not
-		// BBMD functions; the caller handles them.
+		// Original-Unicast-NPDU and the Read-Foreign-Device-Table-Ack are
+		// not BBMD functions; the caller handles them.
 	}
 	return false, bip.Endpoint{}
 }
@@ -582,7 +629,7 @@ func (b *BBMD) admit(ep bip.Endpoint, ttl uint16) error {
 	if _, known := b.fdt[ep]; !known && len(b.fdt) >= b.max {
 		return ErrTableFull
 	}
-	b.fdt[ep] = foreign{ttl: ttl, expires: now.Add(time.Duration(ttl)*time.Second + GracePeriod)}
+	b.fdt[ep] = foreign{ttl: ttl, expires: now.Add(time.Duration(ttl)*time.Second + GracePeriod), check: b.fdt[ep].check}
 	return nil
 }
 

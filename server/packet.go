@@ -33,6 +33,13 @@ type BBMD interface {
 	LocalBroadcast(ctx context.Context, npdu []byte, send func(context.Context, bip.OutboundPacket) error)
 }
 
+// bvlcAnswers is implemented by a BBMD that sends BVLC requests (bbmd.BBMD):
+// HandleBVLC gets a BVLC-Result or table Ack while WantsBVLC reports true
+// for its function. WantsBVLC runs on the receive loop and does not wait.
+type bvlcAnswers interface {
+	WantsBVLC(bvlc.Function) bool
+}
+
 // WithBBMD makes the server also act as a BBMD. Its HandleBVLC runs on the
 // server's link goroutine, the sources in turn (see Authorizer), and not on
 // the receive loop; a broadcast it delivers is served from there.
@@ -145,8 +152,12 @@ func (s *Server) handlePacket(pkt bip.InboundPacket) {
 		s.bvlcResult(pkt.ImmediatePeer, nakFor(msg.Function))
 		return
 	default:
-		// BVLC-Result and table ACKs are answers to requests a server does
-		// not send.
+		// BVLC-Result and table ACKs are answers to requests that only a
+		// BBMD sends. They ask for nothing: the Authorizer is not asked.
+		if w, ok := s.cfg.bbmd.(bvlcAnswers); ok && w.WantsBVLC(msg.Function) {
+			from := pkt.ImmediatePeer
+			s.bbmdOnLink(msg, from, func(msg bvlc.Message) { s.handleBVLC(msg, from) })
+		}
 		return
 	}
 	s.handleNPDU(msg.Payload, p, false)
@@ -243,10 +254,11 @@ func (s *Server) bbmdOnLink(msg bvlc.Message, from bip.Endpoint, handle func(bvl
 }
 
 // nak answers the BVLC function fn of the B/IP node from with its NAK; the
-// two broadcasts that have none get no answer.
+// two broadcasts that have none, and answers, get no answer.
 func (s *Server) nak(fn bvlc.Function, from bip.Endpoint) {
 	switch fn {
-	case bvlc.FunctionForwardedNPDU, bvlc.FunctionOriginalBroadcastNPDU:
+	case bvlc.FunctionForwardedNPDU, bvlc.FunctionOriginalBroadcastNPDU,
+		bvlc.FunctionResult, bvlc.FunctionReadBroadcastDistributionTableAck:
 	default:
 		s.bvlcResult(from, nakFor(fn))
 	}
