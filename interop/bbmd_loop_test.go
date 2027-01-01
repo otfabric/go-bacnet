@@ -6,10 +6,8 @@ package interop
 
 import (
 	"context"
-	"encoding/json"
 	"net"
 	"net/netip"
-	"os"
 	"testing"
 	"time"
 
@@ -34,25 +32,17 @@ import (
 // does not let others write. So nothing goes round there, and no loop is shown
 // for it. Its registration is suspected all the same: a report is no proof.
 func TestBBMDSuspectedLoop(t *testing.T) {
-	raw, err := os.ReadFile("bacnet-interop-pin.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pin struct{ Images map[string]string }
-	if err := json.Unmarshal(raw, &pin); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
-		adapter string
-		env     []string
-		sent    int // copies to the further address, of which the peer returns:
-		back    int
+		peer interopPeer
+		env  []string
+		sent int // copies to the further address, of which the peer returns:
+		back int
 	}{
-		{"bacnet-stack", nil, 8, 8}, {"bacpypes3", []string{"BACNET_BBMD=1"}, 1, 0},
-		{"bacnet4j", []string{"BACNET_BBMD=1"}, 8, 8}, {"bacpypes", []string{"BACNET_BBMD=1"}, 8, 8},
+		{stackPeer(), nil, 8, 8}, {bacpypes3Peer(), []string{"BACNET_BBMD=1"}, 1, 0},
+		{bacnet4jPeer(), []string{"BACNET_BBMD=1"}, 8, 8}, {bacpypesPeer(), []string{"BACNET_BBMD=1"}, 8, 8},
 	} {
-		t.Run(tc.adapter, func(t *testing.T) {
-			peer := startPeer(t, pin.Images[tc.adapter], tc.adapter, tc.env...)
+		t.Run(tc.peer.name, func(t *testing.T) {
+			peer := startPeer(t, tc.peer.image, tc.peer.name, tc.env...)
 			if !peer.assertedByReexec {
 				suspectedLoop(t, peer.endpoint, tc.sent, tc.back)
 			}
