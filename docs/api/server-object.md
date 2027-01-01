@@ -682,7 +682,7 @@ Observe registers fn for every change of every object, the Device included, unti
 
 fn runs on a goroutine of its own, one change at a time, in the order the changes were made. The goroutine that made a change queues it without waiting, so fn may block, read and write any object, the one that changed included, and close the server; by the time it runs, the object may have changed again. While fn is slower than the changes, its queue fills (ChangeQueue), and a change that does not fit is dropped and counted (ChangesDropped): fn then reads the objects it follows again. Functions registered apart have a queue and a goroutine each and may run at the same time. A fn that panics or calls runtime.Goexit loses that change only; the server that serves the Device reports it as a callback diagnostic.
 
-cancel does not wait: a call of fn in progress goes on, and none starts after it. The server's Close does not end the delivery, which belongs to the Device.
+cancel does not wait, and drops what is queued: after it at most one more change reaches fn, one whose delivery had begun, also when fn itself had not been entered yet. The server's Close does not end the delivery, which belongs to the Device.
 
 #### func (Device) RegisterFactory
 
