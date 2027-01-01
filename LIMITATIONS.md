@@ -398,6 +398,11 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   node that answers as the device takes its place, as it does with an I-Am of its own. Tested with
   devices of five independent stacks, with the test in the place of the BBMD;
   behind a router beyond a BBMD in unit tests only.
+- **The client reaches a router beyond a BBMD at the address that the
+  forwarded message names.** A router behind NAT that names a private address
+  is reached only when it is the BBMD itself: for another one, the client sends
+  to the BBMD's public address, which does not pass the request on. Where
+  neither address serves, give the `Target` yourself. Unit-tested only.
 - **The BBMD knows its peers only as the BDT describes them.** It does not
   know the subnet of an entry with an all-ones mask, or a further unicast
   address of a BBMD, and accepts a registration from such an address. The

@@ -1210,7 +1210,7 @@ DeviceID returns the Device object identifier of the observed device.
 func (o DeviceObservation) Target() Target
 ```
 
-Target returns the Target that addresses the observed device over the path it was seen on, with the Max APDU it announced. For a device seen through a BBMD (Forwarded-NPDU) requests go straight to the device's own address.
+Target returns the Target that addresses the observed device over the path it was seen on, with the Max APDU it announced. For a device seen through a BBMD (Forwarded-NPDU) requests go straight to the device's own address, or to the router in front of it.
 
 ### type Diagnostic
 
