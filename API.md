@@ -404,7 +404,10 @@ transparently retried on another route.
 - `ReadFileStream` / `ReadFileRecords` / `WriteFileStream` move a file in
   chunks (`WriteFileStream` reports the outcome per chunk). With a negative
   start position (end of file) each `WriteFileStream` chunk after the first
-  goes to the position the device's ACK reported plus the chunk length.
+  goes to the position the device's ACK reported plus the chunk length. A
+  file longer than `MaxTotal` ends in `ErrLimitExceeded`, returned with the
+  first `MaxTotal` octets or records, also when the device answers with more
+  than it was asked for.
 - `ReadRangeAll` pages byPosition or bySequenceNumber until the device
   reports LAST_ITEM or a limit (`MaxItems` in items kept, `MaxBytes`,
   `MaxPages`) is reached; `Partial` and `StoppedReason` say which. A page

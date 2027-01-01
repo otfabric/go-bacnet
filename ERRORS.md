@@ -276,7 +276,9 @@ The file helpers (`ReadFileStream`, `ReadFileRecords`, `WriteFileStream`)
 return `ErrProtocolViolation` when the device reports a position or count
 whose next position would leave the signed 32-bit range, and
 `WriteFileStream` returns `ErrLimitExceeded` before sending anything when the
-data would end past octet 2^31-1.
+data would end past octet 2^31-1. The two reading helpers return
+`ErrLimitExceeded`, with the first `MaxTotal` octets or records, for a file
+longer than `MaxTotal`.
 
 `ReadPropertyMultipleBatched` (and so `ReadObjectList`'s element-by-element
 fallback) returns `ErrProtocolViolation` when a result's properties are not
