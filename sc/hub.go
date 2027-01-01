@@ -4,6 +4,7 @@ package sc
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -95,6 +96,25 @@ type HubConfig struct {
 	// Connect-Request included; one more is closed at once (FactLimit,
 	// ErrTooManyConnections). Default DefaultMaxConnections.
 	MaxConnections int
+	// MaxConnectionsPerCertificate bounds how many nodes may be connected
+	// at once with the same operational certificate. Zero, the default,
+	// sets no limit: one certificate can then hold every place of
+	// MaxConnections. Set it to at least the number of nodes that share a
+	// certificate, 1 where none do.
+	//
+	// As many connections again may be open with the certificate for a
+	// while, so that nodes can connect again before the hub knows that
+	// their earlier connections are lost: twice the limit in all, those
+	// being verified, awaiting their Connect-Request or being closed
+	// included. MaxConnections has to be larger than that for the limit to
+	// leave places to others. A connection over either number is closed
+	// without a Connect-Accept (FactLimit, ErrTooManyPerCertificate); its
+	// node can try again. One that replaces the connection of its own
+	// Device UUID and certificate is not over the first.
+	//
+	// Certificates are the same when the content their issuer signed is: a
+	// renewed one counts apart from the one before it.
+	MaxConnectionsPerCertificate int
 	// SendQueue bounds the messages waiting for each connection's
 	// transport; a message forwarded to a full queue is dropped
 	// (FactLimit, ErrQueueFull). Default DefaultQueue. A message longer
@@ -149,7 +169,7 @@ func (c *HubConfig) normalize() (*tls.Config, error) {
 	def(&c.IdleTimeout, DefaultIdleTimeout)
 	def(&c.WriteTimeout, DefaultWriteTimeout)
 	def(&c.CloseTimeout, DefaultCloseTimeout)
-	for _, n := range []*int{&c.MaxBVLCLength, &c.MaxNPDULength, &c.MaxConnections, &c.SendQueue} {
+	for _, n := range []*int{&c.MaxBVLCLength, &c.MaxNPDULength, &c.MaxConnections, &c.MaxConnectionsPerCertificate, &c.SendQueue} {
 		if *n < 0 {
 			return nil, errors.New("sc: HubConfig: negative limit")
 		}
@@ -202,6 +222,9 @@ type Hub struct {
 	mu     sync.Mutex
 	byVMAC map[VMAC]*peer
 	byUUID map[DeviceUUID]*peer
+	// open counts the connections by their certificate, from before its
+	// verification to their end; nil without MaxConnectionsPerCertificate.
+	open map[certKey]int
 
 	// refused holds the connections over MaxConnections, which the closer
 	// (closeRefused) aborts, so that the accept loop calls none of a
@@ -209,6 +232,11 @@ type Hub struct {
 	refused  chan refusedConn
 	unclosed atomic.Uint64
 }
+
+// certKey tells certificates apart: the SHA-256 of the TBSCertificate, the
+// octets the issuer signed. The whole certificate will not do: its holder can
+// encode the signature in other ways that verify as well.
+type certKey [sha256.Size]byte
 
 // refusedConn is a connection over MaxConnections, waiting for the closer.
 type refusedConn struct {
@@ -243,6 +271,9 @@ func NewHub(cfg HubConfig) (*Hub, error) {
 		byVMAC:  map[VMAC]*peer{},
 		byUUID:  map[DeviceUUID]*peer{},
 		refused: make(chan refusedConn, RefusedQueue),
+	}
+	if cfg.MaxConnectionsPerCertificate > 0 {
+		h.open = map[certKey]int{}
 	}
 	h.obs = newObserver(cfg.Observer, &h.gr)
 	h.obs.start()
@@ -456,7 +487,20 @@ func (h *Hub) serve(c Conn, info ConnInfo) {
 		return
 	}
 	err := ErrSubprotocol
+	var cert certKey
 	if subprotocol == SubprotocolHub {
+		// Counted before the verification, which can take time
+		// (VerifyOptions.Revoked). Who does not hold the certificate's key
+		// did not complete the TLS handshake with it.
+		if h.open != nil && len(state.PeerCertificates) > 0 {
+			cert = sha256.Sum256(state.PeerCertificates[0].RawTBSCertificate)
+			if !h.enter(cert) {
+				h.gr.Final(c.Abort)
+				h.obs.observe(Fact{Kind: FactLimit, Conn: info, Err: ErrTooManyPerCertificate})
+				return
+			}
+			defer h.leave(cert)
+		}
 		// VerifyOptions.Revoked is waited for until the connect wait
 		// timeout and callGrace at most: one that has not returned by then
 		// refuses the connection, and is counted in Abandoned until it
@@ -476,6 +520,7 @@ func (h *Hub) serve(c Conn, info ConnInfo) {
 	}
 	info.PeerCertificate = state.PeerCertificates[0]
 	p := newPeer(c, info, h.cfg.SendQueue, h.cfg.WriteTimeout, &h.gr)
+	p.cert = cert
 	if !h.await(p) {
 		return
 	}
@@ -499,6 +544,43 @@ func (h *Hub) serve(c Conn, info ConnInfo) {
 	h.mu.Unlock()
 	<-p.writerDone
 	h.obs.observe(Fact{Kind: FactClosed, Conn: p.info, Err: err})
+}
+
+// enter counts a connection with the certificate k; false when twice
+// MaxConnectionsPerCertificate are open with it.
+func (h *Hub) enter(k certKey) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// Not n >= 2*max, which overflows.
+	if n, limit := h.open[k], h.cfg.MaxConnectionsPerCertificate; n-limit >= limit {
+		return false
+	}
+	h.open[k]++
+	return true
+}
+
+func (h *Hub) leave(k certKey) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.open[k]--; h.open[k] == 0 {
+		delete(h.open, k)
+	}
+}
+
+// certificateFullLocked reports whether MaxConnectionsPerCertificate nodes
+// other than old, which p replaces, are connected with p's certificate. The
+// caller holds h.mu.
+func (h *Hub) certificateFullLocked(p, old *peer) bool {
+	if h.open == nil {
+		return false
+	}
+	n := 0
+	for _, q := range h.byUUID {
+		if q != old && q.cert == p.cert {
+			n++
+		}
+	}
+	return n >= h.cfg.MaxConnectionsPerCertificate
 }
 
 // await runs the AWAITING_REQUEST state: it reports whether p is
@@ -604,6 +686,12 @@ func (h *Hub) admit(p *peer, m bvlcsc.Message) bool {
 		}
 		<-p.ended
 		h.obs.observe(Fact{Kind: FactRefused, Conn: p.info, Err: e})
+		return false
+	}
+	if h.certificateFullLocked(p, old) {
+		h.mu.Unlock()
+		p.end(ErrTooManyPerCertificate)
+		h.obs.observe(Fact{Kind: FactLimit, Conn: p.info, Err: ErrTooManyPerCertificate})
 		return false
 	}
 	if old != nil {

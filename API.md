@@ -1191,15 +1191,19 @@ A message longer, as forwarded, than the Max-BVLC-Length a node declared is
 not sent to that node; the others get it. That is one `FactLimit`
 (`sc.ErrTooLong`) for the message, with the connection it came from.
 
-`MaxConnections` is a total: it is not shared out per certificate, so one
-certificate can hold all of it. `Admit` is asked only once a
-Connect-Request arrived, not for a connection that still waits for it, and
-`Connections()` leaves out a replaced connection that is still being
-closed. An application that needs a limit per certificate counts in an
-`sc.Listener` of its own around the transport's: its `Accept` reads the
-certificate from `Conn.ConnectionState`, calls `Abort` on a connection over
-the limit, and gives the place back when `Close` or `Abort` is called on the
-connection ([SECURITY.md](SECURITY.md)).
+`MaxConnections` is a total, of which one certificate can hold all unless
+`MaxConnectionsPerCertificate` is set (default 0, no limit). It bounds the
+nodes connected at once with the same certificate. Up to twice that number of
+connections may be open with it, a temporary allowance for nodes that connect
+again: those being verified, waiting for their Connect-Request or being closed
+count too, so `MaxConnections` has to be larger than that. A connection over
+either number is closed without a Connect-Accept, with a `FactLimit`
+`sc.ErrTooManyPerCertificate` (without `PeerCertificate` when it was refused
+before its verification). While fewer than twice the limit are open, a device
+that connects again with its Device UUID and certificate replaces its earlier
+connection also at the limit. Certificates are the same when the content their
+issuer signed is, so a renewed certificate counts apart
+([SECURITY.md](SECURITY.md)).
 
 `Connections()` lists the connected nodes (`sc.ConnInfo`: the verified
 certificate, the claimed VMAC and Device UUID, the remote address). `Close`

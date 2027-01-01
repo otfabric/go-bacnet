@@ -444,6 +444,7 @@ Package `sc` returns these from `NewNode`, `NewHub`, `Send`, `Recv` and
 | `sc.ErrDisconnected` | the peer ended the connection with a Disconnect-Request (`FactClosed`) |
 | `sc.ErrRefused` | the hub's admission decision refused the connection: its error is wrapped, or it panicked or answered late (`FactDecided`, `FactRefused`) |
 | `sc.ErrTooManyConnections` | a connection over `HubConfig.MaxConnections`, closed at once (`FactLimit`) |
+| `sc.ErrTooManyPerCertificate` | a connection over `HubConfig.MaxConnectionsPerCertificate`, closed without a Connect-Accept (`FactLimit`) |
 | `sc.ErrReplaced` | a hub connection ended because the same Device UUID connected again (`FactClosed`) |
 | `sc.ErrTLSConfig` | `sc.TLSConfigWith` (and so `NewNode`, `NewHub`) cannot build a BACnet/SC configuration from the one given: among others, no issuer certificates (`RootCAs` alone needs `sc.StrictX509Validation`); `sc.TLSConfig` always |
 | `sc.ErrPeerCertificate` | the peer's certificate is refused (`sc.VerifyOptions`): absent, outside its validity, an MD5 or SHA-1 signature, not signed directly by a configured issuer certificate, reported revoked by `Revoked`; or, with `sc.StrictX509Validation`, refused by Go's chain validation (`FactRefused`) |

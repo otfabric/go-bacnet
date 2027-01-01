@@ -1,5 +1,20 @@
 # go-bacnet Releases
 
+## v0.29.0
+
+**Date:** 2027-01-01
+**Previous release:** v0.28.0
+
+Requires **Go 1.26+**. A minor release for BACnet/SC hubs: an optional limit on the connections of one certificate. **Updating alone does not protect a hub**: behaviour is as before until you set `sc.HubConfig.MaxConnectionsPerCertificate`. No exported name was removed or changed.
+
+Not tested with a live physical device; not BTL listed.
+
+### Added
+
+- `sc.HubConfig.MaxConnectionsPerCertificate` bounds the nodes connected to a hub function at once with the same certificate. Up to twice as many connections may be open with it for a while, so that nodes can connect again before their lost connections end; `MaxConnections` has to be larger than that. The hub reports a connection it closed for it with `sc.ErrTooManyPerCertificate` (`FactLimit`). **It is a mitigation that has to be configured**: the default, 0, sets no limit, as before, and one certificate can then hold every place of `MaxConnections`. Nodes that share a certificate are why: set it to the largest number of nodes that do, 1 where none do ([SECURITY.md](SECURITY.md)).
+
+---
+
 ## v0.28.0
 
 **Date:** 2026-12-31

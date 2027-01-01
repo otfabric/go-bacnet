@@ -342,14 +342,37 @@ towards the rest. What a replaced connection sends after its VMAC was
 released is not forwarded; a message the hub was already forwarding may
 still go out.
 
-`MaxConnections` is a total for all nodes. One certificate can hold every
-place, each connection with a Device UUID and VMAC of its own, and other
-nodes then cannot connect until places are free; those already connected
-stay so. `Admit` can count and refuse the connections of a certificate, but
-is not asked for a connection that sends no Connect-Request, which holds a
-place for `ConnectWait` at most. A limit that covers both is an
-`sc.Listener` around the transport's that counts by certificate
-([API.md](API.md)); a failover hub keeps nodes reachable meanwhile.
+**One certificate can hold every place of the hub, unless you set a limit.**
+`MaxConnections` is a total for all nodes, and the connections of one
+certificate can each have a Device UUID and VMAC of their own. Other nodes
+then cannot connect until places are free; those already connected stay so.
+`MaxConnectionsPerCertificate` limits this. It is a mitigation that you have
+to configure: the default, 0, gives no protection, because a limit would
+disconnect sites whose nodes share a certificate.
+
+- Set it to the largest number of nodes that share a certificate, 1 where none
+  do. With a smaller number the nodes over it are refused, and try again.
+- The limit is for connected nodes. For a while as many connections again may
+  be open with the certificate: those being verified, those that wait for
+  their Connect-Request, and those being closed. Nodes need this allowance to
+  connect again while the hub still holds their lost connections. So up to
+  twice the limit is open with one certificate, and **`MaxConnections` has to
+  be larger than that**, or the limit protects nobody. A node that connects
+  while the allowance is used up is refused and can try again.
+- A device that replaces its own connection (same Device UUID and certificate)
+  is let in at the limit. One that comes back with another Device UUID is not,
+  until its old connection ended, after `IdleTimeout` at the latest.
+- A renewed certificate counts apart from the old one, so that a renewal
+  refuses nobody. Who holds both has two shares until the old one expires or
+  is revoked.
+
+What it does not do: it tells certificates apart, not who holds them. Who has
+several certificates gets a share for each, and several of them together can
+still fill the hub. Nodes that share a certificate also share its places: one
+of them can keep the others from connecting, now with fewer connections than
+before. It does not bound TLS handshakes (`MaxHandshakes`), nor keep a node
+from replacing another by its Device UUID. A failover hub keeps nodes
+reachable meanwhile.
 
 The hub bounds what nodes can make it hold: at most `MaxConnections`
 connections, those waiting for their Connect-Request included (one more
