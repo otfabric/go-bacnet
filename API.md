@@ -1107,6 +1107,13 @@ them unknown; the connection proceeds. `IdentityRelay` is the peer's claim
 of the 'identity relay' capability; the library acts on nothing in it
 ([SECURITY.md](SECURITY.md#bacnetsc)).
 
+The node also reports as `FactMalformed`, and connects all the same, a
+Connect-Accept whose message ID is not that of its Connect-Request
+(AB.3.1.3), and one whose VMAC is X'000000000000' or the broadcast VMAC. In
+the second case it discards an NPDU without an originating VMAC (the hub's
+own), each with a `FactMalformed`, as it does one with such an originating
+VMAC: `Recv` returns nothing from an address that is no node's.
+
 The node includes the Hello option in every Connect-Request and the hub
 function in every Connect-Accept, whatever the Connect-Request held
 (135-2024, AB.2.3.1.2, printed p. 1467): a destination option, `Must
@@ -1242,6 +1249,11 @@ for their Connect-Request included; one more is closed at once with a
 `FactLimit` `sc.ErrTooManyConnections`. Each connection has a send queue of
 `SendQueue` messages; a message forwarded to a full queue is dropped
 (`FactLimit`, `sc.ErrQueueFull`): a slow node does not hold up the others.
+The queues are bounded in messages, not in octets: nodes that stop reading
+can make the hub hold up to `MaxConnections` × `SendQueue` messages of
+`MaxBVLCLength` octets until `WriteTimeout` ends their connections, about
+750 MB with the defaults. Lower `MaxConnections` or `SendQueue` where that is
+too much.
 A message longer, as forwarded, than the Max-BVLC-Length a node declared is
 not sent to that node; the others get it. That is one `FactLimit`
 (`sc.ErrTooLong`) for the message, with the connection it came from.
@@ -1311,10 +1323,13 @@ connect wait timeout, `Close`) also refuses. Each answer is reported as a
 
 `ctx` ends at the connect wait timeout (`ConnectWait`, default
 `DefaultConnectWait`), and the hub waits for the decision no longer than
-that: an `Admit` that has not returned by then refuses the connection at
-once (`sc.ErrRefused` wrapping `context.DeadlineExceeded`), the
-connection's `MaxConnections` slot is free again, and the call is counted
-by `Hub.Abandoned` until it returns; its answer changes nothing. `Admit`
+that: an `Admit` that has not returned by then refuses the connection
+(`sc.ErrRefused` wrapping `context.DeadlineExceeded`), and the call is
+counted by `Hub.Abandoned` until it returns; its answer changes nothing. A
+refused connection ends with the WebSocket closing handshake (AB.7.5.5), and
+its `MaxConnections` slot is free once that has ended: with a peer that does
+not answer it, after the transport's close timeout
+(`scws.Listener.CloseTimeout`, default 5 s). `Admit`
 runs on a goroutine of its own and gets its own copy of the peer's
 certificate (as do `VerifyOptions.Revoked`, the `Observer` and the callers
 of `Connections()`): a change to it changes nothing the hub holds.

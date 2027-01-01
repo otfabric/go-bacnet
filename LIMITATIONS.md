@@ -134,20 +134,25 @@ and the hub:
 
 - The normative text the node was written from is Addendum 135-2016bj
   (Annex YY), its errata of 2020-07-06, and Addendum 135-2020cp. Of the
-  text of 135-2024 Annex AB itself, two clauses have been checked:
+  text of 135-2024 Annex AB itself, these clauses have been checked:
   AB.7.4 Connection Security (printed p. 1488; the verification of the
   peer's operational certificate and the TLS V1.3 cipher suite
-  application profile) and AB.2.3.1.2 Hello Header Option (printed
-  p. 1467, unchanged from Addendum 135-2020cp). The rest is not yet
-  checked against it.
+  application profile), AB.2.3.1.2 Hello Header Option (printed
+  p. 1467, unchanged from Addendum 135-2020cp), and for bit 6 of the
+  header marker AB.2.3 (printed p. 1465) and AB.3.1.4 (printed
+  pp. 1475-1476). The rest is not yet checked against it.
 - Header options: only the Hello option is read, from a Connect-Request
   or Connect-Accept, into `sc.ConnInfo.PeerCapabilities`, kept for the
   connection's lifetime, the reserved capability bits ignored. A Hello
   option in any other message is handled like any other header option.
   Any destination option that must be understood is answered with
-  HEADER_NOT_UNDERSTOOD (or ignores a broadcast); data options (Secure
-  Path among them) are not passed to the network layer. The hub forwards a
-  message's header options unchanged.
+  HEADER_NOT_UNDERSTOOD (or ignores a broadcast). That holds for
+  destination options only (135-2024, AB.3.1.4, printed pp. 1475-1476): in a
+  data option the same bit of the header marker is 'Every Segment' (AB.2.3,
+  printed p. 1465, from Addendum 135-2020cf), so an NPDU with an unknown
+  data option is delivered whether the bit is set or not. Data options
+  (Secure Path among them) are not passed to the network layer. The hub
+  forwards a message's header options unchanged.
 - The Hello option (135-2024, AB.2.3.1.2, printed p. 1467) is sent as
   that clause has it: the node includes it in every Connect-Request and
   the hub function in every Connect-Accept, as a destination option with
