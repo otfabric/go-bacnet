@@ -131,6 +131,9 @@ var (
 	ErrRefused = errors.New("sc: connection refused")
 	// ErrTooManyConnections is a connection over HubConfig.MaxConnections.
 	ErrTooManyConnections = errors.New("sc: too many connections")
+	// ErrTooManyPerCertificate is a connection over
+	// HubConfig.MaxConnectionsPerCertificate.
+	ErrTooManyPerCertificate = errors.New("sc: too many connections with this certificate")
 	// ErrReplaced is a hub connection ended because the same device
 	// connected again (AB.6.2.3).
 	ErrReplaced = errors.New("sc: replaced by a new connection of the device")
@@ -476,12 +479,12 @@ const (
 	FactMalformed
 	// FactLimit is a message or connection a limit refused: Err is
 	// ErrQueueFull (a send or receive queue was full), ErrTooLong, or
-	// ErrTooManyConnections (a hub's connection limit). For a message a
-	// hub did not forward to one or more nodes because it exceeds the
-	// Max-BVLC-Length they declared (ErrTooLong), there is one fact: Conn
-	// is the connection the message came from, which is no evidence of
-	// misbehaviour, since a node may declare any limit; the error's text
-	// names one of the nodes that did not get it.
+	// ErrTooManyConnections or ErrTooManyPerCertificate (a hub's connection
+	// limits). For a message a hub did not forward to one or more nodes
+	// because it exceeds the Max-BVLC-Length they declared (ErrTooLong),
+	// there is one fact: Conn is the connection the message came from,
+	// which is no evidence of misbehaviour, since a node may declare any
+	// limit; the error's text names one of the nodes that did not get it.
 	FactLimit
 	// FactDecided is the result of the hub's admission decision
 	// (HubConfig.Admit): Err is nil when it admitted the connection, else
@@ -508,6 +511,9 @@ type Hub struct {
 	// refused connections, each connection's serve goroutine, reader, idle
 	// timer and writer, and those that end a replaced connection. Close
 	// waits for them.
+
+	// open counts the connections by their certificate, from its
+	// verification to their end; nil without MaxConnectionsPerCertificate.
 
 	// refused holds the connections over MaxConnections, which the closer
 	// (closeRefused) aborts, so that the accept loop calls none of a
@@ -653,6 +659,20 @@ type HubConfig struct {
 	// Connect-Request included; one more is closed at once (FactLimit,
 	// ErrTooManyConnections). Default DefaultMaxConnections.
 	MaxConnections int
+	// MaxConnectionsPerCertificate bounds how many of the nodes connected
+	// at once may present the same operational certificate, so that one
+	// certificate cannot hold every place of MaxConnections. As many
+	// connections again may be open with it: those that await their
+	// Connect-Request or its answer, and those being closed after a new
+	// connection of their device replaced them. A connection over either
+	// bound is closed without a Connect-Accept (FactLimit,
+	// ErrTooManyPerCertificate). One that replaces the connection of its
+	// own Device UUID and certificate is not over the first. Certificates
+	// are the same when their DER octets are: a renewed one counts apart
+	// from the one before it. Set it to at least the number of nodes that
+	// share a certificate, where nodes do. Zero, the default, sets no
+	// limit.
+	MaxConnectionsPerCertificate int
 	// SendQueue bounds the messages waiting for each connection's
 	// transport; a message forwarded to a full queue is dropped
 	// (FactLimit, ErrQueueFull). Default DefaultQueue. A message longer

@@ -41,6 +41,9 @@ var (
 	ErrRefused = errors.New("sc: connection refused")
 	// ErrTooManyConnections is a connection over HubConfig.MaxConnections.
 	ErrTooManyConnections = errors.New("sc: too many connections")
+	// ErrTooManyPerCertificate is a connection over
+	// HubConfig.MaxConnectionsPerCertificate.
+	ErrTooManyPerCertificate = errors.New("sc: too many connections with this certificate")
 	// ErrReplaced is a hub connection ended because the same device
 	// connected again (AB.6.2.3).
 	ErrReplaced = errors.New("sc: replaced by a new connection of the device")
@@ -209,12 +212,12 @@ const (
 	FactMalformed
 	// FactLimit is a message or connection a limit refused: Err is
 	// ErrQueueFull (a send or receive queue was full), ErrTooLong, or
-	// ErrTooManyConnections (a hub's connection limit). For a message a
-	// hub did not forward to one or more nodes because it exceeds the
-	// Max-BVLC-Length they declared (ErrTooLong), there is one fact: Conn
-	// is the connection the message came from, which is no evidence of
-	// misbehaviour, since a node may declare any limit; the error's text
-	// names one of the nodes that did not get it.
+	// ErrTooManyConnections or ErrTooManyPerCertificate (a hub's connection
+	// limits). For a message a hub did not forward to one or more nodes
+	// because it exceeds the Max-BVLC-Length they declared (ErrTooLong),
+	// there is one fact: Conn is the connection the message came from,
+	// which is no evidence of misbehaviour, since a node may declare any
+	// limit; the error's text names one of the nodes that did not get it.
 	FactLimit
 	// FactDecided is the result of the hub's admission decision
 	// (HubConfig.Admit): Err is nil when it admitted the connection, else

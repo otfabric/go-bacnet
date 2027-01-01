@@ -342,14 +342,18 @@ towards the rest. What a replaced connection sends after its VMAC was
 released is not forwarded; a message the hub was already forwarding may
 still go out.
 
-`MaxConnections` is a total for all nodes. One certificate can hold every
-place, each connection with a Device UUID and VMAC of its own, and other
-nodes then cannot connect until places are free; those already connected
-stay so. `Admit` can count and refuse the connections of a certificate, but
-is not asked for a connection that sends no Connect-Request, which holds a
-place for `ConnectWait` at most. A limit that covers both is an
-`sc.Listener` around the transport's that counts by certificate
-([API.md](API.md)); a failover hub keeps nodes reachable meanwhile.
+`MaxConnections` is a total for all nodes. Without a further limit, one
+certificate can hold every place, each connection with a Device UUID and
+VMAC of its own, and other nodes then cannot connect until places are free;
+those already connected stay so. **Set `MaxConnectionsPerCertificate`**: to 1
+where every node has a certificate of its own, else to the largest number of
+nodes that share one. It is not set by default, because a site whose nodes
+share a certificate would lose them. At most twice as many connections are
+open with one certificate, those that wait for their Connect-Request and
+those being closed after a replacement included, so `MaxConnections` has to
+be larger than that. The limit tells certificates apart, not their holders:
+who holds several certificates gets a share for each, and nodes that share
+one share its places. A failover hub keeps nodes reachable meanwhile.
 
 The hub bounds what nodes can make it hold: at most `MaxConnections`
 connections, those waiting for their Connect-Request included (one more

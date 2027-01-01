@@ -1,5 +1,15 @@
 # go-bacnet Releases
 
+## Unreleased
+
+**Previous release:** v0.28.0
+
+### Added
+
+- `sc.HubConfig.MaxConnectionsPerCertificate` bounds the nodes that are connected to a hub function at once with the same certificate, and with `sc.ErrTooManyPerCertificate` (`FactLimit`) the hub reports a connection it closed for it. Without it one certificate can hold every place of `MaxConnections`, so set it where a node is not trusted to leave places to the others: to 1 where every node has a certificate of its own. The default, 0, sets no limit, as before, because nodes may share a certificate ([SECURITY.md](SECURITY.md)).
+
+---
+
 ## v0.28.0
 
 **Date:** 2026-12-31

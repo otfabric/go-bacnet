@@ -262,8 +262,8 @@ and the hub:
 - **A hub that declares too small a Max-BVLC-Length**, 0 included, leaves the
   node connected but unable to send: `Send` returns `sc.ErrTooLong` each
   time, without a fact and without a change to the failover hub.
-- **The hub's connection places are not shared out per certificate**
-  ([SECURITY.md](SECURITY.md)).
+- **The hub's connection places are not shared out per certificate** unless
+  `HubConfig.MaxConnectionsPerCertificate` is set ([SECURITY.md](SECURITY.md)).
 
 ## Decision points and facts
 

@@ -19,6 +19,9 @@ import (
 type peer struct {
 	conn Conn
 	info ConnInfo
+	// cert is the hub's key of the peer's certificate; zero without
+	// HubConfig.MaxConnectionsPerCertificate.
+	cert certKey
 
 	// ctx ends when the connection ends; cancel ends it.
 	ctx    context.Context
