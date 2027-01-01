@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/otfabric/go-bacnet/sc"
 )
 
+// request opens a TLS connection to a, writes the HTTP request raw on it and
 // returns the connection and the answer. Nothing else is read or written.
 func request(t *testing.T, a *acceptor, p pki, raw string) (*bufio.Reader, *http.Response) {
 	t.Helper()
@@ -40,6 +42,7 @@ func request(t *testing.T, a *acceptor, p pki, raw string) (*bufio.Reader, *http
 	return br, r
 }
 
+// "OPTIONS *" is refused as any request that is no upgrade, and ends the
 // connection.
 func TestListenerOptions(t *testing.T) {
 	leak.Check(t)
@@ -55,6 +58,105 @@ func TestListenerOptions(t *testing.T) {
 	}
 }
 
+// A connection refused because the accept queue is full is in its opening
+// until it is closed: a peer that does not answer the closing handshake is
+// counted, and Close ends it.
+func TestListenerQueueFullIsCounted(t *testing.T) {
+	leak.Check(t)
+	p := newPKI()
+	var st Stats
+	a := listen(t, p, Listener{AcceptQueue: 1, CloseTimeout: time.Minute, Stats: &st})
+	first, err := dialTo(t, a, p.nodeTLS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Abort()
+	br, r := request(t, a, p, "GET / HTTP/1.1\r\nHost: hub\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"+
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: "+sc.SubprotocolHub+"\r\n\r\n")
+	if r.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatal(r.StatusCode)
+	}
+	// The close frame, status 1013; it is not answered.
+	frame := make([]byte, 4)
+	if _, err := io.ReadFull(br, frame); err != nil || frame[0] != 0x88 || websocket.StatusCode(int(frame[2])<<8|int(frame[3])) != websocket.StatusTryAgainLater {
+		t.Fatalf("% X %v", frame, err)
+	}
+	if n := st.Opening(); n != 1 {
+		t.Fatalf("%d connections in their opening, want the refused one", n)
+	}
+	start := time.Now()
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 3*time.Second || st.Opening() != 0 || st.Abandoned() != 0 {
+		t.Fatalf("Close took %v; opening %d, abandoned %d", d, st.Opening(), st.Abandoned())
+	}
+}
+
+// The places of the accept queue are given back: as many connections as are
+// accepted follow, and one over the queue is refused each time.
+func TestListenerQueueReuse(t *testing.T) {
+	p := newPKI()
+	a := listen(t, p, Listener{AcceptQueue: 1, CloseTimeout: time.Second})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for range 3 {
+		c, err := dialTo(t, a, p.nodeTLS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		over, err := dialTo(t, a, p.nodeTLS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := readErr(t, over); websocket.CloseStatus(err) != websocket.StatusTryAgainLater {
+			t.Fatal(err)
+		}
+		over.Abort()
+		got, err := a.Accept(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got.Abort()
+		c.Abort()
+	}
+}
+
+// A TCP listener that fails for good ends Accept with its error, after the
+// connections that were waiting; Close then works as before.
+func TestAcceptReturnsListenerError(t *testing.T) {
+	leak.Check(t)
+	p := newPKI()
+	a := listen(t, p, Listener{})
+	c, err := dialTo(t, a, p.nodeTLS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Abort()
+	for len(a.conns) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	_ = a.ln.Close() // as the system would: not through the acceptor's Close
+	<-a.served
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	got, err := a.Accept(ctx)
+	if err != nil {
+		t.Fatalf("the connection waiting: %v", err)
+	}
+	got.Abort()
+	if _, err := a.Accept(ctx); !errors.Is(err, net.ErrClosed) || errors.Is(err, ErrListenerClosed) {
+		t.Fatalf("Accept: %v", err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Accept(ctx); !errors.Is(err, ErrListenerClosed) {
+		t.Fatalf("Accept after Close: %v", err)
+	}
+}
+
+// A configuration that GetConfigForClient chooses negotiates no ALPN
 // protocol either.
 func TestListenerALPNWithGetConfigForClient(t *testing.T) {
 	p := newPKI()
@@ -90,96 +192,21 @@ func TestListenerALPNWithGetConfigForClient(t *testing.T) {
 	}
 }
 
-// connections that were waiting; Close then works as before.
-func TestAcceptReturnsListenerError(t *testing.T) {
-	leak.Check(t)
+// A hub that selects no subprotocol and does not answer the closing
+// handshake: Dial still ends with its context.
+func TestDialSubprotocolMismatchBoundedByContext(t *testing.T) {
 	p := newPKI()
-	a := listen(t, p, Listener{})
-	c, err := dialTo(t, a, p.nodeTLS(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Abort()
-	for len(a.conns) == 0 {
-		time.Sleep(time.Millisecond)
-	}
-	_ = a.ln.Close() // as the system would: not through the acceptor's Close
-	<-a.served
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	release := make(chan struct{})
+	defer close(release)
+	s := newServer(t, p, nil, func(*websocket.Conn) { <-release })
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	got, err := a.Accept(ctx)
-	if err != nil {
-		t.Fatalf("the connection waiting: %v", err)
-	}
-	got.Abort()
-	if _, err := a.Accept(ctx); !errors.Is(err, net.ErrClosed) || errors.Is(err, ErrListenerClosed) {
-		t.Fatalf("Accept: %v", err)
-	}
-	if err := a.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Accept(ctx); !errors.Is(err, ErrListenerClosed) {
-		t.Fatalf("Accept after Close: %v", err)
-	}
-}
-
-// counted, and Close ends it.
-func TestListenerQueueFullIsCounted(t *testing.T) {
-	leak.Check(t)
-	p := newPKI()
-	var st Stats
-	a := listen(t, p, Listener{AcceptQueue: 1, CloseTimeout: time.Minute, Stats: &st})
-	first, err := dialTo(t, a, p.nodeTLS(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer first.Abort()
-	br, r := request(t, a, p, "GET / HTTP/1.1\r\nHost: hub\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"+
-		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: "+sc.SubprotocolHub+"\r\n\r\n")
-	if r.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatal(r.StatusCode)
-	}
-	// The close frame, status 1013; it is not answered.
-	frame := make([]byte, 4)
-	if _, err := io.ReadFull(br, frame); err != nil || frame[0] != 0x88 || websocket.StatusCode(int(frame[2])<<8|int(frame[3])) != websocket.StatusTryAgainLater {
-		t.Fatalf("% X %v", frame, err)
-	}
-	if n := st.Opening(); n != 1 {
-		t.Fatalf("%d connections in their opening, want the refused one", n)
-	}
 	start := time.Now()
-	if err := a.Close(); err != nil {
+	_, err := Dialer{CloseTimeout: time.Minute}.Dial(ctx, sc.DialRequest{URI: s.uri, Subprotocol: sc.SubprotocolHub, TLS: p.nodeTLS(t)})
+	if !errors.Is(err, sc.ErrSubprotocol) || !strings.Contains(err.Error(), s.uri) {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 3*time.Second || st.Opening() != 0 || st.Abandoned() != 0 {
-		t.Fatalf("Close took %v; opening %d, abandoned %d", d, st.Opening(), st.Abandoned())
-	}
-}
-
-// accepted follow, and one over the queue is refused each time.
-func TestListenerQueueReuse(t *testing.T) {
-	p := newPKI()
-	a := listen(t, p, Listener{AcceptQueue: 1, CloseTimeout: time.Second})
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	for range 3 {
-		c, err := dialTo(t, a, p.nodeTLS(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		over, err := dialTo(t, a, p.nodeTLS(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := readErr(t, over); websocket.CloseStatus(err) != websocket.StatusTryAgainLater {
-			t.Fatal(err)
-		}
-		over.Abort()
-		got, err := a.Accept(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got.Abort()
-		c.Abort()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("Dial took %v", d)
 	}
 }
