@@ -421,6 +421,14 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   `bbmd.Config.CheckRegistrations` can make such a registration visible, by a
   heuristic that neither finds every one nor proves one
   ([docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md#suspected-loops)).
+- **The Foreign Device Table has no share per address.** An entry is an
+  address and port, and one address can register from many ports until the
+  table (`bbmd.Config.MaxForeignDevices`) is full; other foreign devices are
+  then refused (`ErrTableFull`) until entries expire, which can take the
+  longest Time-to-Live, about 18 hours. Nodes behind one NAT address do the
+  same legitimately. Where registrations can come from untrusted networks,
+  count or refuse them by `Requester.Via` in an `Authorizer`;
+  `DeleteForeignDevice` frees places.
 - **A foreign device can miss a copy of a broadcast that peers forward.** A
   second copy by another peer, and more than 8 equal ones of the same
   origin in the 10 seconds from the first, are not sent to the foreign devices: they got an
