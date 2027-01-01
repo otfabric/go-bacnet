@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -50,7 +51,8 @@ type Listener struct {
 	// DefaultHandshakeTimeout.
 	HandshakeTimeout time.Duration
 	// AcceptQueue bounds the connections whose handshake completed and
-	// that wait for Accept; one more is closed with status 1013. Default
+	// that wait for Accept; one more is closed with status 1013, and is in
+	// its opening (MaxHandshakes) until that is done. Default
 	// DefaultAcceptQueue.
 	AcceptQueue int
 	// CloseTimeout bounds the closing handshake of a connection, and the
@@ -190,10 +192,12 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 	// offer the single entry "h2;http/1.1"). Without ALPN there is no
 	// HTTP/2 either; ServeTLS would add http/1.1 to the list, Serve over a
 	// TLS listener does not.
-	cfg := r.TLS.Clone()
-	cfg.NextProtos = nil
+	cfg := withoutALPN(r.TLS)
 	a.srv = &http.Server{
 		Handler: http.HandlerFunc(a.upgrade),
+		// Without this net/http answers "OPTIONS *" itself, and keeps the
+		// connection open.
+		DisableGeneralOptionsHandler: true,
 		// net/http takes ReadHeaderTimeout as the read and write deadline
 		// of the TLS handshake, then of reading the upgrade request. A
 		// deadline does not end a callback of the TLS configuration: the
@@ -204,23 +208,45 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 	}
 	go func() {
 		defer close(a.served)
-		_ = a.srv.Serve(tls.NewListener(openingListener{ln, a}, cfg))
+		a.serveErr = a.srv.Serve(tls.NewListener(openingListener{ln, a}, cfg))
 	}()
 	return a, nil
 }
 
+// withoutALPN returns a copy of cfg that negotiates no protocol, nor does a
+// configuration its GetConfigForClient returns for a connection
+// (sc.TLSConfigWith sets "http/1.1" in both).
+func withoutALPN(cfg *tls.Config) *tls.Config {
+	cfg = cfg.Clone()
+	cfg.NextProtos = nil
+	if forClient := cfg.GetConfigForClient; forClient != nil {
+		cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			chosen, err := forClient(hello)
+			if err != nil || chosen == nil {
+				return chosen, err
+			}
+			chosen = chosen.Clone()
+			chosen.NextProtos = nil
+			return chosen, nil
+		}
+	}
+	return cfg
+}
+
 type acceptor struct {
-	ln      net.Listener
-	srv     *http.Server
-	conns   chan *conn
-	closed  chan struct{}
-	served  chan struct{} // closed when the goroutine of srv.Serve ended
-	req     sc.ListenRequest
-	hs      time.Duration
-	ct      time.Duration
-	maxOpen int
-	share   int
-	stats   *Stats
+	ln     net.Listener
+	srv    *http.Server
+	conns  chan *conn
+	closed chan struct{}
+	served chan struct{} // closed when the goroutine of srv.Serve ended
+	// serveErr is why srv.Serve ended: read once served is closed.
+	serveErr error
+	req      sc.ListenRequest
+	hs       time.Duration
+	ct       time.Duration
+	maxOpen  int
+	share    int
+	stats    *Stats
 
 	mu   sync.Mutex
 	done bool
@@ -236,6 +262,9 @@ type acceptor struct {
 	sources   map[netip.Prefix]int
 	abandoned int
 	idle      chan struct{}
+	// reserved counts the places of conns taken by reserve and not filled
+	// yet. Only queue sends to conns.
+	reserved int
 }
 
 // openingListener counts each connection it accepts as in its opening,
@@ -468,35 +497,56 @@ func (a *acceptor) upgrade(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return // coder/websocket answered with an error status
 	}
+	tc, _ := hw.conn.(*tls.Conn) // ServeTLS: every connection is TLS
+	ws := &conn{c: c, raw: tc.NetConn(), tls: tc, closeTimeout: a.ct}
+	if !a.reserve() {
+		// Still in its opening: counted, and ended by the handshake timeout
+		// and by Close, until the closing handshake is done.
+		ws.close(websocket.StatusTryAgainLater, "too many connections waiting")
+		return
+	}
 	if !ended(hw.conn) {
 		// The handshake timeout closed the connection meanwhile.
+		a.unreserve()
 		_ = c.CloseNow()
 		return
 	}
-	tc, _ := hw.conn.(*tls.Conn) // ServeTLS: every connection is TLS
-	ws := &conn{c: c, raw: tc.NetConn(), tls: tc, closeTimeout: a.ct}
 	if a.req.MaxMessage > 0 {
 		c.SetReadLimit(int64(a.req.MaxMessage))
 	}
 	a.queue(ws)
 }
 
-// queue hands ws to Accept: aborted when the acceptor is closed, closed
-// with status 1013 when the queue is full.
+// reserve takes a place in the queue of Accept for a connection that is
+// still in its opening; false when the queue is full.
+func (a *acceptor) reserve() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.conns)+a.reserved >= cap(a.conns) {
+		return false
+	}
+	a.reserved++
+	return true
+}
+
+func (a *acceptor) unreserve() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.reserved--
+}
+
+// queue hands ws to Accept in the place reserve took: aborted when the
+// acceptor is closed.
 func (a *acceptor) queue(ws *conn) {
 	a.mu.Lock()
+	a.reserved--
 	if a.done {
 		a.mu.Unlock()
 		ws.Abort()
 		return
 	}
-	select {
-	case a.conns <- ws:
-		a.mu.Unlock()
-	default:
-		a.mu.Unlock()
-		ws.close(websocket.StatusTryAgainLater, "too many connections waiting")
-	}
+	a.conns <- ws // does not block: the place is reserved
+	a.mu.Unlock()
 }
 
 // offers reports whether the upgrade request offers subprotocol.
@@ -511,12 +561,24 @@ func offers(h http.Header, subprotocol string) bool {
 	return false
 }
 
+// Accept returns the next connection whose upgrade completed. Once the TCP
+// listener failed for good (net/http retries a temporary error), it returns
+// the connections still waiting, then that error.
 func (a *acceptor) Accept(ctx context.Context) (sc.Conn, error) {
 	select {
 	case c := <-a.conns:
 		return c, nil
 	case <-a.closed:
 		return nil, ErrListenerClosed
+	case <-a.served:
+		select {
+		case <-a.closed: // Close ended it
+			return nil, ErrListenerClosed
+		case c := <-a.conns:
+			return c, nil
+		default:
+			return nil, fmt.Errorf("scws: listener: %w", a.serveErr)
+		}
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

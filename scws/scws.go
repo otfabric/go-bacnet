@@ -110,7 +110,10 @@ func (d Dialer) Dial(ctx context.Context, r sc.DialRequest) (sc.Conn, error) {
 		ws.closeTimeout = DefaultCloseTimeout
 	}
 	if c.Subprotocol() != r.Subprotocol {
+		// The closing handshake ends with ctx too, not only at its timeout.
+		stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 		ws.close(websocket.StatusProtocolError, "subprotocol not negotiated")
+		stop()
 		return nil, fmt.Errorf("scws: dial %s: %w", r.URI, sc.ErrSubprotocol)
 	}
 	if r.MaxMessage > 0 {
