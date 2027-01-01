@@ -301,8 +301,8 @@ func TestInvokeIDReuse(t *testing.T) {
 }
 
 // An answer from another station than its request went to is dropped and
-// reported; one that arrives as a broadcast, or for no pending request, is
-// only dropped.
+// reported, and so is one for no pending request (a late one); one that
+// arrives as a broadcast is only dropped.
 func TestAnswerFromAnotherStationIsReported(t *testing.T) {
 	station := func(mac byte) bacnet.Address { return bacnet.RemoteStation(5, bacnet.MustMAC([]byte{mac})) }
 	inBubble(t, func(t *testing.T) {
@@ -314,6 +314,9 @@ func TestAnswerFromAnotherStationIsReported(t *testing.T) {
 		if got := h.diagnostics("wrong_source"); len(got) != 0 {
 			t.Fatalf("reported %+v", got)
 		}
+		if got := h.diagnostics("unknown_invoke_id"); len(got) != 1 || got[0].Fields["invoke_id"] != id+1 || got[0].Fields["from"] != clientEP.String() || got[0].Fields["source"] != station(2).String() {
+			t.Fatalf("reported %+v, want the answer for no pending request", got)
+		}
 		h.answerEvent(clientEP, station(2), ack(id))
 		h.answerEvent(operatorEP, station(1), ack(id))
 		got := h.diagnostics("wrong_source")
@@ -323,6 +326,12 @@ func TestAnswerFromAnotherStationIsReported(t *testing.T) {
 		h.answerEvent(clientEP, station(1), ack(id))
 		if err := <-done; err != nil {
 			t.Fatal(err)
+		}
+		// Again, now that the request has ended.
+		h.injectFrom(clientEP, bvlc.FunctionOriginalBroadcastNPDU, npdu.NPDU{Version: npdu.Version1, Source: station(1), APDU: ack(id)})
+		h.answerEvent(clientEP, station(1), ack(id))
+		if got := h.diagnostics("unknown_invoke_id"); len(got) != 2 || got[1].Fields["invoke_id"] != id {
+			t.Fatalf("reported %+v, want the late answer as well", got)
 		}
 	})
 }
