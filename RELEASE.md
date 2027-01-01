@@ -1,5 +1,29 @@
 # go-bacnet Releases
 
+## v0.30.0
+
+**Date:** 2027-01-01
+**Previous release:** v0.29.0
+
+Requires **Go 1.26+**. A minor release that corrects where a server sends alarms and answers on sites with several IP subnets and BBMDs. No exported name was added, removed or changed.
+
+Not tested with a live physical device; not BTL listed.
+
+### Fixed
+
+- **Event notifications reach a device recipient on another subnet.** When a BBMD had forwarded the device's I-Am, the server sent its notifications to the BBMD, which passes no unicast on: the alarms were lost, a confirmed one with a diagnostic, an unconfirmed one without any. The same held for a device behind a router beyond that BBMD. The server now sends them to the device's own address, or to that router. Recipients given by their address were not affected.
+- **I-Am and I-Have for a remote network whose Who-Is or Who-Has a BBMD forwarded** are sent as a local broadcast with the DNET, which the BBMDs distribute and the router takes. They went to the BBMD by unicast and were lost.
+
+### Changed
+
+- **A server with event recipients can now send ReadProperty.** The address in a forwarded I-Am is only a claim of the message, so the server first asks there for the device's Object_Identifier and uses the address once the device answered; notifications until then are skipped, as for any recipient whose address is not known yet. Who notices: a filter or a monitor that expects no requests but notifications from the server; and a recipient that is itself the BBMD, behind a NAT router and announcing its private address. It got its notifications before and still does, but only once it answered a ReadProperty, and, as the private address is tried first, 6 s later with the default timing. Details and limits: [docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md#alarms-and-events), [SECURITY.md](SECURITY.md).
+
+### Tests
+
+- `server/forwarded_internal_test.go`: the corrections, false claims, their order and bounds. `interop/forwarded_recipient_test.go`: devices of bacnet-stack, BACpypes3, BACnet4J, legacy BACpypes and bacnet-js answer the question and get the notification; the test takes the place of the BBMD and writes the I-Am. It fails at v0.29.0.
+
+---
+
 ## v0.29.0
 
 **Date:** 2027-01-01

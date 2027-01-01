@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"errors"
@@ -214,18 +215,25 @@ func (r *requester) leaveLocked(d *destination) {
 // notification, whose number the peers drive, returns errDestinationBusy at
 // once instead.
 func (r *requester) invoke(ctx context.Context, to bip.Endpoint, dest bacnet.Address, svc uint8, payload []byte, cov bool) error {
-	s := r.s
 	release, err := r.admit(ctx, to, dest, cov)
 	if err != nil {
 		return err
 	}
 	defer release()
+	_, err = r.request(ctx, to, dest, svc, payload, r.s.cfg.retries)
+	return err
+}
+
+// request is invoke without a place of the destination, for a caller that
+// bounds its requests itself, and returns the acknowledgement.
+func (r *requester) request(ctx context.Context, to bip.Endpoint, dest bacnet.Address, svc uint8, payload []byte, retries int) (apdu.PDU, error) {
+	s := r.s
 	r.mu.Lock()
 	station := remoteStation(dest)
 	id, found := r.allocateLocked(to, station)
 	if !found {
 		r.mu.Unlock()
-		return errNoInvokeID
+		return apdu.PDU{}, errNoInvokeID
 	}
 	pr := &pendingReq{to: to, dest: station, svc: svc, ch: make(chan apdu.PDU, 1)}
 	r.pending[id] = pr
@@ -244,26 +252,26 @@ func (r *requester) invoke(ctx context.Context, to bip.Endpoint, dest bacnet.Add
 	frame := apdu.AppendConfirmedRequest(nil, apdu.ConfirmedRequest{
 		MaxAPDU: uint8(code), InvokeID: id, ServiceChoice: svc, Payload: payload,
 	})
-	for attempt := 0; attempt <= s.cfg.retries; attempt++ {
+	for attempt := 0; attempt <= retries; attempt++ {
 		late = true
 		sctx, cancel := clock.ContextWithTimeout(ctx, s.clock, s.cfg.apduTimeout)
 		if err := s.sendAPDU(sctx, to, false, dest, true, frame); err != nil {
 			cancel()
-			return err
+			return apdu.PDU{}, err
 		}
 		select {
 		case <-ctx.Done():
 			cancel()
-			return ctx.Err()
+			return apdu.PDU{}, ctx.Err()
 		case pdu := <-pr.ch:
 			cancel()
 			late = attempt > 0 // each transmission may be answered
-			return responseError(pdu, id)
+			return pdu, responseError(pdu, id)
 		case <-sctx.Done():
 			cancel()
 		}
 	}
-	return bacnet.ErrTimeout
+	return apdu.PDU{}, bacnet.ErrTimeout
 }
 
 // allocateLocked returns the invoke ID for a request to the station dest at
@@ -380,6 +388,18 @@ func (r *requester) response(pdu apdu.PDU, p peer) {
 	if named && svc != pr.svc {
 		r.s.report(diag.KindWrongService, "answer for another service than the pending request dropped", map[string]any{"invoke_id": id, "service": svc, "from": p.immediate.String()})
 		return
+	}
+	// The transport's buffer is not kept: the waiting goroutine decodes it.
+	switch pdu.Type {
+	case apdu.TypeComplexACK:
+		ack := *pdu.ComplexACK
+		ack.Payload = bytes.Clone(ack.Payload)
+		pdu.ComplexACK = &ack
+	case apdu.TypeError:
+		e := *pdu.Error
+		e.Payload = bytes.Clone(e.Payload)
+		pdu.Error = &e
+	default:
 	}
 	select {
 	case pr.ch <- pdu:

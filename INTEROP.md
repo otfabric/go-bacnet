@@ -423,6 +423,13 @@ was not acknowledged when the actual window was above 1 (clause 5.4.5
 acknowledges it at once), and BACpypes3's segments, 6 octets longer than the
 server's Max APDU, were dropped by the decode limit.
 
+**An event recipient behind a BBMD** (`TestForwardedEventRecipient`): the
+devices of bacnet-stack, BACpypes3, BACnet4J, legacy BACpypes and bacnet-js
+answer the server's ReadProperty of their Object_Identifier, and the event
+notification then goes to them and not to the BBMD. The test takes the place
+of the BBMD and writes the forwarded I-Am in the device's name; what the device
+does with the notification is not checked.
+
 ## cB-Sigma
 
 `interop/cbsigma_test.go`, against bacnet-interop's `cbsigma` image (from
