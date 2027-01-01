@@ -2,7 +2,11 @@
 
 package object
 
-import "github.com/otfabric/go-bacnet"
+import (
+	"math"
+
+	"github.com/otfabric/go-bacnet"
+)
 
 // priorityArray is the command prioritisation of clause 19.2: sixteen
 // slots, Present_Value is the value in the lowest-numbered non-NULL slot,
@@ -115,13 +119,14 @@ func (b *Base) defineCommandable(pa *priorityArray, check func(bacnet.Applicatio
 		}})
 }
 
+// sameValue reports whether b is no change from a. NaN is none from NaN.
 func sameValue(a, b bacnet.ApplicationValue) bool {
 	if a.Kind != b.Kind {
 		return false
 	}
 	switch a.Kind {
 	case bacnet.ValueReal:
-		return a.Real == b.Real
+		return a.Real == b.Real || math.IsNaN(float64(a.Real)) && math.IsNaN(float64(b.Real))
 	case bacnet.ValueEnumerated:
 		return a.Enumerated == b.Enumerated
 	case bacnet.ValueUnsigned:

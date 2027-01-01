@@ -4,6 +4,7 @@ package object
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -446,4 +447,45 @@ func specialEventElement(e bacnet.SpecialEvent) bacnet.Element {
 		panic(err)
 	}
 	return v.Elements[0]
+}
+
+// A scheduled NaN is one value, not a new one at every Poll: the references
+// are written once.
+func TestScheduleNaNIsNoChange(t *testing.T) {
+	d := newTestDevice(t, DeviceConfig{Instance: 1})
+	writes := 0
+	target := NewBase(bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeAnalogValue, Instance: 2}, "AV-2")
+	target.Define(bacnet.PropertyPresentValue, &Property{Writable: true, Set: func(Write) ([]bacnet.PropertyIdentifier, error) { writes++; return nil, nil }})
+	var week bacnet.WeeklySchedule
+	for i := range week {
+		week[i].DaySchedule = []bacnet.ScheduledTimeValue{tv(0, 0, bacnet.RealValue(float32(math.NaN())))}
+	}
+	s, err := NewSchedule(ScheduleConfig{Instance: 1, Name: "s", Default: bacnet.RealValue(1), Weekly: week,
+		References: []DeviceObjectPropertyReference{{Object: target.Identifier(), Property: bacnet.PropertyPresentValue}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []Object{target, s} {
+		if err := d.Add(o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 3 {
+		s.Poll(context.Background(), at(2026, 11, 2, 8, i), d)
+	}
+	if writes != 1 {
+		t.Fatalf("reference written %d times by 3 polls, want 1", writes)
+	}
+}
+
+func TestSameValueReal(t *testing.T) {
+	nan, zero := float32(math.NaN()), float32(0)
+	for _, c := range []struct {
+		a, b float32
+		want bool
+	}{{nan, nan, true}, {nan, 1, false}, {1, nan, false}, {zero, -zero, true}, {1, 1, true}, {1, 2, false}} {
+		if got := sameValue(bacnet.RealValue(c.a), bacnet.RealValue(c.b)); got != c.want {
+			t.Errorf("sameValue(%v, %v) = %v", c.a, c.b, got)
+		}
+	}
 }
