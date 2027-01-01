@@ -602,7 +602,8 @@ func periodActive(ctx context.Context, e bacnet.SpecialEvent, d bacnet.Date, dev
 // event in effect with the numerically lowest Event_Priority (the first
 // in Exception_Schedule on a tie), then the day's Weekly_Schedule value,
 // and Schedule_Default when neither gives one. A NULL time value
-// relinquishes: the next lower layer applies.
+// relinquishes: the next lower layer applies. Once ctx has ended no further
+// period object is read, and the result means nothing.
 func evaluate(ctx context.Context, now time.Time, dev *Device, eff bacnet.DateRange, weekly *bacnet.WeeklySchedule,
 	exceptions []bacnet.SpecialEvent, def bacnet.ApplicationValue) bacnet.ApplicationValue {
 	d, t := dateOf(now), timeOf(now)
@@ -612,6 +613,9 @@ func evaluate(ctx context.Context, now time.Time, dev *Device, eff bacnet.DateRa
 	var best *bacnet.ApplicationValue
 	bestPrio := uint8(17)
 	for _, e := range exceptions {
+		if ctx.Err() != nil {
+			return def // the next period object may be the application's
+		}
 		if e.EventPriority >= bestPrio || !periodActive(ctx, e, d, dev) {
 			continue
 		}
