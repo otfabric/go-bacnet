@@ -250,6 +250,39 @@ the limit while they last. See [SECURITY.md](../SECURITY.md) for how to refuse
 registrations. A replacement that sends every copy as J.4.5 says is planned
 ([PLAN.md](../PLAN.md)).
 
+### Suspected loops
+
+`bbmd.Config.CheckRegistrations` (off by default, needs `Observe`) asks each
+node that registers for its Broadcast Distribution Table, and reports
+`FactLoopSuspected` when its registration may lead back to a BBMD.
+
+**A report is a suspicion and not a verified fact**, and it enforces nothing:
+the registration stays, and the broadcast suppression above works the same
+with the option on or off.
+
+- Anybody who can forge the addresses of UDP messages can cause a report about
+  any foreign device. So do not end registrations automatically on a report.
+- A legitimate registration can be reported: a BBMD that is a foreign device
+  here and has this BBMD in its table, while this one does not have it. So can
+  a further address of a BDT peer that does not pass on what this BBMD
+  forwards, as BACpypes3 when this BBMD is not in its table: nothing goes
+  round then.
+- No report does not mean that there is no loop. A peer may not answer the
+  question, answer after more than 10 seconds, or know this BBMD under another
+  address (NAT). A lost datagram can hide a loop until the next renewal. A loop
+  through a BBMD that is not in this one's BDT is not looked for.
+- A registration is reported once until it ends. Who deletes a registration and
+  registers again can hide it, or cause a report each time; an `Authorizer` can
+  refuse deletions.
+- A table from the registered address that names this BBMD is reported at once.
+  Otherwise a search asks one address after another, 10 seconds each: 30
+  seconds for a single registration, more than 20 minutes for 128. It goes on
+  only while the BBMD handles messages.
+
+Before you end a registration with `DeleteForeignDevice`, check whose address
+it is, and the BDTs of both sides. A loop whose turns take longer than the
+suppression remembers can go on until then.
+
 ## BACnet/SC (`sc`)
 
 | Capability | Clause | Support | Evidence | Notes |

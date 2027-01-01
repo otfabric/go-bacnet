@@ -134,7 +134,14 @@ otherwise. Its access control:
   can come from untrusted networks, set `RejectRegistrations`, or allow known addresses
   only with `server.WithAuthorizer`. Do not change a mask for this purpose:
   it selects how broadcasts are distributed, and the BDTs of both BBMDs must
-  agree.
+  agree. `bbmd.Config.CheckRegistrations` (off by default) reports a
+  registration that may lead back to a BBMD. It does not remove this risk: it is
+  a heuristic that misses loops and suspects legitimate registrations, and
+  rests on answers that nobody authenticates. It ends no registration, and an
+  application should not do so on a report alone, or whoever can forge the
+  answers can cut off any foreign device. With it on, a forged registration
+  makes the BBMD send one more message of 4 octets to the forged address
+  ([docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md#suspected-loops)).
 - The BBMD distributes an Original-Broadcast-NPDU from any IPv4 sender that
   reaches its UDP port, to every BDT peer and registered foreign device. It
   does not check that the sender is on the local subnet or that the datagram
