@@ -126,7 +126,7 @@ func TestRouterCacheMaxPerNet(t *testing.T) {
 	now := time.Now()
 	for i := range 4 {
 		ep := bip.NewEndpoint(netip.MustParseAddrPort(netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 1)}).String() + ":47808"))
-		r.upsertLearned(1, ep, bip.Endpoint{}, now.Add(time.Duration(i)*time.Second))
+		r.upsertLearned(1, ep, now.Add(time.Duration(i)*time.Second))
 	}
 	if len(r.routes(1)) != 2 {
 		t.Fatalf("%d", len(r.routes(1)))

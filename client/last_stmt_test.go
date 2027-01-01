@@ -66,7 +66,7 @@ func TestBusyExpirySelectsRoute(t *testing.T) {
 	r.busyDuration = time.Second
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	ep := bip.NewEndpoint(netip.MustParseAddrPort("10.0.0.1:47808"))
-	r.upsertLearned(3, ep, bip.Endpoint{}, now)
+	r.upsertLearned(3, ep, now)
 	r.markBusy([]uint16{3}, ep, now)
 	if _, ok := r.selectNextHop(3, now); ok {
 		t.Fatal("busy")
@@ -75,5 +75,5 @@ func TestBusyExpirySelectsRoute(t *testing.T) {
 		t.Fatalf("expected available after busy expiry, got %v ok=%v", hop, ok)
 	}
 	// Duplicate learn + I-Am refresh path.
-	r.upsertLearned(3, ep, bip.Endpoint{}, now.Add(3*time.Second))
+	r.upsertLearned(3, ep, now.Add(3*time.Second))
 }

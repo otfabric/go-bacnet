@@ -57,7 +57,8 @@ type DeviceObservation struct {
 
 // Target returns the Target that addresses the observed device over the path
 // it was seen on, with the Max APDU it announced. For a device seen through a
-// BBMD (Forwarded-NPDU) requests go straight to the device's own address.
+// BBMD (Forwarded-NPDU) requests go straight to the device's own address, or
+// to the router in front of it.
 func (o DeviceObservation) Target() Target {
 	t := pathTarget(o.Address, o.Origin, o.ImmediatePeer)
 	if o.Capabilities.MaxAPDULengthAccepted.Known {
@@ -66,15 +67,28 @@ func (o DeviceObservation) Target() Target {
 	return t
 }
 
+// routerHop is the router that a frame from another network came through: the
+// node that sent the datagram or, when a BBMD forwarded it, the one that the
+// Forwarded-NPDU names as its original source, because a BBMD passes no
+// unicast on. A router that is the BBMD itself, behind a NAT router and not
+// configured for it, names a private address while its datagrams come from a
+// public one, where alone it is reached: that one is used then.
+func routerHop(origin, immediate bip.Endpoint) bip.Endpoint {
+	if !origin.IsValid() || origin.Addr.Addr().IsPrivate() && immediate.IsValid() && !immediate.Addr.Addr().IsPrivate() {
+		return immediate
+	}
+	return origin
+}
+
 // pathTarget addresses a node at address over the path its frame came on:
-// the immediate peer, except for a local station whose frame a BBMD
-// forwarded, which is reached at its own B/IP address (origin).
+// through its router (routerHop) for a station on another network, else at
+// its own B/IP address, also when a BBMD forwarded the frame (origin).
 func pathTarget(address bacnet.Address, origin, immediate bip.Endpoint) Target {
 	t := Target{Address: address, Endpoint: immediate}
 	if origin.IsValid() && !origin.Equal(immediate) {
 		switch address.Scope() {
 		case bacnet.AddressRemoteStation, bacnet.AddressRemoteBroadcast:
-			// Routed: the immediate peer is the router and stays the next hop.
+			t.Endpoint = routerHop(origin, immediate)
 		default:
 			t.Endpoint = origin
 		}
@@ -355,7 +369,8 @@ func (r *Registry) ResolveCapabilities(target Target) (DeviceCapabilities, bool)
 				continue
 			}
 		}
-		if target.Endpoint.IsValid() && o.ImmediatePeer.IsValid() && !o.ImmediatePeer.Equal(target.Endpoint) {
+		if target.Endpoint.IsValid() && o.ImmediatePeer.IsValid() && !o.ImmediatePeer.Equal(target.Endpoint) &&
+			!o.Target().Endpoint.Equal(target.Endpoint) {
 			continue
 		}
 		if target.Origin.IsValid() {
