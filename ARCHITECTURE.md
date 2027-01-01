@@ -288,6 +288,7 @@ meets it is refused with device/busy instead of waiting.
 | COV subscriptions | `WithCOVLimits`, default 256 |
 | COV monitored references | `WithCOVReferenceLimit`, default 4096 in total; one SubscribeCOVPropertyMultiple at most what fits one notification |
 | Device bindings for event recipients (from I-Am) | `WithRecipientLimits`, default 256 |
+| Checks of forwarded I-Ams of event recipients | `WithRecipientLimits` addresses, default 256, waiting or asked; 16 asked at once |
 | Router table (remote networks of event recipients) | `WithRecipientLimits`, default 64 |
 | The server's confirmed requests waiting per destination | `WithRecipientLimits`, default 8 |
 | Objects | `DeviceConfig.MaxObjects`, default 65535 |
