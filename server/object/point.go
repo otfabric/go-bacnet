@@ -210,7 +210,7 @@ func newPoint(t bacnet.ObjectType, kind pointKind, input, commandable bool, cfg 
 				if w.Value.Kind != bacnet.ValueReal {
 					return nil, ErrInvalidDataType
 				}
-				if w.Value.Real < 0 || math.IsNaN(float64(w.Value.Real)) {
+				if w.Value.Real < 0 || math.IsNaN(float64(w.Value.Real)) || math.IsInf(float64(w.Value.Real), 0) {
 					return nil, ErrValueOutOfRange
 				}
 				p.covIncrement = w.Value.Real

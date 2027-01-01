@@ -180,7 +180,7 @@ Limits:
 | Object | Support | Evidence | Notes |
 |---|---|---|---|
 | Device | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | Object_List, Protocol_Services_Supported and Protocol_Object_Types_Supported computed from what is served; Database_Revision; Active_COV_Subscriptions |
-| Analog Input / Output / Value | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) (value) | Outputs commandable; values optionally commandable; COV increment |
+| Analog Input / Output / Value | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) (value) | Outputs commandable; values optionally commandable; COV increment, over the network a finite number of 0 or more |
 | Binary Input / Output / Value | Implemented | Internal e2e, Unit | Polarity, active and inactive text |
 | Multi-state Input / Output / Value | Implemented | Internal e2e, Unit | State text; intrinsic reporting on Input and Value (Alarm_Values, Fault_Values) |
 | Notification Class | Implemented | Internal e2e, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes) | Priority, Ack_Required, Recipient_List |
