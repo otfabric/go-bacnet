@@ -475,7 +475,11 @@ const (
 	// it is a separate FactNAKSent. A Connect-Request or Connect-Accept
 	// whose Hello header option is malformed is not discarded: the
 	// connection proceeds with the peer's capabilities unknown, after a
-	// FactMalformed with the option's error and no NAK.
+	// FactMalformed with the option's error and no NAK. A
+	// Connect-Accept that does not have the message ID of the
+	// Connect-Request (AB.3.1.3), or whose VMAC is X'000000000000' or the
+	// broadcast VMAC, is reported and not discarded either. With such a
+	// VMAC, each NPDU without an originating VMAC is discarded.
 	FactMalformed
 	// FactLimit is a message or connection a limit refused: Err is
 	// ErrQueueFull (a send or receive queue was full), ErrTooLong, or

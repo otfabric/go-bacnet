@@ -142,7 +142,7 @@ func TestNodeQueues(t *testing.T) {
 		n.disconnect(p) // returns at once
 
 		// Receiving: one packet waits, the next is dropped.
-		q := newPeer(newStuckConn(), ConnInfo{ID: 2}, 1, time.Hour, nil)
+		q := newPeer(newStuckConn(), ConnInfo{ID: 2, PeerVMAC: hubVMAC}, 1, time.Hour, nil)
 		defer q.fail(nil)
 		in := encode(t, bvlcsc.Message{Function: bvlcsc.FunctionEncapsulatedNPDU, MessageID: 5, Payload: npdu})
 		n.handle(q, in)

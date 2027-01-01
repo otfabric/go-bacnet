@@ -1072,6 +1072,13 @@ them unknown; the connection proceeds. `IdentityRelay` is the peer's claim
 of the 'identity relay' capability; the library acts on nothing in it
 ([SECURITY.md](SECURITY.md#bacnetsc)).
 
+The node also reports as `FactMalformed`, and connects all the same, a
+Connect-Accept whose message ID is not that of its Connect-Request
+(AB.3.1.3), and one whose VMAC is X'000000000000' or the broadcast VMAC. In
+the second case it discards an NPDU without an originating VMAC (the hub's
+own), each with a `FactMalformed`, as it does one with such an originating
+VMAC: `Recv` returns nothing from an address that is no node's.
+
 The node includes the Hello option in every Connect-Request and the hub
 function in every Connect-Accept, whatever the Connect-Request held
 (135-2024, AB.2.3.1.2, printed p. 1467): a destination option, `Must
