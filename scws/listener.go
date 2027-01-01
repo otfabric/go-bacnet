@@ -194,6 +194,9 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 	cfg.NextProtos = nil
 	a.srv = &http.Server{
 		Handler: http.HandlerFunc(a.upgrade),
+		// Without this net/http answers "OPTIONS *" itself, and keeps the
+		// connection open.
+		DisableGeneralOptionsHandler: true,
 		// net/http takes ReadHeaderTimeout as the read and write deadline
 		// of the TLS handshake, then of reading the upgrade request. A
 		// deadline does not end a callback of the TLS configuration: the
