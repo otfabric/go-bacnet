@@ -271,10 +271,20 @@ const (
 	markerType           = 0x1F
 )
 
-// HeaderOption is one header option (AB.2.3). Data aliases the buffer Parse
-// was given.
+// HeaderOption is one header option (AB.2.3), of either list. Data aliases
+// the buffer Parse was given.
 type HeaderOption struct {
-	Type           OptionType
+	Type OptionType
+	// MustUnderstand is bit 6 of the header marker, whose meaning depends on
+	// the list the option is in (135-2024, AB.2.3, printed p. 1465, as
+	// changed by Addendum 135-2020cf):
+	//   - in Message.DestOptions it is 'Must Understand': the destination
+	//     node refuses the message when it does not know the option
+	//     (AB.3.1.4, printed pp. 1475-1476);
+	//   - in Message.DataOptions it is 'Every Segment': the option goes with
+	//     each segment of a segmented message, not only with the first. It
+	//     asks nothing of a node that does not know the option: the message
+	//     is delivered, and no node or hub function alters its data options.
 	MustUnderstand bool
 	// HasData is the 'Header Data Flag': the 'Header Length' and 'Header
 	// Data' fields are present, Data possibly empty.
