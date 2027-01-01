@@ -21,7 +21,9 @@ type EventStreamEvent struct {
 	Closed   bool
 }
 
-// EventStream is a bounded asynchronous EventNotification consumer.
+// EventStream is a bounded asynchronous EventNotification consumer. The
+// Events channel is closed by Close, by the next OpenEventStream and by the
+// client's Close.
 type EventStream interface {
 	Events() <-chan EventStreamEvent
 	Close()
@@ -95,7 +97,8 @@ func (s *eventStream) publish(d EventNotificationDelivery) {
 // set; the stream is additive.
 //
 // Only one stream may be open; OpenEventStream replaces a previous stream
-// after closing it.
+// after closing it. The stream ends with the client: one opened after
+// Client.Close has ended already.
 func (c *Client) OpenEventStream(bufferSize int) EventStream {
 	if bufferSize < 1 {
 		bufferSize = 1
@@ -111,6 +114,10 @@ func (c *Client) OpenEventStream(bufferSize int) EventStream {
 	c.eventMu.Unlock()
 	if prev != nil {
 		prev.Close()
+	}
+	if c.isClosed() {
+		// Close may have looked before s was installed.
+		s.Close()
 	}
 	return s
 }

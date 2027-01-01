@@ -153,7 +153,7 @@ type AuditStream interface {
 }
 ```
 
-AuditStream is a bounded asynchronous audit notification consumer.
+AuditStream is a bounded asynchronous audit notification consumer. The Events channel is closed by Close, by the next OpenAuditStream and by the client's Close.
 
 ### type AuditStreamEvent
 
@@ -360,6 +360,9 @@ type Client struct {
 	// its deadline still runs; decisionsOverrun and decisionsSkipped
 	// count those decisions and the indications refused meanwhile.
 
+	// closeDone is closed when the call of Close that closes the client
+	// returns.
+
 	// gr counts the client's goroutines for Close and runs the
 	// application's callbacks (Call), so that Close may be called from
 	// them and bounds its wait for them.
@@ -457,15 +460,17 @@ AuthRequest performs a confirmed AuthRequest.
 func (c *Client) Close() error
 ```
 
-Close stops the client and releases its socket. It is idempotent and safe to call concurrently with any other method.
+Close stops the client and releases its socket. It is idempotent and safe to call concurrently with any other method. The first call closes the client and returns the error, if any; every other call waits until the first has returned, and returns nil.
 
-Requests still waiting for a response return bacnet.ErrClosed, wrapped in \*bacnet.OutcomeUnknownError when the request was a write that had already been sent. COV subscriptions end with a Closed event and are not cancelled on the devices (they lapse with their lifetime); close each Subscription first to cancel it. A foreign-device registration is left to expire with its TTL.
+Requests still waiting for a response return bacnet.ErrClosed, wrapped in \*bacnet.OutcomeUnknownError when the request was a write that had already been sent. COV subscriptions end with a Closed event and are not cancelled on the devices (they lapse with their lifetime); close each Subscription first to cancel it. An open EventStream and AuditStream end as well. A foreign-device registration is left to expire with its TTL.
 
 Close waits for the client's goroutines, and for the application's callbacks they run (handlers, the event dispatcher's handler, the Authorizer, the observer, the diagnostic function and the logger), up to the close timeout (WithCloseTimeout, DefaultCloseTimeout). The event dispatcher, and the queues of facts, diagnostics and handler calls, deliver what they hold meanwhile; the indications still waiting for the Authorizer are discarded. A callback that has not returned by then is abandoned: Close returns without it, and Abandoned counts it until it returns. What is still queued then is discarded, and no callback is started any more; Abandoned counts these too.
 
 The transport's Close runs on a goroutine of its own and is waited for within the close timeout too: one that has not returned by then is abandoned like a callback, and Close returns an error that matches context.DeadlineExceeded. Otherwise Close returns what it returned. It may match that too when the transport's Close returned a timeout of its own: Abandoned tells whether it is still running.
 
 Close may be called from such a callback. It then does not wait for the callbacks in progress, the one that called it included: it abandons them at once, as at its bound, counted in Abandoned, and delivers nothing still queued, and the client sends nothing more: an indication refused because of it is not answered. Close recognises such a callback by the client's function that called it on the stack, whichever client, server, node or hub called it: a Close called there of another client abandons that client's callbacks at once as well. Called from a goroutine the callback started, Close waits as from any other goroutine, within its bound.
+
+A call from such a callback, or from the transport's Close, while another call closes the client does not wait for that call, which may be waiting for it.
 
 #### func (Client) ConfirmedPrivateTransfer
 
@@ -675,7 +680,7 @@ ObservationsDropped returns how many of the application's callback calls the cli
 func (c *Client) OpenAuditStream(bufferSize int) AuditStream
 ```
 
-OpenAuditStream installs a bounded AuditNotification stream.
+OpenAuditStream installs a bounded AuditNotification stream. It ends with the client: one opened after Client.Close has ended already.
 
 #### func (Client) OpenEventStream
 
@@ -687,7 +692,7 @@ OpenEventStream installs a bounded EventNotification stream.
 
 BufferSize is the soft capacity for notification events (Closed uses an extra slot when possible). The handler from SetEventNotificationHandler / WithEventNotificationHandler still runs when set; the stream is additive.
 
-Only one stream may be open; OpenEventStream replaces a previous stream after closing it.
+Only one stream may be open; OpenEventStream replaces a previous stream after closing it. The stream ends with the client: one opened after Client.Close has ended already.
 
 #### func (Client) ReadBroadcastDistributionTable
 
@@ -1325,7 +1330,7 @@ type EventStream interface {
 }
 ```
 
-EventStream is a bounded asynchronous EventNotification consumer.
+EventStream is a bounded asynchronous EventNotification consumer. The Events channel is closed by Close, by the next OpenEventStream and by the client's Close.
 
 ### type EventStreamEvent
 
