@@ -1,8 +1,13 @@
 # go-bacnet Releases
 
-## Unreleased
+## v0.29.0
 
+**Date:** 2027-01-01
 **Previous release:** v0.28.0
+
+Requires **Go 1.26+**. A minor release for BACnet/SC hubs: an optional limit on the connections of one certificate. **Updating alone does not protect a hub**: behaviour is as before until you set `sc.HubConfig.MaxConnectionsPerCertificate`. No exported name was removed or changed.
+
+Not tested with a live physical device; not BTL listed.
 
 ### Added
 
