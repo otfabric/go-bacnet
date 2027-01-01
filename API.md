@@ -126,7 +126,11 @@ defer c.Close()
 - `Close` is idempotent and safe to call concurrently with requests. Pending
   requests return `ErrClosed` (wrapped in `OutcomeUnknownError` for a write
   that was sent or is being sent), COV subscriptions end with a `Closed` event, the
-  socket is closed and all client goroutines have exited when it returns.
+  `Events` channels of an `EventStream` and an `AuditStream` are closed, the
+  socket is closed and all client goroutines have exited when it returns. The
+  first call returns the error, if any; every other call waits until the first
+  has returned, and returns nil. Only one from a callback, or from the
+  transport's `Close`, does not wait for it.
   It does not cancel COV subscriptions on the devices and does not unregister
   the foreign device; both lapse with their lifetime.
 - `Close` waits for the application's callbacks that are running up to
@@ -413,7 +417,10 @@ transparently retried on another route.
 - `ReadFileStream` / `ReadFileRecords` / `WriteFileStream` move a file in
   chunks (`WriteFileStream` reports the outcome per chunk). With a negative
   start position (end of file) each `WriteFileStream` chunk after the first
-  goes to the position the device's ACK reported plus the chunk length.
+  goes to the position the device's ACK reported plus the chunk length. A
+  file longer than `MaxTotal` ends in `ErrLimitExceeded`, returned with the
+  first `MaxTotal` octets or records, also when the device answers with more
+  than it was asked for.
 - `ReadRangeAll` pages byPosition or bySequenceNumber until the device
   reports LAST_ITEM or a limit (`MaxItems` in items kept, `MaxBytes`,
   `MaxPages`) is reached; `Partial` and `StoppedReason` say which. A page
@@ -442,7 +449,7 @@ reported (`queue_drop`), and the next delivery's `LostBefore` says how many were
 `WithEventDispatcher` adds a bounded worker queue (`Workers`, `BufferSize`,
 `Overflow` DropNewest/DropOldest) with panic recovery; Confirmed notifications
 are still SimpleACK'd before enqueue. `OpenEventStream` remains an independent
-bounded consumer. At `Close` the handler queue and the dispatcher's workers
+bounded consumer, and ends with the client. At `Close` the handler queue and the dispatcher's workers
 deliver what is queued until the close timeout, and the rest is discarded and
 counted (`Client.Abandoned`).
 

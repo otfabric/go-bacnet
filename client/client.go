@@ -70,6 +70,9 @@ type Client struct {
 	mu      sync.Mutex
 	closed  bool
 	closeCh chan struct{}
+	// closeDone is closed when the call of Close that closes the client
+	// returns.
+	closeDone chan struct{}
 	// gr counts the client's goroutines for Close and runs the
 	// application's callbacks (Call), so that Close may be called from
 	// them and bounds its wait for them.
@@ -159,6 +162,7 @@ func New(opts ...Option) (*Client, error) {
 		diag:                   cfg.diag,
 		limits:                 cfg.limits,
 		closeCh:                make(chan struct{}),
+		closeDone:              make(chan struct{}),
 		gr:                     gr,
 		routers:                newRouterCache(),
 		subs:                   newSubscriptionManager(cfg.diag),
@@ -188,14 +192,16 @@ func New(opts ...Option) (*Client, error) {
 }
 
 // Close stops the client and releases its socket. It is idempotent and safe
-// to call concurrently with any other method.
+// to call concurrently with any other method. The first call closes the
+// client and returns the error, if any; every other call waits until the
+// first has returned, and returns nil.
 //
 // Requests still waiting for a response return bacnet.ErrClosed, wrapped in
 // *bacnet.OutcomeUnknownError when the request was a write that had already
 // been sent. COV subscriptions end with a Closed event and are not cancelled
 // on the devices (they lapse with their lifetime); close each Subscription
-// first to cancel it. A foreign-device registration is left to expire with
-// its TTL.
+// first to cancel it. An open EventStream and AuditStream end as well. A
+// foreign-device registration is left to expire with its TTL.
 //
 // Close waits for the client's goroutines, and for the application's
 // callbacks they run (handlers, the event dispatcher's handler, the
@@ -224,8 +230,13 @@ func New(opts ...Option) (*Client, error) {
 // server, node or hub called it: a Close called there of another client
 // abandons that client's callbacks at once as well. Called from a goroutine the callback
 // started, Close waits as from any other goroutine, within its bound.
+//
+// A call from such a callback, or from the transport's Close, while another
+// call closes the client does not wait for that call, which may be waiting
+// for it.
 func (c *Client) Close() error {
-	if guard.OnCallback() {
+	onCallback := guard.OnCallback()
+	if onCallback {
 		// The callback that called Close is not waited for, nor any
 		// other the client runs.
 		c.gr.Abandon()
@@ -233,16 +244,21 @@ func (c *Client) Close() error {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
+		if !onCallback && !c.gr.OnRelease() {
+			<-c.closeDone
+		}
 		return nil
 	}
 	c.closed = true
 	close(c.closeCh)
 	c.mu.Unlock()
+	defer close(c.closeDone)
 	c.gr.Stop()
 
 	c.tx.abortAll(bacnet.ErrClosed)
 	c.seg.abortAll()
 	c.subs.closeAll()
+	c.closeStreams()
 	if c.fd != nil {
 		c.fd.stop()
 	}

@@ -30,6 +30,10 @@ type FileChunkOutcome struct {
 }
 
 // ReadFileStream reads a stream-access File object until EOF or MaxTotal.
+//
+// A file longer than MaxTotal octets ends in an error wrapping
+// bacnet.ErrLimitExceeded, returned with the first MaxTotal octets, also when
+// the device answers with more than it was asked for.
 func (c *Client) ReadFileStream(ctx context.Context, target Target, file bacnet.ObjectIdentifier, opts FileReadOptions) ([]byte, error) {
 	if opts.ChunkSize == 0 {
 		opts.ChunkSize = 256
@@ -56,6 +60,10 @@ func (c *Client) ReadFileStream(ctx context.Context, target Target, file bacnet.
 		if ack.Access != service.FileAccessStream {
 			return out, bacnet.ErrProtocolViolation
 		}
+		if remain := opts.MaxTotal - len(out); len(ack.Data) > remain {
+			out = append(out, ack.Data[:remain]...)
+			return out, fmt.Errorf("%w: file read MaxTotal %d exceeded", bacnet.ErrLimitExceeded, opts.MaxTotal)
+		}
 		out = append(out, ack.Data...)
 		pos, err = nextFilePosition(ack.StartPosition, int64(len(ack.Data)))
 		if err != nil {
@@ -68,6 +76,10 @@ func (c *Client) ReadFileStream(ctx context.Context, target Target, file bacnet.
 }
 
 // ReadFileRecords reads record-access File data until EOF, MaxTotal records, or empty ACK.
+//
+// More than MaxTotal records end in an error wrapping
+// bacnet.ErrLimitExceeded, returned with the first MaxTotal records, also
+// when the device answers with more than it was asked for.
 func (c *Client) ReadFileRecords(ctx context.Context, target Target, file bacnet.ObjectIdentifier, startRecord int32, opts FileReadOptions) ([][]byte, error) {
 	if opts.ChunkSize == 0 {
 		opts.ChunkSize = 16
@@ -90,6 +102,10 @@ func (c *Client) ReadFileRecords(ctx context.Context, target Target, file bacnet
 		}
 		if ack.Access != service.FileAccessRecord {
 			return out, bacnet.ErrProtocolViolation
+		}
+		if remain := opts.MaxTotal - len(out); len(ack.Records) > remain {
+			out = append(out, ack.Records[:remain]...)
+			return out, fmt.Errorf("%w: file record MaxTotal %d exceeded", bacnet.ErrLimitExceeded, opts.MaxTotal)
 		}
 		out = append(out, ack.Records...)
 		pos, err = nextFilePosition(ack.StartPosition, int64(ack.RecordCount))

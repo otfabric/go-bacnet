@@ -24,7 +24,9 @@ type AuditStreamEvent struct {
 	Closed       bool
 }
 
-// AuditStream is a bounded asynchronous audit notification consumer.
+// AuditStream is a bounded asynchronous audit notification consumer. The
+// Events channel is closed by Close, by the next OpenAuditStream and by the
+// client's Close.
 type AuditStream interface {
 	Events() <-chan AuditStreamEvent
 	Close()
@@ -77,7 +79,8 @@ func (s *auditStream) publish(n service.AuditNotification, confirmed bool) {
 	}
 }
 
-// OpenAuditStream installs a bounded AuditNotification stream.
+// OpenAuditStream installs a bounded AuditNotification stream. It ends with
+// the client: one opened after Client.Close has ended already.
 func (c *Client) OpenAuditStream(bufferSize int) AuditStream {
 	if bufferSize < 1 {
 		bufferSize = 1
@@ -90,7 +93,27 @@ func (c *Client) OpenAuditStream(bufferSize int) AuditStream {
 	if prev != nil {
 		prev.Close()
 	}
+	if c.isClosed() {
+		// Close may have looked before s was installed.
+		s.Close()
+	}
 	return s
+}
+
+// closeStreams ends the open event and audit streams.
+func (c *Client) closeStreams() {
+	c.eventMu.Lock()
+	events := c.eventStream
+	c.eventMu.Unlock()
+	if events != nil {
+		events.Close()
+	}
+	c.auditMu.Lock()
+	audits := c.auditStream
+	c.auditMu.Unlock()
+	if audits != nil {
+		audits.Close()
+	}
 }
 
 func (c *Client) deliverAuditNotification(n service.AuditNotification, confirmed bool) {

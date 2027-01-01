@@ -195,6 +195,36 @@ func TestGroupWaitForLibraryCode(t *testing.T) {
 	})
 }
 
+// The end of a goroutine abandoned inside Inline does not take a stray, one
+// left in code the library did not mark, off running, and the other way
+// round: each is counted until it ends itself.
+func TestGroupCountsStraysApart(t *testing.T) {
+	for _, strayFirst := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			var g Group
+			stray, inline := make(chan struct{}), make(chan struct{})
+			g.Go(func() { <-stray })
+			g.Go(func() { g.Inline(func() { <-inline }) })
+			g.Stop()
+			g.WaitFor(time.Second)
+			first, second := inline, stray
+			if strayFirst {
+				first, second = stray, inline
+			}
+			for i, gate := range []chan struct{}{first, second} {
+				if r, tot, _ := g.Abandonment(); r != 2-i || tot != 2 {
+					t.Errorf("stray first %v, %d ended: running %d total %d, want %d 2", strayFirst, i, r, tot, 2-i)
+				}
+				close(gate)
+				synctest.Wait()
+			}
+			if r, tot, _ := g.Abandonment(); r != 0 || tot != 2 {
+				t.Errorf("stray first %v, both ended: running %d total %d, want 0 2", strayFirst, r, tot)
+			}
+		})
+	}
+}
+
 // A Call whose wait WaitFor abandons is counted once: its goroutine,
 // which goes on once the wait ends, is not also counted as a goroutine
 // left in the application's code.
