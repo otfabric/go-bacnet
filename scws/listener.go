@@ -51,7 +51,8 @@ type Listener struct {
 	// DefaultHandshakeTimeout.
 	HandshakeTimeout time.Duration
 	// AcceptQueue bounds the connections whose handshake completed and
-	// that wait for Accept; one more is closed with status 1013. Default
+	// that wait for Accept; one more is closed with status 1013, and is in
+	// its opening (MaxHandshakes) until that is done. Default
 	// DefaultAcceptQueue.
 	AcceptQueue int
 	// CloseTimeout bounds the closing handshake of a connection, and the
@@ -261,6 +262,9 @@ type acceptor struct {
 	sources   map[netip.Prefix]int
 	abandoned int
 	idle      chan struct{}
+	// reserved counts the places of conns taken by reserve and not filled
+	// yet. Only queue sends to conns.
+	reserved int
 }
 
 // openingListener counts each connection it accepts as in its opening,
@@ -493,35 +497,56 @@ func (a *acceptor) upgrade(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return // coder/websocket answered with an error status
 	}
+	tc, _ := hw.conn.(*tls.Conn) // ServeTLS: every connection is TLS
+	ws := &conn{c: c, raw: tc.NetConn(), tls: tc, closeTimeout: a.ct}
+	if !a.reserve() {
+		// Still in its opening: counted, and ended by the handshake timeout
+		// and by Close, until the closing handshake is done.
+		ws.close(websocket.StatusTryAgainLater, "too many connections waiting")
+		return
+	}
 	if !ended(hw.conn) {
 		// The handshake timeout closed the connection meanwhile.
+		a.unreserve()
 		_ = c.CloseNow()
 		return
 	}
-	tc, _ := hw.conn.(*tls.Conn) // ServeTLS: every connection is TLS
-	ws := &conn{c: c, raw: tc.NetConn(), tls: tc, closeTimeout: a.ct}
 	if a.req.MaxMessage > 0 {
 		c.SetReadLimit(int64(a.req.MaxMessage))
 	}
 	a.queue(ws)
 }
 
-// queue hands ws to Accept: aborted when the acceptor is closed, closed
-// with status 1013 when the queue is full.
+// reserve takes a place in the queue of Accept for a connection that is
+// still in its opening; false when the queue is full.
+func (a *acceptor) reserve() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.conns)+a.reserved >= cap(a.conns) {
+		return false
+	}
+	a.reserved++
+	return true
+}
+
+func (a *acceptor) unreserve() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.reserved--
+}
+
+// queue hands ws to Accept in the place reserve took: aborted when the
+// acceptor is closed.
 func (a *acceptor) queue(ws *conn) {
 	a.mu.Lock()
+	a.reserved--
 	if a.done {
 		a.mu.Unlock()
 		ws.Abort()
 		return
 	}
-	select {
-	case a.conns <- ws:
-		a.mu.Unlock()
-	default:
-		a.mu.Unlock()
-		ws.close(websocket.StatusTryAgainLater, "too many connections waiting")
-	}
+	a.conns <- ws // does not block: the place is reserved
+	a.mu.Unlock()
 }
 
 // offers reports whether the upgrade request offers subprotocol.

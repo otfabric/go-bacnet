@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/otfabric/go-bacnet/internal/leak"
 	"github.com/otfabric/go-bacnet/internal/sctest"
 	"github.com/otfabric/go-bacnet/sc"
@@ -119,5 +120,66 @@ func TestAcceptReturnsListenerError(t *testing.T) {
 	}
 	if _, err := a.Accept(ctx); !errors.Is(err, ErrListenerClosed) {
 		t.Fatalf("Accept after Close: %v", err)
+	}
+}
+
+// counted, and Close ends it.
+func TestListenerQueueFullIsCounted(t *testing.T) {
+	leak.Check(t)
+	p := newPKI()
+	var st Stats
+	a := listen(t, p, Listener{AcceptQueue: 1, CloseTimeout: time.Minute, Stats: &st})
+	first, err := dialTo(t, a, p.nodeTLS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Abort()
+	br, r := request(t, a, p, "GET / HTTP/1.1\r\nHost: hub\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"+
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: "+sc.SubprotocolHub+"\r\n\r\n")
+	if r.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatal(r.StatusCode)
+	}
+	// The close frame, status 1013; it is not answered.
+	frame := make([]byte, 4)
+	if _, err := io.ReadFull(br, frame); err != nil || frame[0] != 0x88 || websocket.StatusCode(int(frame[2])<<8|int(frame[3])) != websocket.StatusTryAgainLater {
+		t.Fatalf("% X %v", frame, err)
+	}
+	if n := st.Opening(); n != 1 {
+		t.Fatalf("%d connections in their opening, want the refused one", n)
+	}
+	start := time.Now()
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 3*time.Second || st.Opening() != 0 || st.Abandoned() != 0 {
+		t.Fatalf("Close took %v; opening %d, abandoned %d", d, st.Opening(), st.Abandoned())
+	}
+}
+
+// accepted follow, and one over the queue is refused each time.
+func TestListenerQueueReuse(t *testing.T) {
+	p := newPKI()
+	a := listen(t, p, Listener{AcceptQueue: 1, CloseTimeout: time.Second})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for range 3 {
+		c, err := dialTo(t, a, p.nodeTLS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		over, err := dialTo(t, a, p.nodeTLS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := readErr(t, over); websocket.CloseStatus(err) != websocket.StatusTryAgainLater {
+			t.Fatal(err)
+		}
+		over.Abort()
+		got, err := a.Accept(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got.Abort()
+		c.Abort()
 	}
 }
