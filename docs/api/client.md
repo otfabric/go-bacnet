@@ -1927,7 +1927,7 @@ ObservationsSince returns observations with LastSeen at or after since.
 func (r *Registry) ResolveCapabilities(target Target) (DeviceCapabilities, bool)
 ```
 
-ResolveCapabilities finds capabilities for a target by BACnet address and path.
+ResolveCapabilities finds capabilities for a target by BACnet address and path. What came from the target's endpoint itself counts before what a BBMD forwarded in its name, and then the latest.
 
 #### func (Registry) Upsert
 

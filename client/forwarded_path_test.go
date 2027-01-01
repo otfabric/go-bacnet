@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/apdu"
@@ -78,6 +79,27 @@ func TestRouterBehindABBMD(t *testing.T) {
 			if r := env.Client.Routes(9); len(r) != 1 || r[0].NextHop != hop {
 				t.Errorf("routes %+v, want %v", r, hop)
 			}
+			for _, step := range []struct {
+				msg   uint8
+				data  []byte
+				state RouteState
+			}{
+				{npdu.NetMsgRouterBusyToNetwork, []byte{0, 9}, RouteBusy},
+				{npdu.NetMsgRouterAvailableToNetwork, []byte{0, 9}, RouteAvailable},
+				{npdu.NetMsgRejectMessageToNetwork, []byte{1, 0, 9}, RouteRejected},
+				{npdu.NetMsgIAmRouterToNetwork, []byte{0, 9}, RouteAvailable},
+			} {
+				injectForwarded(t, env, bbmd, origin, npdu.NPDU{NetworkMessage: true, NetMsgType: step.msg, NetMsgData: step.data})
+				waitUntil(t, func() bool { r := env.Client.Routes(9); return len(r) == 1 && r[0].State == step.state })
+			}
+			for what, got := range map[string]Target{
+				"COV notification": UnsubscribedCOVDelivery{Address: station, Origin: origin, Immediate: bbmd}.Target(),
+				"Who-Am-I":         WhoAmIDelivery{Address: station, Origin: origin, Immediate: bbmd}.Target(),
+			} {
+				if got.Endpoint != hop {
+					t.Errorf("%s: Target at %v, want %v", what, got.Endpoint, hop)
+				}
+			}
 			target := env.Client.reg.Observations()[0].Target()
 			if target.Endpoint != hop || !target.Address.Equal(station) {
 				t.Fatalf("Target %+v, want %v", target, hop)
@@ -129,5 +151,53 @@ func TestCapabilitiesBehindABBMD(t *testing.T) {
 	target.MaxAPDU = 0
 	if target.Endpoint != pathEP("10.2.0.77") || env.Client.resolveRemoteMaxAPDU(target) != 1024 || !env.Client.peerAcceptsSegmentedRequests(target) {
 		t.Errorf("capabilities not found for %+v", target)
+	}
+}
+
+// What a device said from its own address counts before what a BBMD forwarded
+// in its name, and the latest of each kind counts.
+func TestCapabilitiesSeenDirectlyFirst(t *testing.T) {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	device := pathEP("10.2.0.77")
+	address := bacnet.LocalStation(bacnet.MustMAC([]byte{10, 2, 0, 77, 0xBA, 0xC0}))
+	seen := func(via string, maxAPDU uint16, after time.Duration) *registryEntry {
+		return &registryEntry{obs: DeviceObservation{Address: address, Origin: device, ImmediatePeer: pathEP(via), LastSeen: at.Add(after),
+			Capabilities: DeviceCapabilities{MaxAPDULengthAccepted: Capability[uint16]{Value: maxAPDU, Known: true}}}}
+	}
+	target := Target{Address: address, Endpoint: device}
+	for range 40 { // the map's order changes
+		r := &Registry{byKey: map[observationKey]*registryEntry{{instance: 1}: seen("10.6.6.6", 50, time.Hour), {instance: 2}: seen("10.2.0.77", 1476, 0), {instance: 3}: seen("10.1.0.3", 206, 2*time.Hour)}}
+		if caps, ok := r.ResolveCapabilities(target); !ok || caps.MaxAPDULengthAccepted.Value != 1476 {
+			t.Fatalf("Max APDU %d, want what the device said itself", caps.MaxAPDULengthAccepted.Value)
+		}
+		delete(r.byKey, observationKey{instance: 2})
+		if caps, ok := r.ResolveCapabilities(target); !ok || caps.MaxAPDULengthAccepted.Value != 206 {
+			t.Fatalf("Max APDU %d, want the latest", caps.MaxAPDULengthAccepted.Value)
+		}
+	}
+}
+
+func TestRouterHop(t *testing.T) {
+	for _, tc := range []struct{ origin, immediate, want string }{
+		{"10.2.0.77", "10.1.0.3", "10.2.0.77"},
+		{"10.2.0.77", "100.64.0.3", "10.2.0.77"},
+		{"100.64.1.5", "192.0.2.3", "192.0.2.3"},
+		{"192.168.1.5", "192.0.2.3", "192.0.2.3"},
+		{"192.0.2.77", "10.1.0.3", "192.0.2.77"},
+		{"10.2.0.77", "127.0.0.1", "127.0.0.1"},
+		{"127.0.0.2", "127.0.0.1", "127.0.0.2"},
+		{"127.0.0.1", "10.1.0.3", "10.1.0.3"},
+		{"169.254.1.5", "10.1.0.3", "10.1.0.3"},
+		{"169.254.1.5", "169.254.1.3", "169.254.1.5"},
+		{"255.255.255.255", "10.1.0.3", "10.1.0.3"},
+		{"0.0.0.0", "192.0.2.3", "192.0.2.3"},
+		{"224.0.0.1", "192.0.2.3", "192.0.2.3"},
+	} {
+		if got := routerHop(pathEP(tc.origin), pathEP(tc.immediate)); got != pathEP(tc.want) {
+			t.Errorf("origin %s from %s: %v, want %s", tc.origin, tc.immediate, got, tc.want)
+		}
+	}
+	if got := routerHop(bip.Endpoint{}, pathEP("10.1.0.3")); got != pathEP("10.1.0.3") {
+		t.Errorf("without an origin: %v", got)
 	}
 }

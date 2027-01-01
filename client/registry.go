@@ -4,6 +4,7 @@ package client
 
 import (
 	"container/list"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -71,13 +72,44 @@ func (o DeviceObservation) Target() Target {
 // node that sent the datagram or, when a BBMD forwarded it, the one that the
 // Forwarded-NPDU names as its original source, because a BBMD passes no
 // unicast on. A router that is the BBMD itself, behind a NAT router and not
-// configured for it, names a private address while its datagrams come from a
-// public one, where alone it is reached: that one is used then.
+// configured for it, names an address of its own site, while its datagrams
+// come from a public one, where alone it is reached. So an address of limited
+// reach is used only when the datagram came from one of the same kind.
 func routerHop(origin, immediate bip.Endpoint) bip.Endpoint {
-	if !origin.IsValid() || origin.Addr.Addr().IsPrivate() && immediate.IsValid() && !immediate.Addr.Addr().IsPrivate() {
+	if !origin.IsValid() {
+		return immediate
+	}
+	if r := reachOf(origin.Addr.Addr()); immediate.IsValid() && r != reachPublic && r != reachOf(immediate.Addr.Addr()) {
 		return immediate
 	}
 	return origin
+}
+
+// reach is from where an address can be reached.
+type reach uint8
+
+const (
+	reachPublic reach = iota
+	reachSite         // private (RFC 1918) or shared (RFC 6598)
+	reachLink
+	reachHost
+	reachNone // the address of no node
+)
+
+var sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
+
+func reachOf(a netip.Addr) reach {
+	switch {
+	case a.IsUnspecified() || a.IsMulticast() || a == netip.AddrFrom4([4]byte{255, 255, 255, 255}):
+		return reachNone
+	case a.IsLoopback():
+		return reachHost
+	case a.IsLinkLocalUnicast():
+		return reachLink
+	case a.IsPrivate() || sharedAddresses.Contains(a):
+		return reachSite
+	}
+	return reachPublic
 }
 
 // pathTarget addresses a node at address over the path its frame came on:
@@ -358,10 +390,14 @@ func mergeCap[T any](dst *Capability[T], src Capability[T]) {
 	}
 }
 
-// ResolveCapabilities finds capabilities for a target by BACnet address and path.
+// ResolveCapabilities finds capabilities for a target by BACnet address and
+// path. What came from the target's endpoint itself counts before what a BBMD
+// forwarded in its name, and then the latest.
 func (r *Registry) ResolveCapabilities(target Target) (DeviceCapabilities, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	var best *DeviceObservation
+	var bestForwarded bool
 	for _, e := range r.byKey {
 		o := e.obs
 		if target.Address.Scope() == bacnet.AddressRemoteStation || target.Address.Scope() == bacnet.AddressLocalStation {
@@ -369,8 +405,8 @@ func (r *Registry) ResolveCapabilities(target Target) (DeviceCapabilities, bool)
 				continue
 			}
 		}
-		if target.Endpoint.IsValid() && o.ImmediatePeer.IsValid() && !o.ImmediatePeer.Equal(target.Endpoint) &&
-			!o.Target().Endpoint.Equal(target.Endpoint) {
+		forwarded := target.Endpoint.IsValid() && o.ImmediatePeer.IsValid() && !o.ImmediatePeer.Equal(target.Endpoint)
+		if forwarded && !o.Target().Endpoint.Equal(target.Endpoint) {
 			continue
 		}
 		if target.Origin.IsValid() {
@@ -378,9 +414,14 @@ func (r *Registry) ResolveCapabilities(target Target) (DeviceCapabilities, bool)
 				continue
 			}
 		}
-		return o.Capabilities, true
+		if best == nil || bestForwarded && !forwarded || bestForwarded == forwarded && o.LastSeen.After(best.LastSeen) {
+			best, bestForwarded = &e.obs, forwarded
+		}
 	}
-	return DeviceCapabilities{}, false
+	if best == nil {
+		return DeviceCapabilities{}, false
+	}
+	return best.Capabilities, true
 }
 
 // Observations returns a snapshot of all observations.
