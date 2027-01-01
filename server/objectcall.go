@@ -18,7 +18,9 @@ import (
 // stopped waiting for at the request's deadline and that have not
 // returned. Past objectCallShare of one source or of one object, past
 // objectCallOwn of the server itself (a COV sender, no source) and past
-// objectCallLimit in all, the server makes no more.
+// objectCallLimit in all, the server makes no more. Calls in progress are not
+// counted: those running when a bound is reached, one for each worker and COV
+// subscription at most, can exceed it.
 const (
 	objectCallLimit = 256
 	objectCallShare = objectCallLimit / 8

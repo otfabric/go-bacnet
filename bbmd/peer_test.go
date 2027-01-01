@@ -358,3 +358,25 @@ func TestForwardedFromPeerBroadcastAddressDeliveredLocallyOnly(t *testing.T) {
 		t.Errorf("from the peer: %v", d)
 	}
 }
+
+// A registration from an address that is not one node's, or from port 0,
+// which no datagram can be sent to, is refused and takes no place in the
+// FDT.
+func TestUnusableAddressNotForeignDevice(t *testing.T) {
+	var log factLog
+	b, rec, _ := observed(t, log.observe, false)
+	for _, from := range []bip.Endpoint{ep("192.168.5.5:0"), ep("224.0.0.1:47808"), ep("239.255.255.250:47808"), ep("0.0.0.0:47808")} {
+		b.HandleBVLC(context.Background(), bvlc.Message{Function: bvlc.FunctionRegisterForeignDevice, TTL: 60}, from, rec.send)
+		if code := resultCode(t, rec.take(), from); code != bvlc.ResultRegisterForeignDeviceNAK {
+			t.Errorf("%v: result %#x, want the NAK", from, code)
+		}
+		if f := log.take(); len(f) != 1 || f[0].Kind != FactRegistrationRefused || f[0].Err == nil || errors.Is(f[0].Err, ErrTableFull) || errors.Is(f[0].Err, ErrPeerRegistration) {
+			t.Errorf("%v: facts %+v, want a refusal for the address", from, f)
+		}
+		if n := len(b.FDT()); n != 0 {
+			t.Errorf("%v: %d entries", from, n)
+			b.DeleteForeignDevice(from)
+			log.take()
+		}
+	}
+}

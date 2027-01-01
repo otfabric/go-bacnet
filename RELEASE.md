@@ -1,5 +1,64 @@
 # go-bacnet Releases
 
+## v0.31.0
+
+**Date:** 2027-01-02
+**Previous release:** v0.30.0
+
+Requires **Go 1.26+**. A minor release that configures a BBMD as the 2024 edition has it, through its Network Port object, in the client and the server. It also corrects minor defects of the client, the server, the BBMD and the BACnet/SC node. No exported name was removed or changed.
+
+Not tested with a live physical device; not BTL listed.
+
+### Before you update
+
+- **Client: a target behind a BBMD is matched more strictly.** A local `Target` with an `Origin` no longer accepts answers from a station behind the router at that address. Give such a station as a remote `Target`.
+- **Client: a file longer than `MaxTotal` is an error in every case.** See Fixed.
+- **Server: ReinitializeDevice calls objects of the application** that have a method `ActivateChanges(context.Context) error`, for ACTIVATE_CHANGES and WARMSTART. An object that has one by chance is called too.
+
+### Added
+
+- **`Client.ReadNetworkPortBDT` and `Client.WriteNetworkPortBDT`** read and write `BBMD_Broadcast_Distribution_Table` of a Network Port object (135-2024, J.4.4, 12.56.38). The write needs `WithNetworkManagementEnabled`. The table takes effect with ReinitializeDevice ACTIVATE_CHANGES; bacnet-stack uses it at once.
+- **`object.NewNetworkPort`**: a Network Port object for a B/IP port over IPv4. The server does not add it by itself. With `NetworkPortConfig.BBMD` (`bbmd.BBMD.Port()`) it shows the BBMD's tables. **Clients can change the table and the acceptance of registrations only with `WritableBBMD`**, off by default, where the standard asks for writable properties on a BBMD: BACnet/IP authenticates nobody, and who writes the table decides where broadcasts go. Use a password and an `Authorizer` ([SECURITY.md](SECURITY.md)). Host names in the table are refused, and the table is in memory only ([docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md)).
+- `bbmd.BBMD.Configure` and `AcceptsRegistrations`: the table and the acceptance of registrations can change while the BBMD runs.
+- `object.ChangesActivator`: an object of the application whose written configuration takes effect with ReinitializeDevice ACTIVATE_CHANGES or WARMSTART.
+- `bacnet.BDTEntry`, `FDTEntry` and their `Encode` and `Decode` functions, and the property identifiers of the Network Port object that were missing.
+
+### Fixed
+
+Client:
+
+- **`Client.Close` ends an open `EventStream` and `AuditStream`.** A goroutine reading `Events()` waited for ever unless the application closed the stream itself.
+- **Every call of `Client.Close` waits until the client is closed.** A second one returned at once while the first was still waiting. It returns nil; the first returns the error. A call from a callback or from the transport's `Close` does not wait for the other.
+- **`ReadFileStream` and `ReadFileRecords` return no more than `MaxTotal`.** A device that answered with more than it was asked for made the result longer, without an error when it also reported the end of the file. The result is now cut and `ErrLimitExceeded` returned.
+- **A local `Target` with an `Origin`** accepted an answer from a station behind the router at that address.
+- `Abandoned().Running` missed a goroutine still running when `Close` had left both a transport's read and other application code behind.
+
+Server and BBMD:
+
+- A Schedule and a Trend Log call no further object once the time of their poll has ended.
+- A scheduled value NaN no longer counts as a change at every poll.
+- A COV_Increment of infinity is refused with value-out-of-range.
+- The BBMD refuses a registration from a multicast or unspecified address or from port 0.
+
+BACnet/SC:
+
+- The node reports a Connect-Accept whose message ID is not that of its Connect-Request (AB.3.1.3), or whose VMAC is zero or the broadcast VMAC, as `FactMalformed`, and connects as before. With such a VMAC it discards NPDUs that name no originating VMAC.
+
+### Changed
+
+- The server reports an answer for no pending request of its own, such as a late one, as a diagnostic; it dropped it without one.
+
+### Documentation
+
+- Bit 6 of the header marker of a BACnet/SC data option is 'Every Segment' and not 'Must Understand' (AB.2.3, as changed by Addendum 135-2020cf), so a message with an unknown data option is delivered and forwarded unchanged, as before.
+- What the send queues of a hub can hold, when a refused hub connection gives its place back, what the cancel function of `Observe` leaves running, and that the Foreign Device Table has no share per address.
+
+### Tests
+
+- `e2e/network_port_test.go`: a BBMD configured through its Network Port object, with the password, the pending state and the activation. `interop/network_port_test.go`: the table of BBMDs of bacnet-stack and BACpypes3, read, written and read back, without an activation. BACnet4J has no Network Port object there.
+
+---
+
 ## v0.30.0
 
 **Date:** 2027-01-01

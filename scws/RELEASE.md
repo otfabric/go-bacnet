@@ -1,5 +1,22 @@
 # go-bacnet/scws Releases
 
+## v0.7.1
+
+**Date:** 2027-01-02
+**Previous release:** v0.7.0
+
+Requires **Go 1.26+**, [go-bacnet v0.28.0](../RELEASE.md#v0280) and `github.com/coder/websocket` v1.8.15, unchanged. A patch release that corrects how the listener and the dialer end connections they refuse. The API is unchanged.
+
+### Fixed
+
+- `OPTIONS *` is refused with status 400 and ends the connection; it was answered with 200, and the connection stayed open.
+- A client's ALPN list is also accepted when the TLS configuration comes from `GetConfigForClient`.
+- `Accept` returns the error of a TCP listener that failed for good; it waited for ever. A hub stops accepting then, and its connections go on.
+- A connection refused with status 1013 because the accept queue is full counts as in its opening (`Stats.Opening`, `MaxHandshakes`) until it is closed, and `Close` ends it.
+- `Dial` ends with its context also after a subprotocol mismatch; it could take the close timeout longer.
+
+---
+
 ## v0.7.0
 
 **Date:** 2027-01-01

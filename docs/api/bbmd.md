@@ -232,7 +232,8 @@ const (
 	FactRegistered FactKind = iota + 1
 	// FactRegistrationRefused: Register-Foreign-Device was answered with
 	// a NAK; Err says why (ErrRegistrationsRejected, ErrPeerRegistration,
-	// ErrTableFull).
+	// ErrTableFull, or another error for a multicast or unspecified address
+	// or port 0).
 	FactRegistrationRefused
 	// FactDeleted: a registration ended before its time. From is the node
 	// whose Delete-Foreign-Device-Table-Entry removed it, or the zero

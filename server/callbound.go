@@ -19,7 +19,9 @@ import (
 // overrunLimit is how many calls of the application's code for requests
 // (hooks, decisions) the server stopped waiting for at their bound, and
 // that have not returned, there are at most: past it the server calls no
-// more of that code until one of them returns.
+// more of that code until one of them returns. Calls already running then
+// on other workers are not counted until they are left too, and can exceed
+// it.
 const overrunLimit = 64
 
 // overruns counts the calls of the application's code for requests that

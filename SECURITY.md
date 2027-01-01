@@ -117,8 +117,8 @@ otherwise. Its access control:
   object shows both tables to whoever may read it, as Read-BDT and Read-FDT do;
   refuse the reads of both ways if that matters. Foreign-device registration
   is accepted from any address unless `RejectRegistrations` is set, except
-  from a BDT peer, the BBMD itself, or a broadcast address known to reach
-  one of them; a registered foreign device can have its broadcasts
+  from a BDT peer, the BBMD itself, a broadcast address known to reach
+  one of them, a multicast or unspecified address, or port 0; a registered foreign device can have its broadcasts
   distributed. A Forwarded-NPDU is passed on (to the local network and the
   FDT) only when it comes from a BDT peer; from any other node it is
   delivered to the device only. It is not sent back to its sender, nor
@@ -179,10 +179,12 @@ is taken, the sources served in turn; a confirmed request that finds the queue f
 its source's share taken, gets Abort out-of-resources, an unconfirmed one
 is dropped), the wait for a hook or a decision (the request's deadline
 and 100 ms;
-the calls left running past it, one per source and 64 in all, [API.md](API.md#hooks)), the wait for a call
+the calls left running past it, one per source and 64 in all, beyond which
+only calls already running then can add to them, [API.md](API.md#hooks)), the wait for a call
 into the application's objects (the same bound; the calls left running past
 it, 32 for one source, 32 for one object, 256 in all, and none for an object
-and a source that already have one), COV subscriptions and
+and a source that already have one; calls already running when a bound is
+reached, one for each worker and COV subscription at most, can exceed it), COV subscriptions and
 their lifetime (`WithCOVLimits`, default 256), the monitored references
 across all COV subscriptions (`WithCOVReferenceLimit`, default 4096; one
 SubscribeCOVPropertyMultiple holds at most as many references as fit one
