@@ -331,7 +331,9 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
 - **An object that does not return keeps its goroutines.** The server stops
   waiting for a call into an application's object at the request's
   deadline, but Go cannot end the call: up to 32 goroutines for one source
-  and one object, and 256 in all, stay until their calls return. At those
+  and one object, and 256 in all, stay until their calls return. Only calls
+  left running count: those in progress when a bound is reached, one for each
+  worker and COV subscription at most, can exceed it. At those
   bounds the server calls the objects concerned, and at 256 every object
   that runs the application's code, no more until a call returned
   (device/busy). A write answered with an error at the deadline may still
