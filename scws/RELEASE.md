@@ -1,5 +1,18 @@
 # go-bacnet/scws Releases
 
+## v0.7.0
+
+**Date:** 2027-01-01
+**Previous release:** v0.6.0
+
+Requires **Go 1.26+**, [go-bacnet v0.28.0](../RELEASE.md#v0280) and `github.com/coder/websocket` v1.8.15, unchanged. The code of `scws` is unchanged: the release raises the requirement, so that an application gets the corrections of go-bacnet's hub and node.
+
+### Tests
+
+- A hub over `scws` does not forward a message to a node whose Max-BVLC-Length it exceeds.
+
+---
+
 ## v0.6.0
 
 **Date:** 2026-12-04
