@@ -195,7 +195,7 @@ Limits:
 
 | Capability | Clause | Support | Evidence | Notes |
 |---|---|---|---|---|
-| Register-Foreign-Device, FDT | J.5.2 | Implemented | Internal e2e, Unit, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | TTL plus 30 s grace; table bounded (`MaxForeignDevices`); refused from a BDT peer, the BBMD itself, or a broadcast address that reaches one of them, as far as the BDT masks tell it |
+| Register-Foreign-Device, FDT | J.5.2 | Implemented | Internal e2e, Unit, Independent client (bacnet-stack, BACnet4J, BACpypes3, legacy BACpypes, bacnet-js) | TTL plus 30 s grace; table bounded (`MaxForeignDevices`); refused from a BDT peer, the BBMD itself, or a broadcast address that reaches one of them, as far as the BDT masks tell it; also from a multicast address, 0.0.0.0 and port 0 |
 | Read-BDT / Read-FDT / Delete-FDT-Entry | J.2 | Implemented | Internal e2e, Unit, Independent client (bacnet-stack, BACpypes3, legacy BACpypes) (Read-BDT, Read-FDT) | |
 | Write-BDT | J.4.4.2 | Implemented | Internal e2e, Unit, Independent client (bacnet-stack, BACpypes3, legacy BACpypes) | Refused with a NAK, as the clause asks for (and as bacnet-stack, h_bbmd.c). The application configures the table (`bbmd.Config.BDT`); the server offers no Network Port object of its own, so no client can change it |
 | Forwarded-NPDU distribution | J.4.5 | Implemented | Internal e2e, Unit | One-hop by directed broadcast (IP OR inverted mask); a Forwarded-NPDU from a two-hop peer is rebroadcast locally; not back to the originating foreign device; an Original-Broadcast-NPDU is distributed from any sender; **deviates from J.4.5** by holding back repeated copies: [Broadcast suppression](#broadcast-suppression) |

@@ -108,8 +108,8 @@ otherwise. Its access control:
 - The `bbmd` package configures its BDT locally only:
   Write-Broadcast-Distribution-Table is refused. Foreign-device registration
   is accepted from any address unless `RejectRegistrations` is set, except
-  from a BDT peer, the BBMD itself, or a broadcast address known to reach
-  one of them; a registered foreign device can have its broadcasts
+  from a BDT peer, the BBMD itself, a broadcast address known to reach
+  one of them, a multicast or unspecified address, or port 0; a registered foreign device can have its broadcasts
   distributed. A Forwarded-NPDU is passed on (to the local network and the
   FDT) only when it comes from a BDT peer; from any other node it is
   delivered to the device only. It is not sent back to its sender, nor

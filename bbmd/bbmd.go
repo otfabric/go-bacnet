@@ -129,7 +129,8 @@ const (
 	FactRegistered FactKind = iota + 1
 	// FactRegistrationRefused: Register-Foreign-Device was answered with
 	// a NAK; Err says why (ErrRegistrationsRejected, ErrPeerRegistration,
-	// ErrTableFull).
+	// ErrTableFull, or another error for a multicast or unspecified address
+	// or port 0).
 	FactRegistrationRefused
 	// FactDeleted: a registration ended before its time. From is the node
 	// whose Delete-Foreign-Device-Table-Entry removed it, or the zero
@@ -611,10 +612,17 @@ func (b *BBMD) handleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 	return false, bip.Endpoint{}
 }
 
+// errNotANode refuses a registration from an address no single node can be
+// reached at. The application gets it in Fact.Err.
+var errNotANode = errors.New("bbmd: a multicast or unspecified address, or port 0, cannot register")
+
 // admit registers ep, or says why it does not.
 func (b *BBMD) admit(ep bip.Endpoint, ttl uint16) error {
 	if b.reject {
 		return ErrRegistrationsRejected
+	}
+	if ip := ep.Addr.Addr(); ip.IsMulticast() || ip.IsUnspecified() || ep.Addr.Port() == 0 {
+		return errNotANode
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

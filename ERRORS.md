@@ -390,7 +390,9 @@ for `errors.Is`; they reach the application in a `server.Fact`, never the
 network as text. `bbmd.ErrRegistrationsRejected`, `ErrPeerRegistration`,
 `ErrTableFull`, `ErrNotRegistered` and `ErrConfirmedBroadcast` are the
 reasons of a `bbmd.Fact`. `ErrPeerRegistration` covers a BDT peer, the BBMD
-itself, and a broadcast address that reaches one of them.
+itself, and a broadcast address that reaches one of them. A registration
+refused because its address is multicast or unspecified, or its port 0, has
+an error that matches none of them.
 
 The client's `Authorizer` (`client.WithAuthorizer`) selects the answer to a
 refused confirmed notification the same way, as a bare Error by default;

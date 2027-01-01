@@ -988,7 +988,8 @@ tables; expired foreign devices are dropped after their TTL plus
 `bbmd.GracePeriod`. Write-Broadcast-Distribution-Table is refused with a NAK.
 Register-Foreign-Device is refused with `ErrPeerRegistration` from a BDT
 peer, the BBMD itself, or a broadcast address that reaches one of them, as
-far as the masks of the BDT tell it. A broadcast that comes by another
+far as the masks of the BDT tell it. It is also refused from a multicast
+address, 0.0.0.0 and port 0, where no single node can be reached. A broadcast that comes by another
 peer than it first came by, or for more than the 8th time in the 10 seconds from the first copy, is
 not sent to the foreign devices again, so a broadcast that goes round because a
 registration leads back to a BBMD comes to an end; SECURITY.md names the exception. An Original-Broadcast-NPDU is
