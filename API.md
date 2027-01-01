@@ -1191,14 +1191,18 @@ A message longer, as forwarded, than the Max-BVLC-Length a node declared is
 not sent to that node; the others get it. That is one `FactLimit`
 (`sc.ErrTooLong`) for the message, with the connection it came from.
 
-`MaxConnections` is a total, of which one certificate can hold all.
-`MaxConnectionsPerCertificate` (default 0, no limit) bounds the nodes
-connected at once with the same certificate, and the connections open with
-it, waiting or being closed, to twice that number. One over either is closed
-without a Connect-Accept, with a `FactLimit` `sc.ErrTooManyPerCertificate`.
-A device that connects again with its Device UUID and certificate replaces
-its earlier connection also at the limit. Certificates are the same when
-their DER octets are, so a renewed certificate counts apart
+`MaxConnections` is a total, of which one certificate can hold all unless
+`MaxConnectionsPerCertificate` is set (default 0, no limit). It bounds the
+nodes connected at once with the same certificate. Up to twice that number of
+connections may be open with it, a temporary allowance for nodes that connect
+again: those being verified, waiting for their Connect-Request or being closed
+count too, so `MaxConnections` has to be larger than that. A connection over
+either number is closed without a Connect-Accept, with a `FactLimit`
+`sc.ErrTooManyPerCertificate` (without `PeerCertificate` when it was refused
+before its verification). While fewer than twice the limit are open, a device
+that connects again with its Device UUID and certificate replaces its earlier
+connection also at the limit. Certificates are the same when the content their
+issuer signed is, so a renewed certificate counts apart
 ([SECURITY.md](SECURITY.md)).
 
 `Connections()` lists the connected nodes (`sc.ConnInfo`: the verified

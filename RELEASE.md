@@ -6,7 +6,7 @@
 
 ### Added
 
-- `sc.HubConfig.MaxConnectionsPerCertificate` bounds the nodes that are connected to a hub function at once with the same certificate, and with `sc.ErrTooManyPerCertificate` (`FactLimit`) the hub reports a connection it closed for it. Without it one certificate can hold every place of `MaxConnections`, so set it where a node is not trusted to leave places to the others: to 1 where every node has a certificate of its own. The default, 0, sets no limit, as before, because nodes may share a certificate ([SECURITY.md](SECURITY.md)).
+- `sc.HubConfig.MaxConnectionsPerCertificate` bounds the nodes connected to a hub function at once with the same certificate. Up to twice as many connections may be open with it for a while, so that nodes can connect again before their lost connections end; `MaxConnections` has to be larger than that. The hub reports a connection it closed for it with `sc.ErrTooManyPerCertificate` (`FactLimit`). **It is a mitigation that has to be configured**: the default, 0, sets no limit, as before, and one certificate can then hold every place of `MaxConnections`. Nodes that share a certificate are why: set it to the largest number of nodes that do, 1 where none do ([SECURITY.md](SECURITY.md)).
 
 ---
 

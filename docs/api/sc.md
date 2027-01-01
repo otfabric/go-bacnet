@@ -512,7 +512,7 @@ type Hub struct {
 	// timer and writer, and those that end a replaced connection. Close
 	// waits for them.
 
-	// open counts the connections by their certificate, from its
+	// open counts the connections by their certificate, from before its
 	// verification to their end; nil without MaxConnectionsPerCertificate.
 
 	// refused holds the connections over MaxConnections, which the closer
@@ -659,19 +659,24 @@ type HubConfig struct {
 	// Connect-Request included; one more is closed at once (FactLimit,
 	// ErrTooManyConnections). Default DefaultMaxConnections.
 	MaxConnections int
-	// MaxConnectionsPerCertificate bounds how many of the nodes connected
-	// at once may present the same operational certificate, so that one
-	// certificate cannot hold every place of MaxConnections. As many
-	// connections again may be open with it: those that await their
-	// Connect-Request or its answer, and those being closed after a new
-	// connection of their device replaced them. A connection over either
-	// bound is closed without a Connect-Accept (FactLimit,
-	// ErrTooManyPerCertificate). One that replaces the connection of its
-	// own Device UUID and certificate is not over the first. Certificates
-	// are the same when their DER octets are: a renewed one counts apart
-	// from the one before it. Set it to at least the number of nodes that
-	// share a certificate, where nodes do. Zero, the default, sets no
-	// limit.
+	// MaxConnectionsPerCertificate bounds how many nodes may be connected
+	// at once with the same operational certificate. Zero, the default,
+	// sets no limit: one certificate can then hold every place of
+	// MaxConnections. Set it to at least the number of nodes that share a
+	// certificate, 1 where none do.
+	//
+	// As many connections again may be open with the certificate for a
+	// while, so that nodes can connect again before the hub knows that
+	// their earlier connections are lost: twice the limit in all, those
+	// being verified, awaiting their Connect-Request or being closed
+	// included. MaxConnections has to be larger than that for the limit to
+	// leave places to others. A connection over either number is closed
+	// without a Connect-Accept (FactLimit, ErrTooManyPerCertificate); its
+	// node can try again. One that replaces the connection of its own
+	// Device UUID and certificate is not over the first.
+	//
+	// Certificates are the same when the content their issuer signed is: a
+	// renewed one counts apart from the one before it.
 	MaxConnectionsPerCertificate int
 	// SendQueue bounds the messages waiting for each connection's
 	// transport; a message forwarded to a full queue is dropped

@@ -96,19 +96,24 @@ type HubConfig struct {
 	// Connect-Request included; one more is closed at once (FactLimit,
 	// ErrTooManyConnections). Default DefaultMaxConnections.
 	MaxConnections int
-	// MaxConnectionsPerCertificate bounds how many of the nodes connected
-	// at once may present the same operational certificate, so that one
-	// certificate cannot hold every place of MaxConnections. As many
-	// connections again may be open with it: those that await their
-	// Connect-Request or its answer, and those being closed after a new
-	// connection of their device replaced them. A connection over either
-	// bound is closed without a Connect-Accept (FactLimit,
-	// ErrTooManyPerCertificate). One that replaces the connection of its
-	// own Device UUID and certificate is not over the first. Certificates
-	// are the same when their DER octets are: a renewed one counts apart
-	// from the one before it. Set it to at least the number of nodes that
-	// share a certificate, where nodes do. Zero, the default, sets no
-	// limit.
+	// MaxConnectionsPerCertificate bounds how many nodes may be connected
+	// at once with the same operational certificate. Zero, the default,
+	// sets no limit: one certificate can then hold every place of
+	// MaxConnections. Set it to at least the number of nodes that share a
+	// certificate, 1 where none do.
+	//
+	// As many connections again may be open with the certificate for a
+	// while, so that nodes can connect again before the hub knows that
+	// their earlier connections are lost: twice the limit in all, those
+	// being verified, awaiting their Connect-Request or being closed
+	// included. MaxConnections has to be larger than that for the limit to
+	// leave places to others. A connection over either number is closed
+	// without a Connect-Accept (FactLimit, ErrTooManyPerCertificate); its
+	// node can try again. One that replaces the connection of its own
+	// Device UUID and certificate is not over the first.
+	//
+	// Certificates are the same when the content their issuer signed is: a
+	// renewed one counts apart from the one before it.
 	MaxConnectionsPerCertificate int
 	// SendQueue bounds the messages waiting for each connection's
 	// transport; a message forwarded to a full queue is dropped
@@ -217,7 +222,7 @@ type Hub struct {
 	mu     sync.Mutex
 	byVMAC map[VMAC]*peer
 	byUUID map[DeviceUUID]*peer
-	// open counts the connections by their certificate, from its
+	// open counts the connections by their certificate, from before its
 	// verification to their end; nil without MaxConnectionsPerCertificate.
 	open map[certKey]int
 
@@ -228,7 +233,9 @@ type Hub struct {
 	unclosed atomic.Uint64
 }
 
-// certKey tells certificates apart: the SHA-256 of the DER octets.
+// certKey tells certificates apart: the SHA-256 of the TBSCertificate, the
+// octets the issuer signed. The whole certificate will not do: its holder can
+// encode the signature in other ways that verify as well.
 type certKey [sha256.Size]byte
 
 // refusedConn is a connection over MaxConnections, waiting for the closer.
@@ -480,7 +487,20 @@ func (h *Hub) serve(c Conn, info ConnInfo) {
 		return
 	}
 	err := ErrSubprotocol
+	var cert certKey
 	if subprotocol == SubprotocolHub {
+		// Counted before the verification, which can take time
+		// (VerifyOptions.Revoked). Who does not hold the certificate's key
+		// did not complete the TLS handshake with it.
+		if h.open != nil && len(state.PeerCertificates) > 0 {
+			cert = sha256.Sum256(state.PeerCertificates[0].RawTBSCertificate)
+			if !h.enter(cert) {
+				h.gr.Final(c.Abort)
+				h.obs.observe(Fact{Kind: FactLimit, Conn: info, Err: ErrTooManyPerCertificate})
+				return
+			}
+			defer h.leave(cert)
+		}
 		// VerifyOptions.Revoked is waited for until the connect wait
 		// timeout and callGrace at most: one that has not returned by then
 		// refuses the connection, and is counted in Abandoned until it
@@ -499,16 +519,6 @@ func (h *Hub) serve(c Conn, info ConnInfo) {
 		return
 	}
 	info.PeerCertificate = state.PeerCertificates[0]
-	var cert certKey
-	if h.open != nil {
-		cert = sha256.Sum256(info.PeerCertificate.Raw)
-		if !h.enter(cert) {
-			h.gr.Final(c.Abort)
-			h.obs.observe(Fact{Kind: FactLimit, Conn: info, Err: ErrTooManyPerCertificate})
-			return
-		}
-		defer h.leave(cert)
-	}
 	p := newPeer(c, info, h.cfg.SendQueue, h.cfg.WriteTimeout, &h.gr)
 	p.cert = cert
 	if !h.await(p) {

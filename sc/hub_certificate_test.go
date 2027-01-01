@@ -4,9 +4,15 @@ package sc
 
 import (
 	"context"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/asn1"
 	"errors"
 	"math"
+	"math/big"
+	"runtime"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -251,5 +257,198 @@ func TestHubCertificateLimitNegative(t *testing.T) {
 	if h, err := NewHub(cfg); err == nil {
 		_ = h.Close()
 		t.Fatal("a negative limit was accepted")
+	}
+}
+
+// reencoded returns the ECDSA certificate der with its signature, which its
+// issuer did not sign, encoded in the other ways that verify.
+func reencoded(t *testing.T, der []byte) (out [][]byte) {
+	t.Helper()
+	var c struct {
+		TBS, Alg asn1.RawValue
+		Sig      asn1.BitString
+	}
+	var rs struct{ R, S *big.Int }
+	if _, err := asn1.Unmarshal(der, &c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := asn1.Unmarshal(c.Sig.Bytes, &rs); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		rs.S = new(big.Int).Sub(elliptic.P256().Params().N, rs.S)
+		sig, err := asn1.Marshal(rs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for shift := range 3 { // unused bits at the end
+			n := new(big.Int).Lsh(new(big.Int).SetBytes(sig), uint(shift))
+			c.Sig = asn1.BitString{Bytes: n.FillBytes(make([]byte, len(sig))), BitLength: 8*len(sig) - shift}
+			d, err := asn1.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// The holder of a certificate gets no second share by encoding it anew.
+func TestHubCertificateLimitReencoded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPKI(t)
+		l := newPipeListener()
+		var obs facts
+		cfg := hubConfig(p, l, &obs)
+		cfg.MaxConnectionsPerCertificate = 1
+		h := mustHub(t, cfg)
+		defer func() { _ = h.Close() }()
+		one, _ := testTLS(p.nodeTLS())
+		connectNode(t, l, one, 1)
+		forms := reencoded(t, p.node.Cert.Raw)
+		for i, der := range forms {
+			again, err := testTLS(sctest.Config(tls.Certificate{Certificate: [][]byte{der}, PrivateKey: p.node.Key}, p.ca))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := request(t, l, again, byte(i+2))
+			if !ended(c) {
+				t.Errorf("form %d connected", i)
+			}
+		}
+		wantConnected(t, h, 1)
+		if n := overCertificate(&obs); n != len(forms) {
+			t.Errorf("%d of %d refused by the limit", n, len(forms))
+		}
+	})
+}
+
+// A certificate renewed with the same key counts apart, and its node takes
+// over its connection while the old one is registered.
+func TestHubCertificateLimitRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPKI(t)
+		l := newPipeListener()
+		var obs facts
+		cfg := hubConfig(p, l, &obs)
+		cfg.MaxConnectionsPerCertificate = 1
+		h := mustHub(t, cfg)
+		defer func() { _ = h.Close() }()
+		tmpl := *p.node.Cert
+		tmpl.SerialNumber = new(big.Int).Add(tmpl.SerialNumber, big.NewInt(1<<40))
+		der, err := x509.CreateCertificate(rand.Reader, &tmpl, p.ca.Cert, p.node.Cert.PublicKey, p.ca.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, _ := testTLS(p.nodeTLS())
+		renewed, _ := testTLS(sctest.Config(tls.Certificate{Certificate: [][]byte{der}, PrivateKey: p.node.Key}, p.ca))
+		request(t, l, old, 1) // does not answer its Disconnect-Request
+		connectNode(t, l, renewed, 1)
+		wantConnected(t, h, 1)
+		connectNode(t, l, old, 2)
+		wantConnected(t, h, 2)
+		if n := overCertificate(&obs); n != 0 {
+			t.Errorf("%d refused", n)
+		}
+	})
+}
+
+// All nodes that share a certificate connect again at once while the hub
+// still holds their lost connections.
+func TestHubCertificateLimitSharedReconnect(t *testing.T) {
+	const n = 5
+	certHub(t, n, nil, func(l *pipeListener, h *Hub, obs *facts, one, _ *tls.Config) {
+		for i := range byte(n) {
+			request(t, l, one, i+1) // lost: answers nothing
+		}
+		wantConnected(t, h, n)
+		for i := range byte(n) {
+			request(t, l, one, i+1)
+		}
+		wantConnected(t, h, n)
+		if got := overCertificate(obs); got != 0 {
+			t.Errorf("%d refused", got)
+		}
+		// The allowance is used up until the lost connections are closed.
+		if c := request(t, l, one, 1); !ended(c) {
+			t.Error("more than twice the limit open")
+		}
+		time.Sleep(DefaultDisconnectWait + time.Second)
+		for i := range byte(n) {
+			request(t, l, one, i+1)
+		}
+		wantConnected(t, h, n)
+		if got := overCertificate(obs); got != 1 {
+			t.Errorf("%d refused, want 1", got)
+		}
+	})
+}
+
+// A connection counts while its certificate is verified.
+func TestHubCertificateLimitDuringVerification(t *testing.T) {
+	var gate chan struct{}
+	set := func(c *HubConfig) {
+		gate = make(chan struct{})
+		asked := 0
+		c.Verify.Revoked = func(_, _ *x509.Certificate) bool {
+			if asked++; asked > 1 { // the first is in the TLS handshake
+				<-gate
+			}
+			return false
+		}
+	}
+	certHub(t, 1, set, func(l *pipeListener, h *Hub, _ *facts, one, _ *tls.Config) {
+		if _, err := l.dial(one, SubprotocolHub); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		h.mu.Lock()
+		counted := len(h.open)
+		h.mu.Unlock()
+		if counted != 1 {
+			t.Errorf("%d certificates counted during the verification", counted)
+		}
+		close(gate)
+		synctest.Wait()
+	})
+}
+
+// A decision that panics, ends its goroutine or does not return in time
+// gives the place back, and so does Close.
+func TestHubCertificateLimitAdmitFails(t *testing.T) {
+	for name, admit := range map[string]func(context.Context){
+		"panic":  func(context.Context) { panic("admit") },
+		"goexit": func(context.Context) { runtime.Goexit() },
+		"late":   func(ctx context.Context) { <-ctx.Done(); time.Sleep(time.Second) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fail := true
+			certHub(t, 1, func(c *HubConfig) {
+				c.Admit = func(ctx context.Context, _ ConnInfo) error {
+					if fail {
+						admit(ctx)
+					}
+					return nil
+				}
+			}, func(l *pipeListener, h *Hub, obs *facts, one, _ *tls.Config) {
+				for range 3 {
+					request(t, l, one, 1)
+					time.Sleep(DefaultConnectWait + 2*time.Second)
+				}
+				fail = false
+				connectNode(t, l, one, 1)
+				wantConnected(t, h, 1)
+				if n := overCertificate(obs); n != 0 {
+					t.Errorf("%d refused", n)
+				}
+				_ = h.Close()
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				if len(h.open) != 0 {
+					t.Errorf("places held after Close: %v", h.open)
+				}
+			})
+		})
 	}
 }
