@@ -257,7 +257,10 @@ type Hooks struct {
 	// checked; the SimpleACK is sent when it returns nil. Default:
 	// acknowledge COLDSTART, WARMSTART and ACTIVATE_CHANGES and do nothing,
 	// and refuse START_BACKUP to ABORT_RESTORE with
-	// services/service-request-denied (there is no backup procedure).
+	// services/service-request-denied (there is no backup procedure). With
+	// WARMSTART and ACTIVATE_CHANGES the server then activates the pending
+	// changes of the objects (object.ChangesActivator), unless the hook
+	// returned an error.
 	Reinitialize func(ctx context.Context, state service.ReinitializedStateOfDevice) error
 	// TimeSync is called for TimeSynchronization (utc false) and
 	// UTCTimeSynchronization (utc true).

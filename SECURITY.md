@@ -105,8 +105,17 @@ otherwise. Its access control:
   SO_REUSEADDR. On Linux another local process, of any user, can then bind
   the same address and port and receive the unicasts meant for this one. Use
   it only on a host whose processes are trusted.
-- The `bbmd` package configures its BDT locally only:
-  Write-Broadcast-Distribution-Table is refused. Foreign-device registration
+- The `bbmd` package configures its BDT locally only, unless the application
+  serves a Network Port object with `NetworkPortConfig.WritableBBMD`:
+  Write-Broadcast-Distribution-Table is refused. With `WritableBBMD`, off by
+  default although 135-2024 has a BBMD's table writable (12.56.38), whoever may
+  write the object decides where the broadcasts of the network are sent, up to
+  `MaxBDTEntries` (default 128) copies of each. BACnet/IP authenticates nobody
+  and a source address can be forged: set `WithPassword`, which then guards the
+  activation but travels in clear text, restrict the writes with an
+  `Authorizer`, and keep the port away from networks you do not trust. The
+  object shows both tables to whoever may read it, as Read-BDT and Read-FDT do;
+  refuse the reads of both ways if that matters. Foreign-device registration
   is accepted from any address unless `RejectRegistrations` is set, except
   from a BDT peer, the BBMD itself, or a broadcast address known to reach
   one of them; a registered foreign device can have its broadcasts

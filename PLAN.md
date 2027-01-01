@@ -58,10 +58,6 @@ Former P1–P3 items are implemented or explicitly bounded in
    basis for it (J.5.2.1.2, J.5.2.3), and the signs are not reliable
    (`bbmd.Config.CheckRegistrations` only reports them). Open: what J.5.1 (a
    foreign device is on another subnet than the BBMDs) lets a BBMD refuse.
-9. Configuration of a BBMD's table through the Network Port object, as
-   135-2024 has it (J.4.4): a typed helper for
-   `BBMD_Broadcast_Distribution_Table` in the client, and a Network Port object
-   in the server.
 
 ## Future
 

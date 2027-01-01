@@ -363,9 +363,18 @@ table through the `BBMD_Broadcast_Distribution_Table` property of the BBMD's
 Network Port object and has the BBMD refuse the BVLL write (J.4.4, J.4.4.2).
 So a `*BVLCOperationError` with `bvlc.ResultWriteBroadcastDistributionTableNAK`
 is what a BBMD of the current standard answers, and no fault of it. Use the
-call for devices of earlier revisions. The library has no typed helper for the
-property; a write of it is an ordinary WriteProperty. Reading the table with
+call for devices of earlier revisions. Reading the table with
 `ReadBroadcastDistributionTable` is not affected.
+
+For the property there are `ReadNetworkPortBDT` and `WriteNetworkPortBDT`, with
+`bacnet.BDTEntry`, whose BBMD can be a host name. The write needs
+`WithNetworkManagementEnabled` and replaces the whole table. It is then pending:
+send ReinitializeDevice with `service.ReinitializedActivateChanges` to have the
+device use it (12.56.15, 12.56.38), which applies every pending change of its
+ports. Until then `ReadNetworkPortBDT` gives the table written and
+`ReadBroadcastDistributionTable` the one in use. bacnet-stack uses a table as
+soon as it is written. `WriteNetworkPortBDT` is a WriteProperty: outcome, retries
+and timeouts are those of one.
 
 The two that change a table are sent once and one at a time for each BBMD,
 because a BVLC-Result does not name the one it accepts (Annex J.2.1.1). Such a
@@ -787,6 +796,7 @@ implements `object.Object` can be added; optional interfaces add behaviour:
 | `ListModifier` | AddListElement / RemoveListElement |
 | `FileAccessor` | AtomicReadFile / AtomicWriteFile |
 | `Deletable` | DeleteObject |
+| `ChangesActivator` | ReinitializeDevice ACTIVATE_CHANGES and WARMSTART: pending changes of the object's configuration take effect |
 | `Poller` | A tick from housekeeping (polled logging, Calendar and Schedule evaluation), waited for up to `PollBound`; one past it is counted (`PollsOverrun`) and its object gets no tick until it returned (`PollsSkipped`); a tick that comes while the previous pass runs is skipped and counted (`TicksSkipped`) |
 
 Intrinsic reporting is configured with `PointConfig.Events`
@@ -821,7 +831,11 @@ that `BeforeDelete` puts in place of the one to delete is not deleted: the
 answer is object/unknown-object);
 `Reinitialize` performs a ReinitializeDevice (without it COLDSTART,
 WARMSTART and ACTIVATE_CHANGES are acknowledged and the backup and restore
-states START_BACKUP to ABORT_RESTORE get services/service-request-denied);
+states START_BACKUP to ABORT_RESTORE get services/service-request-denied).
+After WARMSTART and ACTIVATE_CHANGES, unless the hook refused, the server calls
+`ActivateChanges` of every object that implements `object.ChangesActivator`, and
+answers with an error when one fails (what was activated before it stays
+active);
 `TimeSync`, `PrivateTransfer`,
 `TextMessage` and `WriteGroup` are the whole service, so without them the
 service is not advertised and a confirmed request gets Reject
@@ -986,6 +1000,20 @@ nothing more (`TestUnsetPathAllocations`).
 returns a BBMD to pass to `server.WithBBMD`. `BDT()` and `FDT()` return the
 tables; expired foreign devices are dropped after their TTL plus
 `bbmd.GracePeriod`. Write-Broadcast-Distribution-Table is refused with a NAK.
+`Configure(bdt, acceptRegistrations)` replaces the table while the BBMD runs, and
+`Port()` gives it to a Network Port object:
+
+```go
+np, err := object.NewNetworkPort(object.NetworkPortConfig{
+	Instance: 1, Name: "Port 1", Address: self.Addr, BBMD: b.Port(),
+	WritableBBMD: true, // off by default: see SECURITY.md
+})
+```
+
+With `WritableBBMD` clients change the table and the acceptance of registrations
+as 135-2024 has it: write, then ReinitializeDevice with ACTIVATE_CHANGES. The new
+table is in memory only. To keep it over a restart, pass a `PortBBMD` of your own
+whose `Configure` stores it after `Port().Configure` accepted it.
 Register-Foreign-Device is refused with `ErrPeerRegistration` from a BDT
 peer, the BBMD itself, or a broadcast address that reaches one of them, as
 far as the masks of the BDT tell it. A broadcast that comes by another

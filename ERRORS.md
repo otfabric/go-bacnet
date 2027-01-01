@@ -24,7 +24,7 @@ Defined in package `bacnet`:
 | `ErrDeviceManagementDisabled` | DeviceCommunicationControl / ReinitializeDevice without `WithDeviceManagementEnabled` |
 
 Package `client` adds `ErrNoRoute` (no known router to a remote network),
-`ErrNetworkManagementDisabled` (Write-BDT or Delete-FDT without
+`ErrNetworkManagementDisabled` (Write-BDT, Delete-FDT or `WriteNetworkPortBDT` without
 `WithNetworkManagementEnabled`; nothing was sent), `ErrMissingServicePolicy` and
 `ErrServiceNotAllowed` (a service `WithAllowedConfirmedServices` or
 `WithAllowedUnconfirmedServices` does not list; nothing was sent); all four

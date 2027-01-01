@@ -342,8 +342,8 @@ func WithDeviceManagementEnabled(confirm string) Option {
 const NetworkManagementConfirm = "I_UNDERSTAND_NETWORK_MANAGEMENT"
 
 // WithNetworkManagementEnabled opts into the operations that change a BBMD's
-// tables with a BVLC message: WriteBroadcastDistributionTable and
-// DeleteForeignDeviceTableEntry. A WriteProperty to a Network Port object that
+// tables: WriteBroadcastDistributionTable, DeleteForeignDeviceTableEntry and
+// WriteNetworkPortBDT. A plain WriteProperty to a Network Port object that
 // holds such a table is an ordinary write, and WithForeignDevice registers
 // this client without the opt-in. confirm must equal
 // NetworkManagementConfirm; any other value makes New fail.

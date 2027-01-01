@@ -721,6 +721,14 @@ func (c *Client) ReadForeignDeviceTable(ctx context.Context, bbmd bip.Endpoint) 
 
 ReadForeignDeviceTable reads the FDT from bbmd.
 
+#### func (Client) ReadNetworkPortBDT
+
+```go
+func (c *Client) ReadNetworkPortBDT(ctx context.Context, target Target, port bacnet.ObjectIdentifier) ([]bacnet.BDTEntry, error)
+```
+
+ReadNetworkPortBDT reads the BBMD\_Broadcast\_Distribution\_Table of a Network Port object, the way ANSI/ASHRAE 135-2024 has a BBMD configured (J.4.4). While changes are pending it is the table last written, not the one in use (clause 12.56.38): ReadBroadcastDistributionTable reads that one. port is the identifier of the object, of type network-port.
+
 #### func (Client) ReadObjectList
 
 ```go
@@ -1011,7 +1019,7 @@ func (c *Client) WriteBroadcastDistributionTable(ctx context.Context, bbmd bip.E
 
 WriteBroadcastDistributionTable writes the BDT on bbmd. Requires WithNetworkManagementEnabled.
 
-It is a legacy operation, for BBMDs of earlier revisions. One of ANSI/ASHRAE 135-2024 refuses it (J.4.4.2), which is a \*BVLCOperationError with bvlc.ResultWriteBroadcastDistributionTableNAK and no fault of the BBMD: its table is configured through the BBMD\_Broadcast\_Distribution\_Table property of its Network Port object (J.4.4).
+It is a legacy operation, for BBMDs of earlier revisions. One of ANSI/ASHRAE 135-2024 refuses it (J.4.4.2), which is a \*BVLCOperationError with bvlc.ResultWriteBroadcastDistributionTableNAK and no fault of the BBMD: its table is configured through the BBMD\_Broadcast\_Distribution\_Table property of its Network Port object (J.4.4): WriteNetworkPortBDT.
 
 It is sent once. A failure after it was sent is a \*bacnet.OutcomeUnknownError. It waits first while a registration of this client with the same BBMD is under way, and up to one APDU timeout after a write, delete or registration that the BBMD did not answer: the BVLC-Result does not say which of them it accepts. ctx bounds the wait.
 
@@ -1032,6 +1040,16 @@ func (c *Client) WriteGroup(ctx context.Context, dest bip.Endpoint, broadcast bo
 ```
 
 WriteGroup sends Unconfirmed WriteGroup.
+
+#### func (Client) WriteNetworkPortBDT
+
+```go
+func (c *Client) WriteNetworkPortBDT(ctx context.Context, target Target, port bacnet.ObjectIdentifier, entries []bacnet.BDTEntry) error
+```
+
+WriteNetworkPortBDT writes the whole BBMD\_Broadcast\_Distribution\_Table of a Network Port object. Requires WithNetworkManagementEnabled, as WriteBroadcastDistributionTable does, which BBMDs of 135-2024 refuse.
+
+The table need not be in use when it returns nil: a device sets Changes\_Pending, and applies all pending changes of its ports when it gets a ReinitializeDevice with service.ReinitializedActivateChanges (clauses 12.56.15 and 12.56.38). Send that with Client.ReinitializeDevice, which has its own opt-in. bacnet-stack uses the table at once all the same. Read the table first and keep the entries that are to stay, normally that of the BBMD itself among them.
 
 #### func (Client) WritePriority
 
@@ -1719,7 +1737,7 @@ Each entry has the message of the diagnostic, a "kind" attribute, a "lost\_befor
 func WithNetworkManagementEnabled(confirm string) Option
 ```
 
-WithNetworkManagementEnabled opts into the operations that change a BBMD's tables with a BVLC message: WriteBroadcastDistributionTable and DeleteForeignDeviceTableEntry. A WriteProperty to a Network Port object that holds such a table is an ordinary write, and WithForeignDevice registers this client without the opt-in. confirm must equal NetworkManagementConfirm; any other value makes New fail.
+WithNetworkManagementEnabled opts into the operations that change a BBMD's tables: WriteBroadcastDistributionTable, DeleteForeignDeviceTableEntry and WriteNetworkPortBDT. A plain WriteProperty to a Network Port object that holds such a table is an ordinary write, and WithForeignDevice registers this client without the opt-in. confirm must equal NetworkManagementConfirm; any other value makes New fail.
 
 #### func WithObserver
 

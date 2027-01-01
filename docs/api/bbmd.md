@@ -51,6 +51,8 @@ ErrInvalidConfig reports an unusable configuration.
 ```go
 type BBMD struct {
 
+	// no registrations
+
 	// paths ends cycles of BBMDs (path.go).
 
 	// trial finds registrations that lead back to a BBMD (check.go).
@@ -73,6 +75,14 @@ func New(cfg Config) (*BBMD, error)
 
 New returns a BBMD.
 
+#### func (BBMD) AcceptsRegistrations
+
+```go
+func (b *BBMD) AcceptsRegistrations() bool
+```
+
+AcceptsRegistrations reports whether foreign devices may register.
+
 #### func (BBMD) BDT
 
 ```go
@@ -80,6 +90,14 @@ func (b *BBMD) BDT() []bvlc.BDTEntry
 ```
 
 BDT returns the Broadcast Distribution Table.
+
+#### func (BBMD) Configure
+
+```go
+func (b *BBMD) Configure(bdt []bvlc.BDTEntry, acceptRegistrations bool) error
+```
+
+Configure replaces the Broadcast Distribution Table and sets whether foreign devices may register, as one change, or returns an error that matches ErrInvalidConfig and changes nothing. Registrations made before stay until they expire, except those of an address that reaches a BBMD of the new table, which gets the broadcasts as a peer. The table is kept in memory only.
 
 #### func (BBMD) DeleteForeignDevice
 
@@ -112,6 +130,14 @@ func (b *BBMD) LocalBroadcast(ctx context.Context, npdu []byte, send sendFunc)
 ```
 
 LocalBroadcast implements server.BBMD: a broadcast of the local device also goes to the peers and the foreign devices (Annex J.4.5).
+
+#### func (BBMD) Port
+
+```go
+func (b *BBMD) Port() Port
+```
+
+Port returns b as the BBMD function of a Network Port object.
 
 #### func (BBMD) WantsBVLC
 
@@ -236,3 +262,45 @@ const (
 	FactLoopSuspected
 )
 ```
+
+### type Port
+
+```go
+type Port struct {
+	// contains filtered or unexported fields
+}
+```
+
+Port presents a BBMD to a Network Port object (object.NetworkPortConfig.BBMD), with the tables in the types of its properties.
+
+#### func (Port) AcceptsRegistrations
+
+```go
+func (p Port) AcceptsRegistrations() bool
+```
+
+AcceptsRegistrations reports whether foreign devices may register.
+
+#### func (Port) BDT
+
+```go
+func (p Port) BDT() []bacnet.BDTEntry
+```
+
+BDT returns the Broadcast Distribution Table.
+
+#### func (Port) Configure
+
+```go
+func (p Port) Configure(bdt []bacnet.BDTEntry, acceptRegistrations bool) error
+```
+
+Configure is BBMD.Configure. It resolves no host names: an entry with one is an error.
+
+#### func (Port) FDT
+
+```go
+func (p Port) FDT() []bacnet.FDTEntry
+```
+
+FDT returns the Foreign Device Table.

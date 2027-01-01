@@ -189,6 +189,7 @@ BACnet4J, **Wy** = Worldiety, **SIO** = System.IO.BACnet.
 | Foreign-device registration with the peer as BBMD | ✅ | ✅ | ✅ | — | — | |
 | Read-BDT, Read-FDT, Delete-FDT entry | ✅ | ✅ | ✅ | — | — | |
 | Write-BDT (legacy) | ✅ NAK | ✅ NAK | ✅ write | — | — | bacnet-stack and BACpypes3 refuse it with a NAK, as 135-2024 asks for (J.4.4.2): no deviation. BACnet4J carries it out, as earlier revisions have it |
+| BBMD_Broadcast_Distribution_Table of the Network Port object, read and write | ⚠ | ⚠ | — | — | — | `TestNetworkPortBDT`, without an activation. bacnet-stack sets Changes_Pending and uses the table at once; BACpypes3 keeps the old one in use and leaves Changes_Pending FALSE (12.56.38 asks for pending and not in use). BACnet4J serves no Network Port object here |
 
 An empty cell means the scenario is not run against that peer.
 
@@ -299,7 +300,7 @@ Not covered: direct connections and address resolution (go-bacnet has
 none), header options other than none (the Hello option go-bacnet sends by
 default is tested only between go-bacnet's own node and hub and at the
 wire level: bacnet-stack 1.8.0 sends none), the
-Network Port object (go-bacnet has none), Advertisement and
+Network Port object of a BACnet/SC port (go-bacnet has none), Advertisement and
 Advertisement-Solicitation (the peer sends neither to a hub connection in
 these topologies).
 

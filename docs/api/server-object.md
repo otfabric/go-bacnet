@@ -489,6 +489,16 @@ type Change struct {
 
 Change reports that properties of an object changed value.
 
+### type ChangesActivator
+
+```go
+type ChangesActivator interface {
+	ActivateChanges(ctx context.Context) error
+}
+```
+
+ChangesActivator is implemented by objects whose written configuration takes effect only when it is activated: the server calls ActivateChanges for ReinitializeDevice with ACTIVATE\_CHANGES or WARMSTART, after the Reinitialize hook, if any, accepted it. It may run application code, and does nothing when no change is pending.
+
 ### type Deletable
 
 ```go
@@ -1012,6 +1022,75 @@ type ListModifier interface {
 
 ListModifier is implemented by objects with list properties that AddListElement and RemoveListElement change. Both are all or nothing.
 
+### type NetworkPort
+
+```go
+type NetworkPort struct {
+	*Base
+
+	// one activation at a time
+
+	// nil: no changes pending
+
+}
+```
+
+NetworkPort is a Network Port object (clause 12.56) for a B/IP port over IPv4. Of its configuration only that of the BBMD can be written (NetworkPortConfig.WritableBBMD): a write sets Changes\_Pending, is what the property reads from then on, and takes effect with ActivateChanges, which the server calls for ReinitializeDevice with ACTIVATE\_CHANGES or WARMSTART. A table written is kept in memory only: an application that wants it after a restart stores it in its PortBBMD.
+
+#### func NewNetworkPort
+
+```go
+func NewNetworkPort(cfg NetworkPortConfig) (*NetworkPort, error)
+```
+
+NewNetworkPort returns a Network Port object.
+
+#### func (NetworkPort) ActivateChanges
+
+```go
+func (np *NetworkPort) ActivateChanges(ctx context.Context) error
+```
+
+ActivateChanges implements ChangesActivator: it gives the pending changes to the BBMD. They stay pending when it refuses them, and so does a change written meanwhile.
+
+### type NetworkPortConfig
+
+```go
+type NetworkPortConfig struct {
+	Instance    uint32
+	Name        string
+	Description string
+	// Address is the B/IP address of the port.
+	Address netip.AddrPort
+	// SubnetMask, DefaultGateway and DNSServers are IP_Subnet_Mask,
+	// IP_Default_Gateway and IP_DNS_Server. No DNS server is one entry
+	// 0.0.0.0 (clause 12.56.31).
+	SubnetMask     [4]byte
+	DefaultGateway [4]byte
+	DNSServers     [][4]byte
+	// NetworkNumber is the configured number of the network, zero when it
+	// is not known.
+	NetworkNumber uint16
+	// APDULength is APDU_Length (default 1476).
+	APDULength uint32
+	// BBMD is the BBMD function of the port. nil: the port has none
+	// (BACnet_IP_Mode NORMAL).
+	BBMD PortBBMD
+	// WritableBBMD lets clients write BBMD_Broadcast_Distribution_Table and
+	// BBMD_Accept_FD_Registrations. Clause 12.56.38 and 12.56.39 require
+	// them writable on a BBMD; they are read-only unless this is set,
+	// because whoever writes them decides where the broadcasts of the
+	// network are sent. BACnet/IP authenticates nobody: set a password
+	// (server.WithPassword), without which a change is not activated, and
+	// an authorizer.
+	WritableBBMD bool
+	// MaxBDTEntries bounds the table a client writes (default 128).
+	MaxBDTEntries int
+}
+```
+
+NetworkPortConfig configures a Network Port object.
+
 ### type NotificationClass
 
 ```go
@@ -1344,6 +1423,25 @@ type Poller interface {
 ```
 
 Poller is implemented by objects that act on time (a polled Trend Log). The server calls Poll about once a second.
+
+### type PortBBMD
+
+```go
+type PortBBMD interface {
+	// BDT returns the Broadcast Distribution Table in use.
+	BDT() []bacnet.BDTEntry
+	// FDT returns the Foreign Device Table.
+	FDT() []bacnet.FDTEntry
+	// AcceptsRegistrations reports whether foreign devices may register.
+	AcceptsRegistrations() bool
+	// Configure replaces the Broadcast Distribution Table and sets whether
+	// foreign devices may register, both or, when it returns an error,
+	// neither.
+	Configure(bdt []bacnet.BDTEntry, acceptRegistrations bool) error
+}
+```
+
+PortBBMD is the BBMD function of a network port: what the BBMD properties of a NetworkPort show and configure. bbmd.Port implements it. Its methods run without a lock of the object, as the functions of Property do.
 
 ### type Property
 
