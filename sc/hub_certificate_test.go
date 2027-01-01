@@ -59,6 +59,10 @@ func request(t *testing.T, l *pipeListener, cfg *tls.Config, i byte) *sctest.Con
 	if err != nil {
 		t.Fatal(err)
 	}
+	synctest.Wait()
+	if ended(c) {
+		return c // refused before its Connect-Request
+	}
 	write(t, c, connectRequest(certVMAC(i), uuidN(i)))
 	synctest.Wait()
 	return c
