@@ -23,7 +23,12 @@ func matchTargetSource(target Target, src packetSource) bool {
 		return true
 	case bacnet.AddressLocalStation, bacnet.AddressLocalBroadcast, bacnet.AddressGlobalBroadcast:
 		// Forwarded NPDU: require claimed origin and expected immediate BBMD path.
+		// A frame with a source specifier comes from a station behind the
+		// router at that origin, not from the node at the origin itself.
 		if target.Origin.IsValid() {
+			if src.bacnetAddress.Scope() == bacnet.AddressRemoteStation {
+				return false
+			}
 			if !src.origin.IsValid() || !target.Origin.Equal(src.origin) {
 				return false
 			}
