@@ -22,7 +22,7 @@ func TestRouterCacheEnforceGlobalAndExpiry(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for i := range 5 {
 		ep := bip.NewEndpoint(netip.MustParseAddrPort(netip.AddrFrom4([4]byte{10, 0, 0, byte(i + 1)}).String() + ":47808"))
-		r.upsertLearned(uint16(i+1), ep, bip.Endpoint{}, now.Add(time.Duration(i)*time.Second))
+		r.upsertLearned(uint16(i+1), ep, now.Add(time.Duration(i)*time.Second))
 	}
 	total := 0
 	for n := uint16(1); n <= 5; n++ {
@@ -32,8 +32,8 @@ func TestRouterCacheEnforceGlobalAndExpiry(t *testing.T) {
 		t.Fatalf("global cap failed: %d", total)
 	}
 	ep := bip.NewEndpoint(netip.MustParseAddrPort("10.0.0.9:47808"))
-	r.upsertLearned(9, ep, bip.Endpoint{}, now)
-	r.upsertLearned(9, ep, bip.Endpoint{}, now.Add(time.Second)) // refresh existing
+	r.upsertLearned(9, ep, now)
+	r.upsertLearned(9, ep, now.Add(time.Second)) // refresh existing
 	if hop, ok := r.selectNextHop(9, now.Add(2*time.Minute)); ok {
 		t.Fatalf("expected expired, got %v", hop)
 	}

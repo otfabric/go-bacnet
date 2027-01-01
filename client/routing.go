@@ -84,7 +84,7 @@ func newRouterCache() *routerCache {
 	}
 }
 
-func (r *routerCache) upsertLearned(network uint16, nextHop, _ bip.Endpoint, now time.Time) {
+func (r *routerCache) upsertLearned(network uint16, nextHop bip.Endpoint, now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, e := range r.byNet[network] {
@@ -220,6 +220,7 @@ func (r *routerCache) routes(network uint16) []Route {
 
 func (c *Client) handleNetworkMessage(n npdu.NPDU, src packetSource) {
 	now := c.clock.Now()
+	router := routerHop(src.origin, src.immediate)
 	switch n.NetMsgType {
 	case npdu.NetMsgIAmRouterToNetwork:
 		nets, err := npdu.DecodeNetworkList(n.NetMsgData)
@@ -228,12 +229,12 @@ func (c *Client) handleNetworkMessage(n npdu.NPDU, src packetSource) {
 			return
 		}
 		for _, netn := range nets {
-			c.routers.upsertLearned(netn, src.immediate, src.origin, now)
+			c.routers.upsertLearned(netn, router, now)
 		}
 		c.diag.Report(diag.Event{
 			Kind:    diag.KindRouter,
 			Message: "I-Am-Router-To-Network",
-			Fields:  map[string]any{"networks": nets, "next_hop": src.immediate.String()},
+			Fields:  map[string]any{"networks": nets, "next_hop": router.String()},
 		})
 	case npdu.NetMsgWhoIsRouterToNetwork:
 		// Client does not answer as router.
@@ -243,7 +244,7 @@ func (c *Client) handleNetworkMessage(n npdu.NPDU, src packetSource) {
 			c.diag.Report(diag.Event{Kind: diag.KindMalformed, Message: err.Error()})
 			return
 		}
-		c.routers.markBusy(nets, src.immediate, now)
+		c.routers.markBusy(nets, router, now)
 		c.diag.Report(diag.Event{Kind: diag.KindRouter, Message: "Router-Busy-To-Network", Fields: map[string]any{"networks": nets}})
 	case npdu.NetMsgRouterAvailableToNetwork:
 		nets, err := npdu.DecodeNetworkList(n.NetMsgData)
@@ -251,7 +252,7 @@ func (c *Client) handleNetworkMessage(n npdu.NPDU, src packetSource) {
 			c.diag.Report(diag.Event{Kind: diag.KindMalformed, Message: err.Error()})
 			return
 		}
-		c.routers.markAvailable(nets, src.immediate, now)
+		c.routers.markAvailable(nets, router, now)
 		c.diag.Report(diag.Event{Kind: diag.KindRouter, Message: "Router-Available-To-Network", Fields: map[string]any{"networks": nets}})
 	case npdu.NetMsgRejectMessageToNetwork:
 		reason, network, err := npdu.DecodeRejectMessageToNetwork(n.NetMsgData)
@@ -259,11 +260,11 @@ func (c *Client) handleNetworkMessage(n npdu.NPDU, src packetSource) {
 			c.diag.Report(diag.Event{Kind: diag.KindMalformed, Message: err.Error()})
 			return
 		}
-		c.routers.markRejected(network, src.immediate, reason, now)
+		c.routers.markRejected(network, router, reason, now)
 		c.diag.Report(diag.Event{
 			Kind:    diag.KindRouter,
 			Message: "Reject-Message-To-Network",
-			Fields:  map[string]any{"network": network, "reason": reason, "from": src.immediate.String()},
+			Fields:  map[string]any{"network": network, "reason": reason, "from": router.String()},
 		})
 	case npdu.NetMsgICouldBeRouterToNetwork:
 		network, _, err := npdu.DecodeICouldBeRouterToNetwork(n.NetMsgData)
@@ -274,7 +275,7 @@ func (c *Client) handleNetworkMessage(n npdu.NPDU, src packetSource) {
 		c.diag.Report(diag.Event{
 			Kind:    diag.KindRouter,
 			Message: "I-Could-Be-Router-To-Network",
-			Fields:  map[string]any{"network": network, "from": src.immediate.String()},
+			Fields:  map[string]any{"network": network, "from": router.String()},
 		})
 	default:
 		c.diag.Report(diag.Event{Kind: diag.KindRouter, Message: "unhandled network message", Fields: map[string]any{"type": n.NetMsgType}})

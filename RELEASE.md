@@ -5,7 +5,7 @@
 **Date:** 2027-01-01
 **Previous release:** v0.29.0
 
-Requires **Go 1.26+**. A minor release that corrects where a server sends alarms and answers on sites with several IP subnets and BBMDs. No exported name was added, removed or changed.
+Requires **Go 1.26+**. A minor release that corrects where a server sends alarms and answers, and a client its requests, on sites with several IP subnets and BBMDs. No exported name was added, removed or changed.
 
 Not tested with a live physical device; not BTL listed.
 
@@ -13,10 +13,14 @@ Not tested with a live physical device; not BTL listed.
 
 - **Event notifications reach a device recipient on another subnet.** When a BBMD had forwarded the device's I-Am, the server sent its notifications to the BBMD, which passes no unicast on: the alarms were lost, a confirmed one with a diagnostic, an unconfirmed one without any. The same held for a device behind a router beyond that BBMD. The server now sends them to the device's own address, or to that router. Recipients given by their address were not affected.
 - **I-Am and I-Have for a remote network whose Who-Is or Who-Has a BBMD forwarded** are sent as a local broadcast with the DNET, which the BBMDs distribute and the router takes. They went to the BBMD by unicast and were lost.
+- **The client reaches devices behind a router beyond a BBMD.** It took the BBMD that forwarded an I-Am, a Who-Am-I, a COV notification or an I-Am-Router-To-Network for the router, so requests to `DeviceObservation.Target()`, `WhoAmIDelivery.Target()`, `UnsubscribedCOVDelivery.Target()` or a route from the cache went to the BBMD and timed out. They now go to the router that the message names as its original source.
+- **The client finds the capabilities of a device behind a BBMD** for its `Target`: a `Target` without `MaxAPDU` used 480 octets, and a request that needed segments was refused.
 
 ### Changed
 
 - **A server with event recipients can now send ReadProperty.** The address in a forwarded I-Am is only a claim of the message, so the server first asks there for the device's Object_Identifier and uses the address once the device answered; notifications until then are skipped, as for any recipient whose address is not known yet. Who notices: a filter or a monitor that expects no requests but notifications from the server; and a recipient that is itself the BBMD, behind a NAT router and announcing its private address. It got its notifications before and still does, but only once it answered a ReadProperty, and, as the private address is tried first, 6 s later with the default timing. Details and limits: [docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md#alarms-and-events), [SECURITY.md](SECURITY.md).
+
+- **The client uses the original source address of a forwarded message for routers too**, as it did for devices on the BBMD's subnet. Nothing authenticates that address, and the client does not ask there first ([SECURITY.md](SECURITY.md)). A router that names a private address, in a datagram from a public one, is still reached at the public one. Who notices: a client that reached a router that is the BBMD itself although that names an address the client cannot reach, for instance behind NAT between two private networks. Its requests now time out: give the `Target` with the BBMD's address as `Endpoint` ([LIMITATIONS.md](LIMITATIONS.md)). `Client.Routes` and the `router` diagnostics name the router instead of the BBMD.
 
 ### Documentation
 
@@ -24,6 +28,7 @@ Not tested with a live physical device; not BTL listed.
 
 ### Tests
 
+- `client/forwarded_path_test.go`: requests, routes and capabilities for devices behind a BBMD, and behind a router beyond it.
 - `server/forwarded_internal_test.go`: the corrections, false claims, their order and bounds. `interop/forwarded_recipient_test.go`: devices of bacnet-stack, BACpypes3, BACnet4J, legacy BACpypes and bacnet-js answer the question and get the notification; the test takes the place of the BBMD and writes the I-Am. It fails at v0.29.0.
 
 ---

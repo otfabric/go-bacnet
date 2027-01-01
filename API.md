@@ -153,7 +153,10 @@ Confirmed calls take a `client.Target`:
 | Directly reachable over BACnet/IP | leave zero (filled in from the endpoint) or `LocalStation(mac)` | the device's IP and port |
 | Behind a BACnet router | `RemoteStation(network, mac)` | the router's IP and port |
 
-`DeviceObservation.Target()` builds the right form from a discovery result,
+`DeviceObservation.Target()` builds the right form from a discovery result
+(for one that a BBMD forwarded, with the device or router that the message
+names as its original source, which nothing authenticates:
+[SECURITY.md](SECURITY.md)),
 `ResolveTarget` fills in the router for a remote address from the route cache.
 `Target.MaxAPDU` overrides the size limit used for requests; zero uses what
 the device announced in its I-Am, or 480 octets if it was never seen.
@@ -237,7 +240,9 @@ Distribute-Broadcast-To-Network to the configured BBMD.
   (`network` nil = query all).
 - `WhoIsRouterToNetworkAt(ctx, dest, broadcast, network)` — same message to a
   specific hop (use unicast when the router IP is known, e.g. docker topology).
-- I-Am-Router-To-Network updates an internal next-hop cache.
+- I-Am-Router-To-Network updates an internal next-hop cache. For one that a
+  BBMD forwarded, the next hop is the router that the message names as its
+  original source, not the BBMD.
 - `ResolveTarget(addr, direct)` — for remote addresses, fills `Target.Endpoint`
   from the cache; if unknown and `direct` is invalid, returns `ErrNoRoute`
   (which wraps `ErrUnsupported`).
