@@ -42,8 +42,9 @@ type observer struct {
 // time. A fn that panics or calls runtime.Goexit loses that change only;
 // the server that serves the Device reports it as a callback diagnostic.
 //
-// cancel does not wait: a call of fn in progress goes on, and none starts
-// after it. The server's Close does not end the delivery, which belongs to
+// cancel does not wait, and drops what is queued: after it at most one more
+// change reaches fn, one whose delivery had begun, also when fn itself had
+// not been entered yet. The server's Close does not end the delivery, which belongs to
 // the Device.
 func (d *Device) Observe(fn Notifier) (cancel func()) {
 	o := &observer{d: d, fn: fn}
