@@ -190,8 +190,7 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 	// offer the single entry "h2;http/1.1"). Without ALPN there is no
 	// HTTP/2 either; ServeTLS would add http/1.1 to the list, Serve over a
 	// TLS listener does not.
-	cfg := r.TLS.Clone()
-	cfg.NextProtos = nil
+	cfg := withoutALPN(r.TLS)
 	a.srv = &http.Server{
 		Handler: http.HandlerFunc(a.upgrade),
 		// Without this net/http answers "OPTIONS *" itself, and keeps the
@@ -210,6 +209,26 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 		_ = a.srv.Serve(tls.NewListener(openingListener{ln, a}, cfg))
 	}()
 	return a, nil
+}
+
+// withoutALPN returns a copy of cfg that negotiates no protocol, nor does a
+// configuration its GetConfigForClient returns for a connection
+// (sc.TLSConfigWith sets "http/1.1" in both).
+func withoutALPN(cfg *tls.Config) *tls.Config {
+	cfg = cfg.Clone()
+	cfg.NextProtos = nil
+	if forClient := cfg.GetConfigForClient; forClient != nil {
+		cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			chosen, err := forClient(hello)
+			if err != nil || chosen == nil {
+				return chosen, err
+			}
+			chosen = chosen.Clone()
+			chosen.NextProtos = nil
+			return chosen, nil
+		}
+	}
+	return cfg
 }
 
 type acceptor struct {
