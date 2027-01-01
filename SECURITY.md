@@ -358,7 +358,7 @@ disconnect sites whose nodes share a certificate.
   connect again while the hub still holds their lost connections. So up to
   twice the limit is open with one certificate, and **`MaxConnections` has to
   be larger than that**, or the limit protects nobody. A node that connects
-  while the allowance is used up is refused and succeeds later.
+  while the allowance is used up is refused and can try again.
 - A device that replaces its own connection (same Device UUID and certificate)
   is let in at the limit. One that comes back with another Device UUID is not,
   until its old connection ended, after `IdleTimeout` at the latest.
