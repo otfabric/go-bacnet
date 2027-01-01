@@ -386,14 +386,18 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   The client holds back the next table write or registration for one APDU
   timeout after an unanswered one. A BVLC-Result that is later than that has
   nothing to tell it from the answer to the next.
-- **Event recipients and remote networks behind a BBMD.** The server sends to
-  the B/IP node a message came from, which for a Forwarded-NPDU is the BBMD
-  and not the node that the message names as its origin. So an event
-  notification to a device recipient (`recipient` by Device identifier) whose
-  I-Am a BBMD forwarded goes to the BBMD and does not reach the device, nor
-  one behind a router beyond that BBMD, and the I-Am or I-Have for a
-  remote network goes to the BBMD only. A recipient given by its address is
-  not affected.
+- **Event recipients behind a BBMD have to answer a question first.** When a
+  BBMD forwarded the I-Am of a device recipient (`recipient` by Device
+  identifier), the server reads the device's Object_Identifier at the address
+  the message names, and sends notifications there only once it answered as
+  that device. Notifications until then are skipped, as for any recipient
+  whose address is not known. A device that does not answer a ReadProperty of
+  the server, or whose answer does not reach it, gets none: give such a
+  recipient by its address. The answer shows where the device is reached, not
+  who it is. False claims can delay the check, and a node that answers as
+  the device takes its place, as it does with an I-Am of its own. Tested with
+  devices of five independent stacks, with the test in the place of the BBMD;
+  behind a router beyond a BBMD in unit tests only.
 - **The BBMD knows its peers only as the BDT describes them.** It does not
   know the subnet of an entry with an all-ones mask, or a further unicast
   address of a BBMD, and accepts a registration from such an address. The

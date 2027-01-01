@@ -206,6 +206,17 @@ gets one Who-Is, and a network without a known router one
 Who-Is-Router-To-Network, per answer window (APDU timeout times attempts),
 however many notifications need them.
 
+The I-Am of a device recipient that a BBMD forwarded names the device's
+address in its content, where anyone can write one. The server sends no
+notification there on that word: it reads the Object_Identifier of the device
+at that address, and then at the address the datagram came from, and uses the
+first that answers as the device. So nobody can direct notifications to a node
+that did not answer for the device. It is no authentication: a node that
+answers as the device, at an address of its own, gets its notifications, as
+one that sends an I-Am itself does. A claim makes the server send at most two
+small requests to the address it names, and a further claim for the same device
+none before the APDU timeout has passed.
+
 The address tables filled from received traffic, both sized by
 `WithRecipientLimits`: the device address cache (default 256 entries)
 records an I-Am only for a device that is an event recipient (a

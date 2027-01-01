@@ -358,12 +358,20 @@ func (s *Server) sendAPDU(ctx context.Context, to bip.Endpoint, broadcast bool, 
 }
 
 // broadcastAPDU sends an unconfirmed APDU as a local broadcast, or as a
-// broadcast on the remote network of p when the request came from one.
+// broadcast on the remote network of p when the request came from one:
+// through the router that sent it or, when a BBMD forwarded it, as a local
+// broadcast with the DNET, which the BBMDs distribute and the router takes. A
+// BBMD passes no unicast on, and the router's address in a Forwarded-NPDU is
+// only a claim.
 func (s *Server) broadcastAPDU(p *peer, apduBytes []byte) error {
 	ctx, cancel := clock.ContextWithTimeout(s.ctx, s.clock, s.cfg.apduTimeout)
 	defer cancel()
 	if p != nil && p.source.Scope() == bacnet.AddressRemoteStation {
-		return s.sendAPDU(ctx, p.immediate, false, bacnet.RemoteBroadcast(p.source.Network()), false, apduBytes)
+		dest := bacnet.RemoteBroadcast(p.source.Network())
+		if !p.origin.Equal(p.immediate) {
+			return s.sendAPDU(ctx, bip.Endpoint{}, true, dest, false, apduBytes)
+		}
+		return s.sendAPDU(ctx, p.immediate, false, dest, false, apduBytes)
 	}
 	return s.sendAPDU(ctx, bip.Endpoint{}, true, bacnet.Address{}, false, apduBytes)
 }

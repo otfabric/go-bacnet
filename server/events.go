@@ -32,7 +32,9 @@ const maxBindings = 256
 // names it, or a Who-Is was sent for it. The address of a device nobody
 // reports to is not kept. A recorded device is refreshed by its later
 // I-Ams, and when the cache is full the entry heard from longest ago makes
-// room for the new one (reported as a diagnostic).
+// room for the new one (reported as a diagnostic). An address that came in
+// a Forwarded-NPDU is recorded once the device answered there
+// (bindingChecks).
 type eventEngine struct {
 	s     *Server
 	mu    sync.Mutex
@@ -54,6 +56,7 @@ type eventEngine struct {
 	bmu      sync.Mutex
 	bindings map[uint32]binding
 	asked    map[uint32]time.Time
+	checks   *bindingChecks
 	// named holds the device instances that the Recipient_Lists name. It is
 	// built on demand and again after namedGen moved: every change of a
 	// Notification Class or of the object table moves it.
@@ -66,7 +69,7 @@ type eventEngine struct {
 type binding struct {
 	to   bip.Endpoint
 	addr bacnet.Address
-	seen time.Time // the last I-Am of the device
+	seen time.Time // when the last I-Am of the device arrived
 }
 
 func newEventEngine(s *Server) *eventEngine {
@@ -75,6 +78,7 @@ func newEventEngine(s *Server) *eventEngine {
 		appIn: make(map[bacnet.ObjectIdentifier]struct{}), appKick: make(chan struct{}, 1),
 		bindings: make(map[uint32]binding), asked: make(map[uint32]time.Time),
 	}
+	e.checks = newBindingChecks(s)
 	e.apps.s, e.apps.name, e.apps.bound = s, "EventReporter.EvaluateEvents", EvaluationBound
 	e.apps.again = e.markApp
 	return e
@@ -194,22 +198,40 @@ func (e *eventEngine) askLocked(instance uint32, now time.Time) bool {
 }
 
 // learn records the address a device announced with I-Am, when the device
-// is an event recipient (see eventEngine).
+// is an event recipient (see eventEngine). The address in a Forwarded-NPDU
+// is checked first (bindingChecks), unless the device is recorded there
+// already. With a route decision that is not needed for a device on a
+// remote network, which is reached through the router table (resolve).
 func (e *eventEngine) learn(ctx context.Context, instance uint32, p peer) {
 	e.bmu.Lock()
-	_, known := e.bindings[instance]
+	b, known := e.bindings[instance]
 	_, asked := e.asked[instance]
 	e.bmu.Unlock()
 	if !known && !asked && !e.isNamed(ctx, instance) {
 		return
 	}
+	routed := e.s.cfg.routeDecision != nil && p.source.Scope() == bacnet.AddressRemoteStation
+	if !p.origin.Equal(p.immediate) && !routed && (!known || !b.to.Equal(p.origin) || b.addr != p.source) {
+		e.checks.add(instance, p)
+		return
+	}
+	e.bind(instance, binding{to: p.origin, addr: p.source, seen: p.heard})
+}
+
+// bind records where a device is, unless a later I-Am said so already.
+func (e *eventEngine) bind(instance uint32, b binding) {
 	evicted, full := uint32(0), false
 	limit := e.s.cfg.recipLimits.Addresses
 	e.bmu.Lock()
-	if _, known := e.bindings[instance]; !known && len(e.bindings) >= limit {
+	cur, known := e.bindings[instance]
+	if known && cur.seen.After(b.seen) {
+		e.bmu.Unlock()
+		return
+	}
+	if !known && len(e.bindings) >= limit {
 		evicted, full = e.evictLocked(), true
 	}
-	e.bindings[instance] = binding{to: p.immediate, addr: p.source, seen: e.s.clock.Now()}
+	e.bindings[instance] = b
 	delete(e.asked, instance)
 	e.bmu.Unlock()
 	if full {
