@@ -125,8 +125,8 @@ Limits:
 
 - The check of a forwarded I-Am sends at most two requests to an address, and
   asks at most one address per device and APDU timeout, at most 16 devices at
-  once; the last claim that came meanwhile is checked next. It replaces no
-  known address until it is answered. With `WithRouteDecision` a device on a
+  once, beside `PendingPerDestination`; the last claim that came meanwhile is
+  checked next. It replaces no known address until it is answered. With `WithRouteDecision` a device on a
   remote network is not asked: the router table decides where it is reached.
 - A confirmed notification to a broadcast recipient is not sent: a
   confirmed request is a transaction with one peer (clause 5.4).

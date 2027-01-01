@@ -394,8 +394,8 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   whose address is not known. A device that does not answer a ReadProperty of
   the server, or whose answer does not reach it, gets none: give such a
   recipient by its address. The answer shows where the device is reached, not
-  who it is. False claims can delay the check, and a node that answers as
-  the device takes its place, as it does with an I-Am of its own. Tested with
+  who it is. False claims that keep coming can delay or prevent the check, and a
+  node that answers as the device takes its place, as it does with an I-Am of its own. Tested with
   devices of five independent stacks, with the test in the place of the BBMD;
   behind a router beyond a BBMD in unit tests only.
 - **The BBMD knows its peers only as the BDT describes them.** It does not

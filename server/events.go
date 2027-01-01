@@ -70,6 +70,9 @@ type binding struct {
 	to   bip.Endpoint
 	addr bacnet.Address
 	seen time.Time // when the last I-Am of the device arrived
+	// said is when the last one arrived that was not a mere claim: it came
+	// from the device's own address, or the device confirmed it.
+	said time.Time
 }
 
 func newEventEngine(s *Server) *eventEngine {
@@ -204,27 +207,46 @@ func (e *eventEngine) askLocked(instance uint32, now time.Time) bool {
 // remote network, which is reached through the router table (resolve).
 func (e *eventEngine) learn(ctx context.Context, instance uint32, p peer) {
 	e.bmu.Lock()
-	b, known := e.bindings[instance]
+	_, known := e.bindings[instance]
 	_, asked := e.asked[instance]
 	e.bmu.Unlock()
 	if !known && !asked && !e.isNamed(ctx, instance) {
 		return
 	}
 	routed := e.s.cfg.routeDecision != nil && p.source.Scope() == bacnet.AddressRemoteStation
-	if !p.origin.Equal(p.immediate) && !routed && (!known || !b.to.Equal(p.origin) || b.addr != p.source) {
-		e.checks.add(instance, p)
+	if !p.origin.Equal(p.immediate) && !routed {
+		if !e.renew(instance, p) {
+			e.checks.add(instance, p)
+		}
 		return
 	}
-	e.bind(instance, binding{to: p.origin, addr: p.source, seen: p.heard})
+	e.bind(instance, binding{to: p.origin, addr: p.source, seen: p.heard, said: p.heard})
 }
 
-// bind records where a device is, unless a later I-Am said so already.
+// renew records that the device was heard of again where it is recorded, and
+// reports false when it is not recorded there.
+func (e *eventEngine) renew(instance uint32, p peer) bool {
+	e.bmu.Lock()
+	defer e.bmu.Unlock()
+	b, known := e.bindings[instance]
+	if !known || !b.to.Equal(p.origin) || b.addr != p.source {
+		return false
+	}
+	if p.heard.After(b.seen) {
+		b.seen = p.heard
+		e.bindings[instance] = b
+	}
+	return true
+}
+
+// bind records where a device is, unless a later I-Am that was no mere claim
+// said otherwise.
 func (e *eventEngine) bind(instance uint32, b binding) {
 	evicted, full := uint32(0), false
 	limit := e.s.cfg.recipLimits.Addresses
 	e.bmu.Lock()
 	cur, known := e.bindings[instance]
-	if known && cur.seen.After(b.seen) {
+	if known && cur.said.After(b.said) {
 		e.bmu.Unlock()
 		return
 	}

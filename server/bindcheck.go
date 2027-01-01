@@ -16,7 +16,9 @@ import (
 
 // maxBindingChecks bounds the devices asked at once. They take invoke IDs
 // from the pool of the event notifications, which has at least
-// eventInvokeIDs: the checks leave those half of it.
+// eventInvokeIDs: the checks leave those half of it. They take none of the
+// places of RecipientLimits.PendingPerDestination: many devices may have to
+// be asked at one BBMD, whose own notifications need those.
 const maxBindingChecks = eventInvokeIDs / 2
 
 // bindingChecks finds the address of event recipients whose I-Am came in a
@@ -116,17 +118,24 @@ func (c *bindingChecks) run() {
 }
 
 // check asks the device at the origin of p, then at the node that sent the
-// datagram, and records the first address that answers as the device.
+// datagram, and records the first address that answers as the device. It
+// sends nothing once the device may not initiate (clause 16.1).
 func (c *bindingChecks) check(instance uint32, p peer) {
 	s := c.s
+	if s.events.renew(instance, p) {
+		return // confirmed while this claim waited
+	}
 	for _, to := range []bip.Endpoint{p.origin, p.immediate} {
 		if !unicastNode(to) {
 			continue
 		}
+		if !s.dcc.mayInitiate(s.clock.Now()) {
+			return
+		}
 		pace, cancel := clock.ContextWithTimeout(s.ctx, s.clock, s.cfg.apduTimeout)
 		if c.ask(instance, to, p.source) {
 			cancel()
-			s.events.bind(instance, binding{to: to, addr: p.source, seen: p.heard})
+			s.events.bind(instance, binding{to: to, addr: p.source, seen: p.heard, said: p.heard})
 			return
 		}
 		<-pace.Done() // a refusal is no reason to send faster than silence
@@ -148,7 +157,7 @@ func (c *bindingChecks) ask(instance uint32, to bip.Endpoint, source bacnet.Addr
 	if err != nil {
 		return false
 	}
-	pdu, err := s.req.request(s.ctx, to, source, apdu.ServiceReadProperty, payload, false, min(s.cfg.retries, 1))
+	pdu, err := s.req.request(s.ctx, to, source, apdu.ServiceReadProperty, payload, min(s.cfg.retries, 1))
 	if err != nil || pdu.Type != apdu.TypeComplexACK || pdu.ComplexACK.SegmentedMessage {
 		return false
 	}
@@ -161,7 +170,8 @@ func (c *bindingChecks) ask(instance uint32, to bip.Endpoint, source bacnet.Addr
 }
 
 // unicastNode reports whether ep can be one node. The broadcast address of
-// a subnet is not recognised; no answer comes from it.
+// a subnet is not recognised, because the server does not know the masks; no
+// answer comes from it, so it is never recorded.
 func unicastNode(ep bip.Endpoint) bool {
 	if !ep.IsValid() {
 		return false

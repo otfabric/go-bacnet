@@ -16,7 +16,7 @@ Not tested with a live physical device; not BTL listed.
 
 ### Changed
 
-- **A server with event recipients can now send ReadProperty.** The address in a forwarded I-Am is only a claim of the message, so the server first asks there for the device's Object_Identifier and uses the address once the device answered; notifications until then are skipped, as for any recipient whose address is not known yet. Who notices: a filter or a monitor that expects no requests but notifications from the server; and a recipient that does not answer a ReadProperty, which got nothing before and gets nothing now. Details and limits: [docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md#alarms-and-events), [SECURITY.md](SECURITY.md).
+- **A server with event recipients can now send ReadProperty.** The address in a forwarded I-Am is only a claim of the message, so the server first asks there for the device's Object_Identifier and uses the address once the device answered; notifications until then are skipped, as for any recipient whose address is not known yet. Who notices: a filter or a monitor that expects no requests but notifications from the server; and a recipient that is itself the BBMD, behind a NAT router and announcing its private address. It got its notifications before and still does, but only once it answered a ReadProperty, and, as the private address is tried first, 6 s later with the default timing. Details and limits: [docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md#alarms-and-events), [SECURITY.md](SECURITY.md).
 
 ### Tests
 

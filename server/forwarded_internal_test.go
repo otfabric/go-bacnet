@@ -117,6 +117,12 @@ func TestForwardedClaimNotConfirmed(t *testing.T) {
 		h.injectFrom(fwdNode, bvlc.FunctionOriginalUnicastNPDU, npdu.NPDU{Version: npdu.Version1,
 			APDU: apdu.AppendComplexACK(nil, apdu.ComplexACK{InvokeID: id, ServiceChoice: apdu.ServiceReadProperty, Payload: []byte{0xFF}})})
 	}
+	segmented := func(h *harness, id uint8) {
+		p := mustEncode(t)(service.EncodeReadPropertyACK(service.ReadPropertyACK{Object: deviceID(200),
+			Property: bacnet.PropertyReference{Identifier: bacnet.PropertyObjectIdentifier}, Value: bacnet.ObjectIDValue(deviceID(200))}))
+		h.injectFrom(fwdNode, bvlc.FunctionOriginalUnicastNPDU, npdu.NPDU{Version: npdu.Version1,
+			APDU: apdu.AppendComplexACK(nil, apdu.ComplexACK{SegmentedMessage: true, MoreFollows: true, ProposedWindowSize: 1, InvokeID: id, ServiceChoice: apdu.ServiceReadProperty, Payload: p})})
+	}
 	for name, answer := range map[string]func(h *harness, id uint8){
 		"silence":        func(*harness, uint8) {},
 		"another device": func(h *harness, id uint8) { h.answerCheck(fwdNode, bacnet.Address{}, id, 201) },
@@ -124,7 +130,7 @@ func TestForwardedClaimNotConfirmed(t *testing.T) {
 		"another station": func(h *harness, id uint8) {
 			h.answerCheck(fwdNode, behindNode, id, 200)
 		},
-		"refusal": refuse, "simple ACK": simple, "malformed": malformed,
+		"refusal": refuse, "simple ACK": simple, "malformed": malformed, "segmented": segmented,
 	} {
 		t.Run(name, func(t *testing.T) {
 			inBubble(t, func(t *testing.T) {
@@ -217,9 +223,9 @@ func TestForwardedClaimAndDirectIAm(t *testing.T) {
 	})
 }
 
-// False claims do not keep the device out: the last claim that arrived
-// during a check is checked next, and however many arrive, a node that does
-// not answer is sent one request per APDU timeout at most.
+// The last claim that arrived during a check is checked next, so false ones
+// before it do not keep the device out (later ones can), and however many
+// arrive, one request per APDU timeout is sent while none is answered.
 func TestForwardedClaimsInTurn(t *testing.T) {
 	inBubble(t, func(t *testing.T) {
 		h, _ := forwardedHarness(t)
@@ -398,4 +404,143 @@ func TestForwardedClaimsOutOfOrder(t *testing.T) {
 			t.Errorf("%v waits, want the later %v", got, endpointN(102))
 		}
 	})
+}
+
+// Once the device may not initiate (clause 16.1), the checks under way ask at
+// no further address and those that wait are dropped.
+func TestForwardedChecksStopWithInitiation(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t)
+		var insts []uint32
+		for i := range uint32(2 * maxBindingChecks) {
+			insts = append(insts, 200+i)
+		}
+		deviceRecipients(t, h, 7, 0, insts...)
+		h.silent(0)
+		for i, inst := range insts {
+			h.forwardIAm(fwdBBMD, endpointN(100+i), bacnet.Address{}, inst)
+			idle()
+		}
+		h.s.dcc.set(service.EnableDisableDisableInitiation, time.Time{})
+		time.Sleep(time.Minute)
+		idle()
+		// The first question to each and its repetition.
+		if n := len(h.tr.Outbox()); n != 2*maxBindingChecks {
+			t.Errorf("%d requests, want %d", n, 2*maxBindingChecks)
+		}
+		if to := h.sentTo(fwdBBMD, func(sent) bool { return true }); to != 0 {
+			t.Errorf("%d requests to the BBMD after the disable", to)
+		}
+	})
+}
+
+// Many recipients behind one BBMD whose origins do not answer are all asked
+// at the BBMD, whatever PendingPerDestination is, and the one that is the BBMD
+// is found. The checks leave its notifications their places.
+func TestForwardedManyBehindOneBBMD(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h := newHarness(t, WithRecipientLimits(RecipientLimits{PendingPerDestination: 1}))
+		var insts []uint32
+		for i := range uint32(maxBindingChecks) {
+			insts = append(insts, 200+i)
+		}
+		deviceRecipients(t, h, 7, 0, insts...)
+		h.silent(0)
+		for i, inst := range insts {
+			h.forwardIAm(fwdBBMD, endpointN(100+i), bacnet.Address{}, inst)
+		}
+		asked := 0
+		for asked < len(insts) {
+			got := h.next()
+			if got.pkt.Destination != fwdBBMD {
+				continue
+			}
+			if asked++; asked == 1 {
+				release, err := h.s.req.admit(t.Context(), fwdBBMD, bacnet.Address{}, false)
+				if err != nil {
+					t.Errorf("no place for a notification to the BBMD: %v", err)
+				} else {
+					release()
+				}
+			}
+			h.answerCheck(fwdBBMD, bacnet.Address{}, got.pdu.ConfirmedRequest.InvokeID, 207)
+		}
+		idle()
+		if to, _ := h.bound(207); to != fwdBBMD || h.bindings() != 1 {
+			t.Errorf("device 207 at %v, %d bindings", to, h.bindings())
+		}
+	})
+}
+
+// A claim that names the recorded address again, while the device's new
+// address is checked, does not win over the device's answer there.
+func TestForwardedOldAddressClaimedAgain(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h, _ := forwardedHarness(t)
+		moved := endpointN(78)
+		h.forwardIAm(fwdBBMD, fwdNode, bacnet.Address{}, 200)
+		h.answerCheck(fwdNode, bacnet.Address{}, h.expectCheck(fwdNode, bacnet.Address{}, 200), 200)
+		idle()
+		time.Sleep(time.Second)
+		h.forwardIAm(fwdBBMD, moved, bacnet.Address{}, 200)
+		id := h.expectCheck(moved, bacnet.Address{}, 200)
+		time.Sleep(time.Millisecond)
+		h.forwardIAm(fwdBBMD, fwdNode, bacnet.Address{}, 200)
+		idle()
+		h.answerCheck(moved, bacnet.Address{}, id, 200)
+		idle()
+		if to, _ := h.bound(200); to != moved {
+			t.Errorf("bound to %v, want %v", to, moved)
+		}
+	})
+}
+
+// A device that is another station behind the same router now is checked
+// again; the same claim twice is checked once.
+func TestForwardedStationChanged(t *testing.T) {
+	inBubble(t, func(t *testing.T) {
+		h, ai := forwardedHarness(t)
+		station := bacnet.RemoteStation(9, bacnet.MustMAC([]byte{5}))
+		h.forwardIAm(fwdBBMD, fwdNode, behindNode, 200)
+		h.answerCheck(fwdNode, behindNode, h.expectCheck(fwdNode, behindNode, 200), 200)
+		idle()
+		h.forwardIAm(fwdBBMD, fwdNode, station, 200)
+		id := h.expectCheck(fwdNode, station, 200)
+		h.forwardIAm(fwdBBMD, fwdNode, station, 200)
+		idle()
+		h.answerCheck(fwdNode, station, id, 200)
+		h.silent(time.Minute)
+		if got := h.alarm(ai, 95); got.npdu.Destination != station {
+			t.Errorf("notification to %v, want %v", got.npdu.Destination, station)
+		}
+	})
+}
+
+// An answer is read after the receive loop went on, from a copy: a transport
+// may use its buffer again.
+func TestAnswerIsACopy(t *testing.T) {
+	h := newHarness(t)
+	payload := []byte{1, 2, 3}
+	for _, pdu := range []apdu.PDU{
+		{Type: apdu.TypeComplexACK, ComplexACK: &apdu.ComplexACK{InvokeID: 1, ServiceChoice: apdu.ServiceReadProperty, Payload: payload}},
+		{Type: apdu.TypeError, Error: &apdu.ErrorPDU{InvokeID: 1, ServiceChoice: apdu.ServiceReadProperty, Payload: payload}},
+	} {
+		pr := &pendingReq{to: clientEP, svc: apdu.ServiceReadProperty, ch: make(chan apdu.PDU, 1)}
+		h.s.req.mu.Lock()
+		h.s.req.pending[1] = pr
+		h.s.req.mu.Unlock()
+		h.s.req.response(pdu, peer{origin: clientEP, immediate: clientEP})
+		payload[0] = 99
+		got := <-pr.ch
+		b := []byte(nil)
+		if got.ComplexACK != nil {
+			b = got.ComplexACK.Payload
+		} else {
+			b = got.Error.Payload
+		}
+		if b[0] != 1 {
+			t.Errorf("type %v: the answer changed with the buffer", pdu.Type)
+		}
+		payload[0] = 1
+	}
 }

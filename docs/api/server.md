@@ -512,12 +512,16 @@ type RecipientLimits struct {
 	// COV notifications to all destinations hold at most 224 of the
 	// server's 256 invoke IDs, and wait for one beyond that, so that
 	// recipients that do not answer them leave some to event
-	// notifications.
+	// notifications. The questions that check a forwarded I-Am (see
+	// Addresses) do not count: at most 16 wait for an answer in all.
 	PendingPerDestination int
 	// Addresses bounds the device address cache (default 256): the event
 	// recipients whose I-Am the server keeps, and the Who-Is requests for
 	// unbound recipients that are outstanding at once. A full cache makes
-	// room by dropping the entry heard from longest ago.
+	// room by dropping the entry heard from longest ago. It also bounds
+	// the recipients whose I-Am a BBMD forwarded and whose address is
+	// being checked, by a ReadProperty of their Object_Identifier, or
+	// waits for it.
 	Addresses int
 	// Routes bounds the router table (default 64), and the networks a
 	// router is being asked for at once. A full table makes room by

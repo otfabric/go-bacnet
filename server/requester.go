@@ -215,19 +215,19 @@ func (r *requester) leaveLocked(d *destination) {
 // notification, whose number the peers drive, returns errDestinationBusy at
 // once instead.
 func (r *requester) invoke(ctx context.Context, to bip.Endpoint, dest bacnet.Address, svc uint8, payload []byte, cov bool) error {
-	_, err := r.request(ctx, to, dest, svc, payload, cov, r.s.cfg.retries)
+	release, err := r.admit(ctx, to, dest, cov)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = r.request(ctx, to, dest, svc, payload, r.s.cfg.retries)
 	return err
 }
 
-// request is invoke with a number of retries of its own, and returns the
-// acknowledgement.
-func (r *requester) request(ctx context.Context, to bip.Endpoint, dest bacnet.Address, svc uint8, payload []byte, cov bool, retries int) (apdu.PDU, error) {
+// request is invoke without a place of the destination, for a caller that
+// bounds its requests itself, and returns the acknowledgement.
+func (r *requester) request(ctx context.Context, to bip.Endpoint, dest bacnet.Address, svc uint8, payload []byte, retries int) (apdu.PDU, error) {
 	s := r.s
-	release, err := r.admit(ctx, to, dest, cov)
-	if err != nil {
-		return apdu.PDU{}, err
-	}
-	defer release()
 	r.mu.Lock()
 	station := remoteStation(dest)
 	id, found := r.allocateLocked(to, station)
