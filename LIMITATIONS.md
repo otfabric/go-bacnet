@@ -382,6 +382,10 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   one on the same port, and every client starts with invoke ID 0. After a
   `Close` with a write unanswered, wait one APDU timeout before a new client
   writes to the same device from the same port.
+- **No typed access to a BBMD's table through the Network Port object**, which
+  is how 135-2024 configures it (J.4.4). `WriteBroadcastDistributionTable` sends
+  the legacy BVLL message, which a BBMD of the current standard refuses
+  ([API.md](API.md#bvlc-bdtfdt-and-routing)).
 - **A Write-BDT can be taken for confirmed by a Result that comes too late.**
   The client holds back the next table write or registration for one APDU
   timeout after an unanswered one. A BVLC-Result that is later than that has

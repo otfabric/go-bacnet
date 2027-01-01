@@ -22,6 +22,10 @@ Not tested with a live physical device; not BTL listed.
 
 - **The client uses the original source address of a forwarded message for routers too**, as it did for devices on the BBMD's subnet. Nothing authenticates that address, and the client does not ask there first ([SECURITY.md](SECURITY.md)). A router that names a private address, in a datagram from a public one, is still reached at the public one. Who notices: a client that reached a router that is the BBMD itself although that names an address the client cannot reach, for instance behind NAT between two private networks. Its requests now time out: give the `Target` with the BBMD's address as `Endpoint` ([LIMITATIONS.md](LIMITATIONS.md)). `Client.Routes` and the `router` diagnostics name the router instead of the BBMD.
 
+### Documentation
+
+- **Write-Broadcast-Distribution-Table is described as a legacy operation.** 135-2024 has a BBMD refuse it (J.4.4.2) and configures the table through its Network Port object. INTEROP.md had marked the refusal by bacnet-stack and BACpypes3 as a deviation, which was wrong. `WriteBroadcastDistributionTable` works as before, for devices of earlier revisions.
+
 ### Tests
 
 - `client/forwarded_path_test.go`: requests, routes and capabilities for devices behind a BBMD, and behind a router beyond it.
