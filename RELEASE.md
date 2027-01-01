@@ -18,6 +18,10 @@ Not tested with a live physical device; not BTL listed.
 
 - **A server with event recipients can now send ReadProperty.** The address in a forwarded I-Am is only a claim of the message, so the server first asks there for the device's Object_Identifier and uses the address once the device answered; notifications until then are skipped, as for any recipient whose address is not known yet. Who notices: a filter or a monitor that expects no requests but notifications from the server; and a recipient that is itself the BBMD, behind a NAT router and announcing its private address. It got its notifications before and still does, but only once it answered a ReadProperty, and, as the private address is tried first, 6 s later with the default timing. Details and limits: [docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md#alarms-and-events), [SECURITY.md](SECURITY.md).
 
+### Documentation
+
+- **Write-Broadcast-Distribution-Table is described as a legacy operation.** 135-2024 has a BBMD refuse it (J.4.4.2) and configures the table through its Network Port object. INTEROP.md had marked the refusal by bacnet-stack and BACpypes3 as a deviation, which was wrong. `WriteBroadcastDistributionTable` works as before, for devices of earlier revisions.
+
 ### Tests
 
 - `server/forwarded_internal_test.go`: the corrections, false claims, their order and bounds. `interop/forwarded_recipient_test.go`: devices of bacnet-stack, BACpypes3, BACnet4J, legacy BACpypes and bacnet-js answer the question and get the notification; the test takes the place of the BBMD and writes the I-Am. It fails at v0.29.0.

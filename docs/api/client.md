@@ -1011,6 +1011,8 @@ func (c *Client) WriteBroadcastDistributionTable(ctx context.Context, bbmd bip.E
 
 WriteBroadcastDistributionTable writes the BDT on bbmd. Requires WithNetworkManagementEnabled.
 
+It is a legacy operation, for BBMDs of earlier revisions. One of ANSI/ASHRAE 135-2024 refuses it (J.4.4.2), which is a \*BVLCOperationError with bvlc.ResultWriteBroadcastDistributionTableNAK and no fault of the BBMD: its table is configured through the BBMD\_Broadcast\_Distribution\_Table property of its Network Port object (J.4.4).
+
 It is sent once. A failure after it was sent is a \*bacnet.OutcomeUnknownError. It waits first while a registration of this client with the same BBMD is under way, and up to one APDU timeout after a write, delete or registration that the BBMD did not answer: the BVLC-Result does not say which of them it accepts. ctx bounds the wait.
 
 #### func (Client) WriteFileStream

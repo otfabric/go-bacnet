@@ -39,7 +39,7 @@ transport the client uses lives in package `bip` from v0.6.0
 | Distribute-Broadcast-To-Network | Implemented | Multi-peer | Every broadcast of a foreign device; none before its registration is accepted (`ErrNotRegistered`). A foreign device neither sends nor processes a local Original-Broadcast-NPDU (J.2.12, IC 135-2024-8) |
 | BVLC Result | Implemented | Multi-peer | FD registration + BDT/FDT management |
 | Read-Broadcast-Distribution-Table | Implemented | Multi-peer | bacnet-stack / BACpypes3 / BACnet4J / legacy BACpypes |
-| Write-Broadcast-Distribution-Table | Implemented | Single-peer | Opt-in network management; BACnet4J write OK; stack/BACpypes3/legacy BACpypes NAK asserted |
+| Write-Broadcast-Distribution-Table | Implemented | Single-peer | Legacy: 135-2024 has a BBMD refuse it (J.4.4.2) and configures the table through the Network Port object. Opt-in network management; BACnet4J write OK; the NAK of stack/BACpypes3/legacy BACpypes, which is no defect of theirs, asserted |
 | Read-Foreign-Device-Table | Implemented | Multi-peer | After FD registration |
 | Delete-Foreign-Device-Table-Entry | Implemented | Multi-peer | Register → delete → absence; legacy BACpypes also NAKs an absent entry (0x0050) |
 | BBMD server | Not implemented | — | Out of scope |

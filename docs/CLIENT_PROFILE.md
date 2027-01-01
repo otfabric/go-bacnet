@@ -26,7 +26,7 @@ Standards edition: [STANDARD_BASELINE.md](STANDARD_BASELINE.md).
 | BACnet/IP Annex J over IPv4/UDP | Supported (default port 47808 / `0xBAC0`) |
 | Foreign-device registration | Supported (optional) |
 | BBMD Forwarded-NPDU receive | Supported |
-| BBMD BDT/FDT client management | Supported (Write-BDT opt-in; peer-dependent) |
+| BBMD BDT/FDT client management | Supported (Write-BDT opt-in and legacy: a BBMD of the current standard refuses it) |
 | BBMD server | Not part of the client; package `bbmd` ([SERVER_SUPPORT.md](SERVER_SUPPORT.md)) |
 | BACnet/IPv6 | Not supported |
 | BACnet/SC | Node with hub connector, and hub function (`sc`, `scws`); no direct connections; one independent peer: bacnet-stack 1.8.0 as hub function and as node ([INTEROP.md](../INTEROP.md#bacnetsc)) |

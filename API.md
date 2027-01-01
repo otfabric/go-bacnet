@@ -353,6 +353,15 @@ Typed `ReadBroadcastDistributionTable`, `WriteBroadcastDistributionTable`,
 need `WithNetworkManagementEnabled`. Non-zero BVLC-Result →
 `*BVLCOperationError`.
 
+`WriteBroadcastDistributionTable` is a legacy operation. 135-2024 configures the
+table through the `BBMD_Broadcast_Distribution_Table` property of the BBMD's
+Network Port object and has the BBMD refuse the BVLL write (J.4.4, J.4.4.2).
+So a `*BVLCOperationError` with `bvlc.ResultWriteBroadcastDistributionTableNAK`
+is what a BBMD of the current standard answers, and no fault of it. Use the
+call for devices of earlier revisions. The library has no typed helper for the
+property; a write of it is an ordinary WriteProperty. Reading the table with
+`ReadBroadcastDistributionTable` is not affected.
+
 The two that change a table are sent once and one at a time for each BBMD,
 because a BVLC-Result does not name the one it accepts (Annex J.2.1.1). Such a
 call waits, until its context ends, for a registration of the client with the

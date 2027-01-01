@@ -188,7 +188,7 @@ BACnet4J, **Wy** = Worldiety, **SIO** = System.IO.BACnet.
 | Routed device through bacnet-stack-router | ✅ | ✅ | ⚠ | — | ✅ | Who-Is-Router-To-Network, `ResolveTarget`, routed read, global Who-Is; an I-Am carrying both DNET and SNET/SADR from the bacnet-stack device. BACnet4J serves routed requests but does not hear the routed global Who-Is (a subnet broadcast) |
 | Foreign-device registration with the peer as BBMD | ✅ | ✅ | ✅ | — | — | |
 | Read-BDT, Read-FDT, Delete-FDT entry | ✅ | ✅ | ✅ | — | — | |
-| Write-BDT | ⚠ | ⚠ | ✅ | — | — | bacnet-stack and BACpypes3 answer NAK, which is asserted |
+| Write-BDT (legacy) | ✅ NAK | ✅ NAK | ✅ write | — | — | bacnet-stack and BACpypes3 refuse it with a NAK, as 135-2024 asks for (J.4.4.2): no deviation. BACnet4J carries it out, as earlier revisions have it |
 
 An empty cell means the scenario is not run against that peer.
 
@@ -561,7 +561,7 @@ BACpypes3 is weaker evidence than agreement with an unrelated stack.
 | ReinitializeDevice; messaging services | A |
 | CreateObject, DeleteObject, event, alarm and enrollment summaries | ✅ Reject unrecognized-service |
 | Read-BDT, Read-FDT, Delete-FDT, FD registration, segmented answer as BBMD | ✅ |
-| FDT remaining time; Write-BDT; Delete-FDT of an absent entry | ⚠ TTL + 5 (clause J.5.2.3: + 30); NAK 0x0010; NAK 0x0050 |
+| FDT remaining time; Write-BDT; Delete-FDT of an absent entry | ⚠ TTL + 5 (clause J.5.2.3: + 30); NAK 0x0010 (as J.4.4.2 asks for); NAK 0x0050 |
 
 **Oversized segments (peer behaviour):** BACpypes fills each segment of a
 ComplexACK with Max-APDU-accepted octets of service data and puts the
