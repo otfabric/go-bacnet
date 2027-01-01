@@ -9,6 +9,13 @@ Requires **Go 1.26+**. A minor release that corrects where a server sends alarms
 
 Not tested with a live physical device; not BTL listed.
 
+### Before you update
+
+- **Alarm delivery changes for recipients behind a BBMD.** The server sends such a device its event notifications only once the device has answered a ReadProperty. Notifications before that are not sent and not repeated later, and a device that never answers gets none: give it in the `Recipient_List` by its address. Allow these requests in firewalls. False I-Am messages that keep coming can prevent the check.
+- **Forwarded addresses are not authenticated.** The client sends requests for a device beyond a BBMD, writes included, to the address that the forwarded message names, without asking there first. Whoever can send the client a datagram can name another node. Give the `Target` yourself, or decide with `client.WithAuthorizer` which messages count, where that matters ([SECURITY.md](SECURITY.md)).
+- **NAT.** A client no longer reaches a router that is the BBMD itself when that names an address the client cannot reach and the datagram came from an address of the same kind, as with NAT between two private networks. Give the `Target` with the BBMD's address as `Endpoint` ([LIMITATIONS.md](LIMITATIONS.md)). NAT between a private and a public network works as before.
+- **The risk of a broadcast loop through a BBMD remains.** The limit on repeated broadcasts bounds it, but a loop with slow turns can go on. The new check is off by default, misses loops, suspects legitimate registrations and ends none ([SECURITY.md](SECURITY.md)).
+
 ### Added
 
 - `bbmd.Config.CheckRegistrations`, **off by default**: the BBMD asks each node that registers as a foreign device for its Broadcast Distribution Table, and reports `bbmd.FactLoopSuspected` to `Config.Observe` when the registration may lead back to a BBMD, so that broadcasts could go round. **A report is a heuristic suspicion, not a confirmed loop**: legitimate registrations can be reported and loops missed, and the answers are not authenticated. It ends no registration, and the limit on repeated broadcasts works as before with or without it. The risk of a loop with slow turns that SECURITY.md names therefore remains, and is accepted; the report lets an operator find and end one. [docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md#suspected-loops) says what to check before ending a registration.
@@ -32,7 +39,7 @@ Not tested with a live physical device; not BTL listed.
 ### Tests
 
 - `client/forwarded_path_test.go`: requests, routes and capabilities for devices behind a BBMD, and behind a router beyond it.
-- `server/forwarded_internal_test.go`: the corrections, false claims, their order and bounds. `interop/forwarded_recipient_test.go`: devices of bacnet-stack, BACpypes3, BACnet4J, legacy BACpypes and bacnet-js answer the question and get the notification; the test takes the place of the BBMD and writes the I-Am. It fails at v0.29.0.
+- `server/forwarded_internal_test.go`: the corrections, false claims, their order and bounds. `interop/forwarded_recipient_test.go`: devices of bacnet-stack, BACpypes3, BACnet4J, legacy BACpypes and bacnet-js answer the question and are sent the notification; the test takes the place of the BBMD and writes the I-Am. It fails at v0.29.0.
 - `interop/bbmd_loop_test.go`: the check and the limit on repeated broadcasts with BBMDs of bacnet-stack, BACnet4J, legacy BACpypes and BACpypes3; the further address of the peer is simulated. `bbmd/check_test.go`: false, forged, late and missing answers.
 
 ---
