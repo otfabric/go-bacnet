@@ -26,6 +26,23 @@ the I-Am, I-Have, notifications and Who-Am-I it would record or deliver,
 and the network layer messages that would change its router table
 ([API.md](API.md#requests-from-devices)).
 
+Where a discovered device or router is reached is what such messages say. A
+message that a BBMD forwarded names its original source in its content, and the
+client uses that address as it is, without asking there first: for a device on
+the BBMD's subnet, and for a router beyond the BBMD. So whoever can send the
+client a datagram can direct the requests for a discovered device, writes
+included, to another node, as one who forges a source address can without a
+BBMD. Where that matters, give the `Target` of a device yourself, or decide
+with `client.WithAuthorizer` which of these messages count. The same messages
+say how large a request a device takes, unless it said so from its own address
+(`Target.MaxAPDU` overrides it), and whether it takes segments; and they can
+mark a route busy or rejected, or displace it from the route cache. (The server asks
+the device first, see below: nobody looks at where its notifications go.) One
+exception: a router that names an address of limited reach (private or shared
+by a provider, link-local, loopback) while the datagram came from an address of
+another kind is taken to be the BBMD itself behind a NAT router, and is reached
+where the datagram came from.
+
 What the client sends is the application's to restrict in one place:
 `client.WithAllowedConfirmedServices` and
 `client.WithAllowedUnconfirmedServices` list the services it may send, on

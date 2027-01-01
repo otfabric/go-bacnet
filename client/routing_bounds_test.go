@@ -47,7 +47,7 @@ func TestRouterCacheStateChangeOfUnknownNetworks(t *testing.T) {
 			if n := len(r.byNet); n != 0 {
 				t.Fatalf("%d networks held without a route", n)
 			}
-			r.upsertLearned(7, hop, bip.Endpoint{}, now)
+			r.upsertLearned(7, hop, now)
 			tc.mark(r, networkRange(1, 1000))
 			if n := len(r.byNet); n != 1 {
 				t.Fatalf("%d networks held for one route", n)
@@ -68,12 +68,12 @@ func TestRouterCacheMaintenanceIndependentOfSize(t *testing.T) {
 	r := newRouterCache()
 	r.markBusy(networkRange(1, 4000), hop, now)
 	for _, network := range networkRange(1, r.maxGlobal) {
-		r.upsertLearned(network, hop, bip.Endpoint{}, now)
+		r.upsertLearned(network, hop, now)
 	}
 	const extra = 2000
 	r.maintSteps = 0
 	for _, network := range networkRange(10000, extra) {
-		r.upsertLearned(network, hop, bip.Endpoint{}, now)
+		r.upsertLearned(network, hop, now)
 	}
 	if per := float64(r.maintSteps) / extra; per > 2 {
 		t.Errorf("%.1f entries examined per announced network, want <= 2", per)
@@ -100,7 +100,7 @@ func TestRouterCacheEvictionOrder(t *testing.T) {
 	r := newRouterCache()
 	r.maxGlobal, r.maxPerNet = 4, 2
 	hops := []bip.Endpoint{boundsRouter(1), boundsRouter(2), boundsRouter(3)}
-	learn := func(network uint16, hop bip.Endpoint) { r.upsertLearned(network, hop, bip.Endpoint{}, tick()) }
+	learn := func(network uint16, hop bip.Endpoint) { r.upsertLearned(network, hop, tick()) }
 	held := func() map[uint16]int {
 		out := map[uint16]int{}
 		for network := range r.byNet {
