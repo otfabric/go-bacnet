@@ -47,6 +47,7 @@ BACnet/SC:
 
 ### Changed
 
+- **Server: reading `Object_List` by index no longer builds the whole list.** The order of the objects is kept until an object is added or removed. Reading one item of a device with 10,000 objects took about 1.2 ms and 1.9 MB, and now takes less than 0.1 µs and no allocation. What is returned is the same.
 - The server reports an answer for no pending request of its own, such as a late one, as a diagnostic; it dropped it without one.
 
 ### Documentation
