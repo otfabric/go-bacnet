@@ -569,6 +569,9 @@ type Device struct {
 
 	// the name each object is registered under
 
+	// list is the order of Object_List, nil until it is asked for after a
+	// change of the table; replaced, never changed in place.
+
 	// replaced, never changed in place
 
 }
@@ -693,6 +696,14 @@ Observe registers fn for every change of every object, the Device included, unti
 fn runs on a goroutine of its own, one change at a time, in the order the changes were made. The goroutine that made a change queues it without waiting, so fn may block, read and write any object, the one that changed included, and close the server; by the time it runs, the object may have changed again. While fn is slower than the changes, its queue fills (ChangeQueue), and a change that does not fit is dropped and counted (ChangesDropped): fn then reads the objects it follows again. Functions registered apart have a queue and a goroutine each and may run at the same time. A fn that panics or calls runtime.Goexit loses that change only; the server that serves the Device reports it as a callback diagnostic.
 
 cancel does not wait, and drops what is queued: after it at most one more change reaches fn, one whose delivery had begun, also when fn itself had not been entered yet. The server's Close does not end the delivery, which belongs to the Device.
+
+#### func (Device) ReadProperty
+
+```go
+func (d *Device) ReadProperty(ctx context.Context, ref bacnet.PropertyReference) (bacnet.ApplicationValue, error)
+```
+
+ReadProperty implements Object. One item of Object\_List, or its length, is read without building the others.
 
 #### func (Device) RegisterFactory
 
