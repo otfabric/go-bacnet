@@ -134,7 +134,8 @@ const (
 	FactRegistrationRefused
 	// FactDeleted: a registration ended before its time. From is the node
 	// whose Delete-Foreign-Device-Table-Entry removed it, or the zero
-	// Endpoint for DeleteForeignDevice.
+	// Endpoint for DeleteForeignDevice and for a registration Configure
+	// ended.
 	FactDeleted
 	// FactExpired: a registration ended at its Time-to-Live plus the
 	// grace period. It is reported when the BBMD next reads its FDT (a
@@ -182,7 +183,7 @@ type Fact struct {
 
 // Reasons of a refusal (Fact.Err).
 var (
-	ErrRegistrationsRejected = errors.New("bbmd: registrations rejected (RejectRegistrations)")
+	ErrRegistrationsRejected = errors.New("bbmd: registrations rejected (RejectRegistrations or Configure)")
 	// ErrPeerRegistration: the address is that of a BDT peer or of the
 	// BBMD itself, or a broadcast address that reaches one of them.
 	ErrPeerRegistration   = errors.New("bbmd: a BDT peer, the BBMD itself or a broadcast address that reaches one of them cannot register")

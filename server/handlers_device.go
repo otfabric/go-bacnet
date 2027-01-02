@@ -138,6 +138,9 @@ func (s *Server) reinitializeDevice(ctx context.Context, req *apdu.ConfirmedRequ
 				}
 			}
 			for _, a := range activate {
+				if err := ctx.Err(); err != nil {
+					return err // the request was given up
+				}
 				if err := a.ActivateChanges(ctx); err != nil {
 					return err
 				}

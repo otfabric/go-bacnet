@@ -168,3 +168,26 @@ func TestReinitializeDeviceActivates(t *testing.T) {
 	a.fail.Store(true)
 	remoteError(t, send(service.ReinitializedActivateChanges), bacnet.ErrorClassProperty, bacnet.ErrorCodeInvalidConfigurationData)
 }
+
+// A hook that accepts after the request was given up activates nothing.
+func TestReinitializeDeviceLateHookActivatesNothing(t *testing.T) {
+	s := startServer(t, server.WithTransactionOptions(100*time.Millisecond, 0, time.Second), server.WithHooks(server.Hooks{
+		Reinitialize: func(ctx context.Context, _ service.ReinitializedStateOfDevice) error { <-ctx.Done(); return nil },
+	}))
+	a := &activator{Base: object.NewBase(bacnet.ObjectIdentifier{Type: 200, Instance: 1}, "A")}
+	if err := s.Device().Add(a); err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.New(client.WithLocalAddr("127.0.0.1:0"), client.WithDeviceManagementEnabled(client.DeviceManagementConfirm), client.WithTransactionOptions(300*time.Millisecond, 0, time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.ReinitializeDevice(ctxT(t), serverTarget(s), service.ReinitializeDeviceRequest{State: service.ReinitializedActivateChanges}); err == nil {
+		t.Fatal("acknowledged")
+	}
+	_ = s.Close() // waits for the worker
+	if n := a.calls.Load(); n != 0 {
+		t.Fatalf("%d activations", n)
+	}
+}

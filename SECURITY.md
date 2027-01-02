@@ -111,9 +111,13 @@ otherwise. Its access control:
   default although 135-2024 has a BBMD's table writable (12.56.38), whoever may
   write the object decides where the broadcasts of the network are sent, up to
   `MaxBDTEntries` (default 128) copies of each. BACnet/IP authenticates nobody
-  and a source address can be forged: set `WithPassword`, which then guards the
-  activation but travels in clear text, restrict the writes with an
-  `Authorizer`, and keep the port away from networks you do not trust. The
+  and a source address can be forged: restrict the writes with an `Authorizer`
+  and keep the port away from networks you do not trust. **`WithPassword` is not
+  enough.** It guards the activation only, and travels in clear text. A table
+  that anybody wrote waits until somebody with the password sends
+  ACTIVATE_CHANGES or WARMSTART, for whatever reason, and then it is in use. Read
+  the table before you send either, and drop an unexpected one with
+  `NetworkPort.DiscardChanges`. The
   object shows both tables to whoever may read it, as Read-BDT and Read-FDT do;
   refuse the reads of both ways if that matters. Foreign-device registration
   is accepted from any address unless `RejectRegistrations` is set, except

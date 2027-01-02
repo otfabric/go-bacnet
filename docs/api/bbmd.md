@@ -26,7 +26,7 @@ GracePeriod is added to a foreign device's Time-to-Live (Annex J.5.2.3).
 
 ```go
 var (
-	ErrRegistrationsRejected = errors.New("bbmd: registrations rejected (RejectRegistrations)")
+	ErrRegistrationsRejected = errors.New("bbmd: registrations rejected (RejectRegistrations or Configure)")
 	// ErrPeerRegistration: the address is that of a BDT peer or of the
 	// BBMD itself, or a broadcast address that reaches one of them.
 	ErrPeerRegistration   = errors.New("bbmd: a BDT peer, the BBMD itself or a broadcast address that reaches one of them cannot register")
@@ -97,7 +97,7 @@ BDT returns the Broadcast Distribution Table.
 func (b *BBMD) Configure(bdt []bvlc.BDTEntry, acceptRegistrations bool) error
 ```
 
-Configure replaces the Broadcast Distribution Table and sets whether foreign devices may register, as one change, or returns an error that matches ErrInvalidConfig and changes nothing. Registrations made before stay until they expire, except those of an address that reaches a BBMD of the new table, which gets the broadcasts as a peer. The table is kept in memory only.
+Configure replaces the Broadcast Distribution Table and sets whether foreign devices may register, as one change, or returns an error that matches ErrInvalidConfig and changes nothing. Registrations made before stay until they expire, except those of an address that reaches a BBMD of the new table: they end, as such an address could not register, and the next message to the BBMD reports them (FactDeleted). With Config.CheckRegistrations a registration made while the table had no other BBMD is checked when it is renewed. For up to 10 seconds, a broadcast that came by a BBMD of the old table and comes again by one of the new table is not sent to the foreign devices again. The table is kept in memory only.
 
 #### func (BBMD) DeleteForeignDevice
 
@@ -237,7 +237,8 @@ const (
 	FactRegistrationRefused
 	// FactDeleted: a registration ended before its time. From is the node
 	// whose Delete-Foreign-Device-Table-Entry removed it, or the zero
-	// Endpoint for DeleteForeignDevice.
+	// Endpoint for DeleteForeignDevice and for a registration Configure
+	// ended.
 	FactDeleted
 	// FactExpired: a registration ended at its Time-to-Live plus the
 	// grace period. It is reported when the BBMD next reads its FDT (a
@@ -293,10 +294,10 @@ BDT returns the Broadcast Distribution Table.
 #### func (Port) Configure
 
 ```go
-func (p Port) Configure(bdt []bacnet.BDTEntry, acceptRegistrations bool) error
+func (p Port) Configure(_ context.Context, bdt []bacnet.BDTEntry, acceptRegistrations bool) error
 ```
 
-Configure is BBMD.Configure. It resolves no host names: an entry with one is an error.
+Configure is BBMD.Configure, and does not wait. It resolves no host names: an entry with one is an error.
 
 #### func (Port) FDT
 
@@ -304,4 +305,4 @@ Configure is BBMD.Configure. It resolves no host names: an entry with one is an 
 func (p Port) FDT() []bacnet.FDTEntry
 ```
 
-FDT returns the Foreign Device Table.
+FDT returns the Foreign Device Table. Unlike BBMD.FDT it does not call Observe: any client that may read the object causes it, and the next message to the BBMD reports the registrations found expired.

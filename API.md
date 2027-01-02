@@ -1020,7 +1020,11 @@ np, err := object.NewNetworkPort(object.NetworkPortConfig{
 With `WritableBBMD` clients change the table and the acceptance of registrations
 as 135-2024 has it: write, then ReinitializeDevice with ACTIVATE_CHANGES. The new
 table is in memory only. To keep it over a restart, pass a `PortBBMD` of your own
-whose `Configure` stores it after `Port().Configure` accepted it.
+that embeds `Port()` and whose `Configure` also stores it. `Configure` applies
+all or nothing: when storing fails, configure the table that was in use before
+again and return the error. `NetworkPort.DiscardChanges` drops what is written
+and not active. A table that the application gives to `BBMD.Configure` does not
+end a pending change.
 Register-Foreign-Device is refused with `ErrPeerRegistration` from a BDT
 peer, the BBMD itself, or a broadcast address that reaches one of them, as
 far as the masks of the BDT tell it. It is also refused from a multicast

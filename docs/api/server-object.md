@@ -1028,7 +1028,7 @@ ListModifier is implemented by objects with list properties that AddListElement 
 type NetworkPort struct {
 	*Base
 
-	// one activation at a time
+	// holds one value: one activation at a time
 
 	// nil: no changes pending
 
@@ -1051,7 +1051,15 @@ NewNetworkPort returns a Network Port object.
 func (np *NetworkPort) ActivateChanges(ctx context.Context) error
 ```
 
-ActivateChanges implements ChangesActivator: it gives the pending changes to the BBMD. They stay pending when it refuses them, and so does a change written meanwhile.
+ActivateChanges implements ChangesActivator: it gives the pending changes to the BBMD, with what is in use for a property that was not written. They stay pending when it refuses them, and so does a change written meanwhile. It waits for an activation in progress until ctx ends.
+
+#### func (NetworkPort) DiscardChanges
+
+```go
+func (np *NetworkPort) DiscardChanges() bool
+```
+
+DiscardChanges drops the pending changes, so that the properties read what is in use again, and reports whether there were any. Changes an activation in progress took already are not undone.
 
 ### type NetworkPortConfig
 
@@ -1080,9 +1088,9 @@ type NetworkPortConfig struct {
 	// BBMD_Accept_FD_Registrations. Clause 12.56.38 and 12.56.39 require
 	// them writable on a BBMD; they are read-only unless this is set,
 	// because whoever writes them decides where the broadcasts of the
-	// network are sent. BACnet/IP authenticates nobody: set a password
-	// (server.WithPassword), without which a change is not activated, and
-	// an authorizer.
+	// network are sent. BACnet/IP authenticates nobody: restrict the writes
+	// with an authorizer. A password (server.WithPassword) guards only the
+	// activation, and whoever has it activates what anybody wrote.
 	WritableBBMD bool
 	// MaxBDTEntries bounds the table a client writes (default 128).
 	MaxBDTEntries int
@@ -1436,8 +1444,9 @@ type PortBBMD interface {
 	AcceptsRegistrations() bool
 	// Configure replaces the Broadcast Distribution Table and sets whether
 	// foreign devices may register, both or, when it returns an error,
-	// neither.
-	Configure(bdt []bacnet.BDTEntry, acceptRegistrations bool) error
+	// neither. ctx ends with the request that activates the change: after
+	// that its answer no longer reaches the client.
+	Configure(ctx context.Context, bdt []bacnet.BDTEntry, acceptRegistrations bool) error
 }
 ```
 

@@ -3,6 +3,7 @@
 package bbmd
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 
@@ -15,8 +16,12 @@ import (
 // foreign devices may register, as one change, or returns an error that
 // matches ErrInvalidConfig and changes nothing. Registrations made before
 // stay until they expire, except those of an address that reaches a BBMD of
-// the new table, which gets the broadcasts as a peer. The table is kept in
-// memory only.
+// the new table: they end, as such an address could not register, and the
+// next message to the BBMD reports them (FactDeleted). With
+// Config.CheckRegistrations a registration made while the table had no other
+// BBMD is checked when it is renewed. For up to 10 seconds, a broadcast that
+// came by a BBMD of the old table and comes again by one of the new table is
+// not sent to the foreign devices again. The table is kept in memory only.
 func (b *BBMD) Configure(bdt []bvlc.BDTEntry, acceptRegistrations bool) error {
 	if err := checkBDT(bdt); err != nil {
 		return err
@@ -25,6 +30,14 @@ func (b *BBMD) Configure(bdt []bvlc.BDTEntry, acceptRegistrations bool) error {
 	defer b.mu.Unlock()
 	b.bdt = append([]bvlc.BDTEntry(nil), bdt...)
 	b.reject = !acceptRegistrations
+	for ep := range b.fdt {
+		if b.reachesPeerLocked(ep) {
+			delete(b.fdt, ep)
+			if b.observe != nil {
+				b.gone = append(b.gone, Fact{Kind: FactDeleted, Entry: ep})
+			}
+		}
+	}
 	return nil
 }
 
@@ -61,10 +74,15 @@ func (p Port) BDT() []bacnet.BDTEntry {
 	return out
 }
 
-// FDT returns the Foreign Device Table.
+// FDT returns the Foreign Device Table. Unlike BBMD.FDT it does not call
+// Observe: any client that may read the object causes it, and the next message
+// to the BBMD reports the registrations found expired.
 func (p Port) FDT() []bacnet.FDTEntry {
+	p.b.mu.Lock()
+	table := p.b.fdtLocked(p.b.now())
+	p.b.mu.Unlock()
 	var out []bacnet.FDTEntry
-	for _, e := range p.b.FDT() {
+	for _, e := range table {
 		out = append(out, bacnet.FDTEntry{IP: e.Address.Addr.Addr().As4(), Port: e.Address.Addr.Port(), TTL: e.TTL, Remaining: e.Remaining})
 	}
 	return out
@@ -73,9 +91,9 @@ func (p Port) FDT() []bacnet.FDTEntry {
 // AcceptsRegistrations reports whether foreign devices may register.
 func (p Port) AcceptsRegistrations() bool { return p.b.AcceptsRegistrations() }
 
-// Configure is BBMD.Configure. It resolves no host names: an entry with one
-// is an error.
-func (p Port) Configure(bdt []bacnet.BDTEntry, acceptRegistrations bool) error {
+// Configure is BBMD.Configure, and does not wait. It resolves no host names:
+// an entry with one is an error.
+func (p Port) Configure(_ context.Context, bdt []bacnet.BDTEntry, acceptRegistrations bool) error {
 	out := make([]bvlc.BDTEntry, len(bdt))
 	for i, e := range bdt {
 		if e.BBMD.None || e.BBMD.Name != "" {

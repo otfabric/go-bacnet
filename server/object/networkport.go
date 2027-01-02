@@ -34,8 +34,9 @@ type PortBBMD interface {
 	AcceptsRegistrations() bool
 	// Configure replaces the Broadcast Distribution Table and sets whether
 	// foreign devices may register, both or, when it returns an error,
-	// neither.
-	Configure(bdt []bacnet.BDTEntry, acceptRegistrations bool) error
+	// neither. ctx ends with the request that activates the change: after
+	// that its answer no longer reaches the client.
+	Configure(ctx context.Context, bdt []bacnet.BDTEntry, acceptRegistrations bool) error
 }
 
 // NetworkPortConfig configures a Network Port object.
@@ -63,9 +64,9 @@ type NetworkPortConfig struct {
 	// BBMD_Accept_FD_Registrations. Clause 12.56.38 and 12.56.39 require
 	// them writable on a BBMD; they are read-only unless this is set,
 	// because whoever writes them decides where the broadcasts of the
-	// network are sent. BACnet/IP authenticates nobody: set a password
-	// (server.WithPassword), without which a change is not activated, and
-	// an authorizer.
+	// network are sent. BACnet/IP authenticates nobody: restrict the writes
+	// with an authorizer. A password (server.WithPassword) guards only the
+	// activation, and whoever has it activates what anybody wrote.
 	WritableBBMD bool
 	// MaxBDTEntries bounds the table a client writes (default 128).
 	MaxBDTEntries int
@@ -83,17 +84,17 @@ type NetworkPort struct {
 	bbmd PortBBMD
 	max  int
 
-	activating sync.Mutex // one activation at a time
+	activating chan struct{} // holds one value: one activation at a time
 
 	pmu     sync.Mutex
 	pending *portChanges // nil: no changes pending
 }
 
-// portChanges are the values written and not active. A value is replaced
-// and never changed.
+// portChanges are the values written and not active, nil for a property that
+// was not written. A portChanges is replaced and never changed.
 type portChanges struct {
-	bdt    []bacnet.BDTEntry
-	accept bool
+	bdt    *[]bacnet.BDTEntry
+	accept *bool
 }
 
 // NewNetworkPort returns a Network Port object.
@@ -124,7 +125,7 @@ func NewNetworkPort(cfg NetworkPortConfig) (*NetworkPort, error) {
 	}
 	np := &NetworkPort{
 		Base: NewBase(bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeNetworkPort, Instance: cfg.Instance}, cfg.Name),
-		bbmd: cfg.BBMD, max: cfg.MaxBDTEntries,
+		bbmd: cfg.BBMD, max: cfg.MaxBDTEntries, activating: make(chan struct{}, 1),
 	}
 	quality := networkQualityConfigured
 	if cfg.NetworkNumber == 0 {
@@ -190,18 +191,19 @@ func contiguous(m [4]byte) bool {
 	return inv&(inv+1) == 0
 }
 
+// changes returns the pending changes, nil when there are none.
 func (np *NetworkPort) changes() *portChanges {
 	np.pmu.Lock()
 	defer np.pmu.Unlock()
 	return np.pending
 }
 
-// bdt is BBMD_Broadcast_Distribution_Table: the last value written while
-// changes are pending, the table in use otherwise (clause 12.56.38).
+// bdt is BBMD_Broadcast_Distribution_Table: the last value written while it
+// is pending, the table in use otherwise (clause 12.56.38).
 func (np *NetworkPort) bdt() bacnet.ApplicationValue {
 	table := []bacnet.BDTEntry(nil)
-	if c := np.changes(); c != nil {
-		table = c.bdt
+	if c := np.changes(); c != nil && c.bdt != nil {
+		table = *c.bdt
 	} else {
 		table = np.bbmd.BDT()
 	}
@@ -213,8 +215,8 @@ func (np *NetworkPort) bdt() bacnet.ApplicationValue {
 }
 
 func (np *NetworkPort) accept() bacnet.ApplicationValue {
-	if c := np.changes(); c != nil {
-		return bacnet.BoolValue(c.accept)
+	if c := np.changes(); c != nil && c.accept != nil {
+		return bacnet.BoolValue(*c.accept)
 	}
 	return bacnet.BoolValue(np.bbmd.AcceptsRegistrations())
 }
@@ -240,7 +242,7 @@ func (np *NetworkPort) writeBDT(w Write) ([]bacnet.PropertyIdentifier, error) {
 			return nil, ErrValueOutOfRange
 		}
 	}
-	np.change(func(c *portChanges) { c.bdt = table })
+	np.change(func(c *portChanges) { c.bdt = &table })
 	return []bacnet.PropertyIdentifier{w.Property.Identifier, bacnet.PropertyChangesPending}, nil
 }
 
@@ -251,31 +253,33 @@ func (np *NetworkPort) writeAccept(w Write) ([]bacnet.PropertyIdentifier, error)
 	if w.Value.Kind != bacnet.ValueBoolean {
 		return nil, ErrInvalidDataType
 	}
-	np.change(func(c *portChanges) { c.accept = w.Value.Boolean })
+	np.change(func(c *portChanges) { c.accept = &w.Value.Boolean })
 	return []bacnet.PropertyIdentifier{w.Property.Identifier, bacnet.PropertyChangesPending}, nil
 }
 
-// change adds one change to the pending ones, which start from what is in
-// use. Base runs one write at a time.
+// change adds one change to the pending ones.
 func (np *NetworkPort) change(fn func(*portChanges)) {
+	np.pmu.Lock()
+	defer np.pmu.Unlock()
 	next := portChanges{}
-	if c := np.changes(); c != nil {
-		next = *c
-	} else {
-		next = portChanges{bdt: np.bbmd.BDT(), accept: np.bbmd.AcceptsRegistrations()}
+	if np.pending != nil {
+		next = *np.pending
 	}
 	fn(&next)
-	np.pmu.Lock()
 	np.pending = &next
-	np.pmu.Unlock()
 }
 
 // ActivateChanges implements ChangesActivator: it gives the pending changes
-// to the BBMD. They stay pending when it refuses them, and so does a change
-// written meanwhile.
+// to the BBMD, with what is in use for a property that was not written. They
+// stay pending when it refuses them, and so does a change written meanwhile.
+// It waits for an activation in progress until ctx ends.
 func (np *NetworkPort) ActivateChanges(ctx context.Context) error {
-	np.activating.Lock()
-	defer np.activating.Unlock()
+	select {
+	case np.activating <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-np.activating }()
 	c := np.changes()
 	if c == nil {
 		return nil
@@ -283,7 +287,19 @@ func (np *NetworkPort) ActivateChanges(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := np.bbmd.Configure(append([]bacnet.BDTEntry(nil), c.bdt...), c.accept); err != nil {
+	var table []bacnet.BDTEntry
+	if c.bdt != nil {
+		table = append(table, *c.bdt...)
+	} else {
+		table = np.bbmd.BDT()
+	}
+	accept := false
+	if c.accept != nil {
+		accept = *c.accept
+	} else {
+		accept = np.bbmd.AcceptsRegistrations()
+	}
+	if err := np.bbmd.Configure(ctx, table, accept); err != nil {
 		return err
 	}
 	np.pmu.Lock()
@@ -296,6 +312,22 @@ func (np *NetworkPort) ActivateChanges(ctx context.Context) error {
 		np.Update(func() []bacnet.PropertyIdentifier { return []bacnet.PropertyIdentifier{bacnet.PropertyChangesPending} })
 	}
 	return nil
+}
+
+// DiscardChanges drops the pending changes, so that the properties read what
+// is in use again, and reports whether there were any. Changes an activation
+// in progress took already are not undone.
+func (np *NetworkPort) DiscardChanges() bool {
+	np.pmu.Lock()
+	had := np.pending != nil
+	np.pending = nil
+	np.pmu.Unlock()
+	if had {
+		np.Update(func() []bacnet.PropertyIdentifier {
+			return []bacnet.PropertyIdentifier{bacnet.PropertyChangesPending, bacnet.PropertyBBMDBroadcastDistributionTable, bacnet.PropertyBBMDAcceptFDRegistrations}
+		})
+	}
+	return had
 }
 
 // ChangesActivator is implemented by objects whose written configuration

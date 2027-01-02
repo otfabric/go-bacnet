@@ -7,6 +7,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-bacnet"
 	"github.com/otfabric/go-bacnet/bvlc"
@@ -32,7 +33,7 @@ func TestPortConfigure(t *testing.T) {
 		"none": {BBMD: bacnet.HostNPort{None: true}, Mask: ones},
 		"mask": {BBMD: one[0].BBMD, Mask: bvlc.IPv4Mask{0, 255, 0, 0}},
 	} {
-		if err := p.Configure(append(one[:2:2], e), false); !errors.Is(err, ErrInvalidConfig) {
+		if err := p.Configure(context.Background(), append(one[:2:2], e), false); !errors.Is(err, ErrInvalidConfig) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -42,7 +43,7 @@ func TestPortConfigure(t *testing.T) {
 
 	// Without the third entry a broadcast goes to the second and to the
 	// foreign device registered before; no other may register.
-	if err := p.Configure(one, false); err != nil {
+	if err := p.Configure(context.Background(), one, false); err != nil {
 		t.Fatal(err)
 	}
 	b.LocalBroadcast(context.Background(), whoIs, rec.send)
@@ -52,5 +53,43 @@ func TestPortConfigure(t *testing.T) {
 	}
 	if err := b.admit(local, 60); !errors.Is(err, ErrRegistrationsRejected) {
 		t.Fatalf("registration: %v", err)
+	}
+}
+
+// Reading the table through the object, which any client can do, does not run
+// Observe: the next message reports what expired. A registration that became
+// one of a peer with a new table ends, and is reported the same way.
+func TestPortLeavesFactsToTheNextMessage(t *testing.T) {
+	var log factLog
+	b, rec, clk := observed(t, log.observe, false)
+	p := b.Port()
+	register := func() {
+		b.HandleBVLC(context.Background(), bvlc.Message{Function: bvlc.FunctionRegisterForeignDevice, TTL: 10}, fd, rec.send)
+	}
+	read := func() {
+		b.HandleBVLC(context.Background(), bvlc.Message{Function: bvlc.FunctionReadForeignDeviceTable}, local, rec.send)
+	}
+	register()
+	log.take()
+	clk.t = clk.t.Add(time.Minute)
+	if got := p.FDT(); len(got) != 0 || len(log.take()) != 0 {
+		t.Fatalf("foreign devices %+v, or Observe was called", got)
+	}
+	read()
+	if f := log.take(); len(f) != 1 || f[0].Kind != FactExpired || f[0].Entry != fd {
+		t.Fatalf("facts %+v", f)
+	}
+
+	register()
+	log.take()
+	if err := b.Configure([]bvlc.BDTEntry{{Endpoint: self, Mask: ones}, {Endpoint: fd, Mask: ones}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.FDT(); len(got) != 0 || len(log.take()) != 0 {
+		t.Fatalf("a peer is a foreign device: %+v, or Observe was called", got)
+	}
+	read()
+	if f := log.take(); len(f) != 1 || f[0].Kind != FactDeleted || f[0].Entry != fd || f[0].From.IsValid() {
+		t.Fatalf("facts %+v", f)
 	}
 }

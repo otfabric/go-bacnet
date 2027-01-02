@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-bacnet"
 )
@@ -25,7 +26,7 @@ func (f *fakeBBMD) FDT() []bacnet.FDTEntry {
 	return []bacnet.FDTEntry{{IP: [4]byte{10, 0, 0, 9}, Port: 47808, TTL: 60, Remaining: 90}}
 }
 func (f *fakeBBMD) AcceptsRegistrations() bool { return f.accept }
-func (f *fakeBBMD) Configure(bdt []bacnet.BDTEntry, accept bool) error {
+func (f *fakeBBMD) Configure(_ context.Context, bdt []bacnet.BDTEntry, accept bool) error {
 	f.calls++
 	if f.during != nil {
 		f.during()
@@ -297,4 +298,62 @@ func TestNetworkPortRefusedWrites(t *testing.T) {
 		}
 	}
 	p.want(false, bdtOf(1), true)
+}
+
+// A change of one property leaves the other as the application has it, also
+// when it changed after the write.
+func TestNetworkPortKeepsTheOtherProperty(t *testing.T) {
+	p := newPortTest(t, true)
+	if err := p.write(prop(bacnet.PropertyBBMDAcceptFDRegistrations), bacnet.BoolValue(false)); err != nil {
+		t.Fatal(err)
+	}
+	p.f.bdt = bdtOf(1, 2)
+	p.want(true, bdtOf(1, 2), false)
+	if err := p.np.ActivateChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p.want(false, bdtOf(1, 2), false)
+	if err := p.writeBDT(bdtOf(3)); err != nil {
+		t.Fatal(err)
+	}
+	p.f.accept = true
+	if err := p.np.ActivateChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p.want(false, bdtOf(3), true)
+}
+
+func TestNetworkPortDiscardChanges(t *testing.T) {
+	p := newPortTest(t, true)
+	if p.np.DiscardChanges() {
+		t.Fatal("nothing was pending")
+	}
+	if err := p.writeBDT(bdtOf(2)); err != nil {
+		t.Fatal(err)
+	}
+	if !p.np.DiscardChanges() {
+		t.Fatal("a change was pending")
+	}
+	p.want(false, bdtOf(1), true)
+	if err := p.np.ActivateChanges(context.Background()); err != nil || p.f.calls != 0 {
+		t.Fatalf("%v, %d calls", err, p.f.calls)
+	}
+}
+
+// An activation that hangs holds the next one only until its context ends.
+func TestNetworkPortActivationWaitIsBounded(t *testing.T) {
+	p := newPortTest(t, true)
+	if err := p.writeBDT(bdtOf(2)); err != nil {
+		t.Fatal(err)
+	}
+	p.f.during = func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+		defer cancel()
+		if err := p.np.ActivateChanges(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("second activation: %v", err)
+		}
+	}
+	if err := p.np.ActivateChanges(context.Background()); err != nil || p.f.calls != 1 {
+		t.Fatalf("%v, %d calls", err, p.f.calls)
+	}
 }
