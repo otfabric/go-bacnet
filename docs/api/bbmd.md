@@ -26,7 +26,7 @@ GracePeriod is added to a foreign device's Time-to-Live (Annex J.5.2.3).
 
 ```go
 var (
-	ErrRegistrationsRejected = errors.New("bbmd: registrations rejected (RejectRegistrations)")
+	ErrRegistrationsRejected = errors.New("bbmd: registrations rejected (RejectRegistrations or Configure)")
 	// ErrPeerRegistration: the address is that of a BDT peer or of the
 	// BBMD itself, or a broadcast address that reaches one of them.
 	ErrPeerRegistration   = errors.New("bbmd: a BDT peer, the BBMD itself or a broadcast address that reaches one of them cannot register")
@@ -51,6 +51,8 @@ ErrInvalidConfig reports an unusable configuration.
 ```go
 type BBMD struct {
 
+	// no registrations
+
 	// paths ends cycles of BBMDs (path.go).
 
 	// trial finds registrations that lead back to a BBMD (check.go).
@@ -73,6 +75,14 @@ func New(cfg Config) (*BBMD, error)
 
 New returns a BBMD.
 
+#### func (BBMD) AcceptsRegistrations
+
+```go
+func (b *BBMD) AcceptsRegistrations() bool
+```
+
+AcceptsRegistrations reports whether foreign devices may register.
+
 #### func (BBMD) BDT
 
 ```go
@@ -80,6 +90,14 @@ func (b *BBMD) BDT() []bvlc.BDTEntry
 ```
 
 BDT returns the Broadcast Distribution Table.
+
+#### func (BBMD) Configure
+
+```go
+func (b *BBMD) Configure(bdt []bvlc.BDTEntry, acceptRegistrations bool) error
+```
+
+Configure replaces the Broadcast Distribution Table and sets whether foreign devices may register, as one change, or returns an error that matches ErrInvalidConfig and changes nothing. Registrations made before stay until they expire, except those of an address that reaches a BBMD of the new table: they end, as such an address could not register, and the next message to the BBMD reports them (FactDeleted). With Config.CheckRegistrations a registration made while the table had no other BBMD is checked when it is renewed. For up to 10 seconds, a broadcast that came by a BBMD of the old table and comes again by one of the new table is not sent to the foreign devices again. The table is kept in memory only.
 
 #### func (BBMD) DeleteForeignDevice
 
@@ -112,6 +130,14 @@ func (b *BBMD) LocalBroadcast(ctx context.Context, npdu []byte, send sendFunc)
 ```
 
 LocalBroadcast implements server.BBMD: a broadcast of the local device also goes to the peers and the foreign devices (Annex J.4.5).
+
+#### func (BBMD) Port
+
+```go
+func (b *BBMD) Port() Port
+```
+
+Port returns b as the BBMD function of a Network Port object.
 
 #### func (BBMD) WantsBVLC
 
@@ -206,11 +232,13 @@ const (
 	FactRegistered FactKind = iota + 1
 	// FactRegistrationRefused: Register-Foreign-Device was answered with
 	// a NAK; Err says why (ErrRegistrationsRejected, ErrPeerRegistration,
-	// ErrTableFull).
+	// ErrTableFull, or another error for a multicast or unspecified address
+	// or port 0).
 	FactRegistrationRefused
 	// FactDeleted: a registration ended before its time. From is the node
 	// whose Delete-Foreign-Device-Table-Entry removed it, or the zero
-	// Endpoint for DeleteForeignDevice.
+	// Endpoint for DeleteForeignDevice and for a registration Configure
+	// ended.
 	FactDeleted
 	// FactExpired: a registration ended at its Time-to-Live plus the
 	// grace period. It is reported when the BBMD next reads its FDT (a
@@ -236,3 +264,45 @@ const (
 	FactLoopSuspected
 )
 ```
+
+### type Port
+
+```go
+type Port struct {
+	// contains filtered or unexported fields
+}
+```
+
+Port presents a BBMD to a Network Port object (object.NetworkPortConfig.BBMD), with the tables in the types of its properties.
+
+#### func (Port) AcceptsRegistrations
+
+```go
+func (p Port) AcceptsRegistrations() bool
+```
+
+AcceptsRegistrations reports whether foreign devices may register.
+
+#### func (Port) BDT
+
+```go
+func (p Port) BDT() []bacnet.BDTEntry
+```
+
+BDT returns the Broadcast Distribution Table.
+
+#### func (Port) Configure
+
+```go
+func (p Port) Configure(_ context.Context, bdt []bacnet.BDTEntry, acceptRegistrations bool) error
+```
+
+Configure is BBMD.Configure, and does not wait. It resolves no host names: an entry with one is an error.
+
+#### func (Port) FDT
+
+```go
+func (p Port) FDT() []bacnet.FDTEntry
+```
+
+FDT returns the Foreign Device Table. Unlike BBMD.FDT it does not call Observe: any client that may read the object causes it, and the next message to the BBMD reports the registrations found expired.

@@ -285,6 +285,7 @@ func TestListenerQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = readErr(t, third)
+	a.reserve()
 	a.queue(got.(*conn))
 	_ = readErr(t, first)
 	if _, err := a.Accept(context.Background()); !errors.Is(err, ErrListenerClosed) {

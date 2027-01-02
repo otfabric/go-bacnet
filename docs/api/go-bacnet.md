@@ -727,6 +727,14 @@ func DoubleValue(f float64) ApplicationValue
 
 DoubleValue returns a Double application value.
 
+#### func EncodeBDT
+
+```go
+func EncodeBDT(entries []BDTEntry) (ApplicationValue, error)
+```
+
+EncodeBDT encodes a BBMD\_Broadcast\_Distribution\_Table. An entry without an address ("none") is refused: clause 12.56.38 does not allow it.
+
 #### func EncodeCalendarEntry
 
 ```go
@@ -766,6 +774,14 @@ func EncodeExceptionSchedule(s ExceptionSchedule) (ApplicationValue, error)
 ```
 
 EncodeExceptionSchedule encodes a BACnetExceptionSchedule (SEQUENCE OF BACnetSpecialEvent, clause 12.24.8) as a constructed value holding one constructed element per special event: its period (calendarEntry \[0] or calendarReference \[1]), listOfTimeValues \[2] and eventPriority \[3]. An event priority outside 1..16 (clause 12.24.8) is refused with ErrMalformed.
+
+#### func EncodeFDT
+
+```go
+func EncodeFDT(entries []FDTEntry) ApplicationValue
+```
+
+EncodeFDT encodes a BBMD\_Foreign\_Device\_Table.
 
 #### func EncodeHostNPort
 
@@ -862,6 +878,30 @@ func (v ApplicationValue) TagNumber() ApplicationTag
 ```
 
 TagNumber returns the application tag for primitive kinds.
+
+### type BDTEntry
+
+```go
+type BDTEntry struct {
+	BBMD HostNPort
+	Mask [4]byte
+}
+```
+
+BDTEntry is BACnetBDTEntry, an entry of the BBMD\_Broadcast\_Distribution\_Table of a Network Port object (ANSI/ASHRAE 135-2024, clause 21):
+
+	bbmd-address   [0] BACnetHostNPort
+	broadcast-mask [1] OCTET STRING (B/IP only)
+
+It differs from bvlc.BDTEntry, the entry of the BVLL messages, in that the BBMD may be given by its host name.
+
+#### func DecodeBDT
+
+```go
+func DecodeBDT(v ApplicationValue) ([]BDTEntry, error)
+```
+
+DecodeBDT decodes a BBMD\_Broadcast\_Distribution\_Table, from wire elements or from a value of EncodeBDT. An entry for B/IPv6, whose address is not of four octets or which has no mask, is an error that wraps ErrUnsupported.
 
 ### type BitString
 
@@ -1158,6 +1198,27 @@ func DecodeExceptionSchedule(v ApplicationValue) (ExceptionSchedule, error)
 ```
 
 DecodeExceptionSchedule decodes a BACnetExceptionSchedule from the flat elements ReadProperty returns (period, \[2], \[3], repeated) or from a value built by EncodeExceptionSchedule (one constructed element per event). The event priority is returned as sent, so a peer's out-of-range priority can be seen; clause 12.24.8 bounds it to 1..16. One over 255 does not fit SpecialEvent and is ErrMalformed.
+
+### type FDTEntry
+
+```go
+type FDTEntry struct {
+	IP        [4]byte
+	Port      uint16
+	TTL       uint16 // time-to-live, seconds
+	Remaining uint16 // remaining-time-to-live, seconds, with the grace period
+}
+```
+
+FDTEntry is BACnetFDTEntry, an entry of the BBMD\_Foreign\_Device\_Table of a Network Port object (clause 21), for B/IP.
+
+#### func DecodeFDT
+
+```go
+func DecodeFDT(v ApplicationValue) ([]FDTEntry, error)
+```
+
+DecodeFDT decodes a BBMD\_Foreign\_Device\_Table, from wire elements or from a value of EncodeFDT. An entry with an address of B/IPv6 is an error that wraps ErrUnsupported.
 
 ### type HostNPort
 
@@ -1505,6 +1566,25 @@ type PropertyIdentifier uint32
 ```
 
 PropertyIdentifier is a BACnet property identifier (standard or proprietary).
+
+```go
+const (
+	PropertyAPDULength                     PropertyIdentifier = 399
+	PropertyIPDefaultGateway               PropertyIdentifier = 401
+	PropertyIPDNSServer                    PropertyIdentifier = 406
+	PropertyBACnetIPMode                   PropertyIdentifier = 408
+	PropertyBBMDAcceptFDRegistrations      PropertyIdentifier = 413
+	PropertyBBMDBroadcastDistributionTable PropertyIdentifier = 414
+	PropertyBBMDForeignDeviceTable         PropertyIdentifier = 415
+	PropertyChangesPending                 PropertyIdentifier = 416
+	PropertyMACAddress                     PropertyIdentifier = 423
+	PropertyNetworkNumber                  PropertyIdentifier = 425
+	PropertyNetworkNumberQuality           PropertyIdentifier = 426
+	PropertyProtocolLevel                  PropertyIdentifier = 482
+)
+```
+
+Property identifiers of the Network Port object (ANSI/ASHRAE 135-2024, clauses 12.56 and 21; numbers from Addendum 135-2012ai).
 
 ```go
 const (

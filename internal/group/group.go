@@ -36,7 +36,7 @@ type Group struct {
 	live, inline int
 	// strays counts the goroutines that had neither ended nor were inside
 	// Inline at the second bound of WaitFor (settle); each that ends
-	// afterwards is taken off running.
+	// afterwards is taken off running (leave).
 	strays  int
 	changed chan struct{} // closed and replaced when live falls or g abandons
 	closing bool
@@ -81,14 +81,16 @@ func (g *Group) member(fn func()) {
 	fn()
 }
 
-// leave counts the end of a goroutine of g.
+// leave counts the end of a goroutine of g. It is a stray's only when fewer
+// goroutines than strays are then left outside Inline: one abandoned inside
+// Inline was taken off running as Inline returned, and is not again.
 func (g *Group) leave() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.live--
-	if g.strays > 0 {
-		g.strays--
-		g.running.Add(-1)
+	if outside := g.live - g.inline; outside < g.strays {
+		g.running.Add(int64(outside - g.strays))
+		g.strays = outside
 	}
 	g.signal()
 }

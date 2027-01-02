@@ -228,6 +228,7 @@ func TestPointCOVIncrement(t *testing.T) {
 	wantErr(t, "kind", p.WriteProperty(ctx, Write{Property: ref, Value: bacnet.UnsignedValue(1)}), ErrInvalidDataType)
 	wantErr(t, "negative", p.WriteProperty(ctx, Write{Property: ref, Value: bacnet.RealValue(-1)}), ErrValueOutOfRange)
 	wantErr(t, "NaN", p.WriteProperty(ctx, Write{Property: ref, Value: bacnet.RealValue(float32(math.NaN()))}), ErrValueOutOfRange)
+	wantErr(t, "infinite", p.WriteProperty(ctx, Write{Property: ref, Value: bacnet.RealValue(float32(math.Inf(1)))}), ErrValueOutOfRange)
 	var changes []Change
 	p.SetNotifier(func(c Change) { changes = append(changes, c) })
 	if err := p.WriteProperty(ctx, Write{Property: ref, Value: bacnet.RealValue(2)}); err != nil {

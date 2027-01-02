@@ -159,3 +159,59 @@ func TestListMethodsPassTheContext(t *testing.T) {
 		}
 	}
 }
+
+// A Schedule and a Trend Log whose context ends while they use one object
+// of the application's do not call the next: the Schedule not a further
+// period object, the Trend Log not its source for Status_Flags.
+func TestPollStopsCallingOnceTheContextEnded(t *testing.T) {
+	now := time.Date(2026, 3, 4, 10, 0, 0, 0, time.Local)
+	t.Run("Schedule", func(t *testing.T) {
+		d := newTestDevice(t, DeviceConfig{Instance: 1})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		calls := 0
+		var events []bacnet.SpecialEvent
+		for i := range uint32(3) {
+			o := &slowObject{Base: NewBase(bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeCalendar, Instance: i}, "cal-"+itoa(i)), end: func() { calls++; cancel() }}
+			o.Define(bacnet.PropertyPresentValue, &Property{Value: bacnet.BoolValue(false)})
+			if err := d.Add(o); err != nil {
+				t.Fatal(err)
+			}
+			id := o.Identifier()
+			events = append(events, bacnet.SpecialEvent{PeriodObject: &id, EventPriority: 1, ListOfTimeValues: []bacnet.ScheduledTimeValue{{Value: bacnet.RealValue(9)}}})
+		}
+		s, err := NewSchedule(ScheduleConfig{Instance: 1, Name: "s", Default: bacnet.RealValue(1), Exceptions: events})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Poll(ctx, now, d)
+		if calls != 1 {
+			t.Fatalf("%d period objects read, want the one that was being read when the context ended", calls)
+		}
+	})
+	t.Run("Trend Log", func(t *testing.T) {
+		d := newTestDevice(t, DeviceConfig{Instance: 1})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		calls := 0
+		src := &slowObject{Base: NewBase(bacnet.ObjectIdentifier{Type: bacnet.ObjectTypeAnalogValue, Instance: 2}, "src"), end: func() { calls++; cancel() }}
+		src.Define(bacnet.PropertyPresentValue, &Property{Value: bacnet.RealValue(1)})
+		if err := d.Add(src); err != nil {
+			t.Fatal(err)
+		}
+		id := src.Identifier()
+		tl, err := NewTrendLog(TrendLogConfig{Instance: 1, Name: "TL", Source: &id, SourceProperty: bacnet.PropertyPresentValue, LogInterval: time.Minute, Enable: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tl.Poll(ctx, now, d)
+		if calls != 1 {
+			t.Fatalf("source read %d times, want once", calls)
+		}
+		// The sample is due again at once, as for any that was read late.
+		tl.Poll(context.Background(), now.Add(time.Second), d)
+		if r, _ := tl.ReadRange(context.Background(), logBuffer, RangeQuery{By: service.ReadRangeAll}); len(r.Records) != 1 {
+			t.Fatalf("%d records after the next Poll, want 1", len(r.Records))
+		}
+	})
+}

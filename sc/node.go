@@ -719,6 +719,18 @@ func (n *Node) connect(uri string) *peer {
 			c, _ := bvlcsc.ParseConnect(m.Payload) // Parse checked it
 			p.info.PeerVMAC, p.info.PeerUUID = VMAC(c.VMAC), DeviceUUID(c.DeviceUUID)
 			p.peerMaxBVLC, p.peerMaxNPDU = c.MaxBVLCLength, c.MaxNPDULength
+			if m.MessageID != id {
+				// A response has the message ID of its request (AB.3.1.3).
+				// Only one Connect-Request was sent on this connection, and
+				// AB.6.2.2 enters CONNECTED on a Connect-Accept: reported.
+				n.obs.observe(Fact{Kind: FactMalformed, Conn: p.info, Err: fmt.Errorf(
+					"%w: Connect-Accept with message ID %d, not %d of the Connect-Request", bacnet.ErrMalformed, m.MessageID, id)})
+			}
+			if !p.info.PeerVMAC.Valid() {
+				// No node has it; deliver drops what comes from it.
+				n.obs.observe(Fact{Kind: FactMalformed, Conn: p.info, Err: fmt.Errorf(
+					"%w: VMAC %s in the Connect-Accept", bacnet.ErrMalformed, p.info.PeerVMAC)})
+			}
 			caps, err := capabilities(m)
 			p.info.PeerCapabilities = caps
 			if err != nil {
@@ -1047,6 +1059,12 @@ func (n *Node) deliver(p *peer, m bvlcsc.Message, broadcast bool) {
 	from := p.info.PeerVMAC
 	if m.HasOrigin {
 		from = VMAC(m.Origin)
+	}
+	if !from.Valid() {
+		// The VMAC of the Connect-Accept (handle checked m.Origin): an
+		// answer to the broadcast VMAC would go to every node.
+		n.obs.observe(Fact{Kind: FactMalformed, Conn: p.info, Err: fmt.Errorf("%w: NPDU from VMAC %s", bacnet.ErrMalformed, from)})
+		return
 	}
 	fn := bvlc.FunctionOriginalUnicastNPDU
 	if broadcast {

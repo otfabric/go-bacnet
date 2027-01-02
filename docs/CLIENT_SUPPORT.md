@@ -40,6 +40,7 @@ transport the client uses lives in package `bip` from v0.6.0
 | BVLC Result | Implemented | Multi-peer | FD registration + BDT/FDT management |
 | Read-Broadcast-Distribution-Table | Implemented | Multi-peer | bacnet-stack / BACpypes3 / BACnet4J / legacy BACpypes |
 | Write-Broadcast-Distribution-Table | Implemented | Single-peer | Legacy: 135-2024 has a BBMD refuse it (J.4.4.2) and configures the table through the Network Port object. Opt-in network management; BACnet4J write OK; the NAK of stack/BACpypes3/legacy BACpypes, which is no defect of theirs, asserted |
+| BBMD_Broadcast_Distribution_Table of a Network Port object | Implemented | Multi-peer | `ReadNetworkPortBDT`, `WriteNetworkPortBDT` (opt-in network management): bacnet-stack and BACpypes3, table read, written and read back. bacnet-stack uses it before it is activated; BACpypes3 does not set Changes_Pending. The activation is tested against the go-bacnet server only |
 | Read-Foreign-Device-Table | Implemented | Multi-peer | After FD registration |
 | Delete-Foreign-Device-Table-Entry | Implemented | Multi-peer | Register → delete → absence; legacy BACpypes also NAKs an absent entry (0x0050) |
 | BBMD server | Not implemented | — | Out of scope |

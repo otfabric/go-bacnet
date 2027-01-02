@@ -74,7 +74,9 @@ alternative only; the `character` alternative is skipped.
 - A BACnet router (no routing between networks, for client or server).
 - Server objects beyond Device, analog/binary/multi-state points,
   Notification Class, Trend Log, File, Calendar, Schedule, CharacterString,
-  Integer and Positive Integer Value, and Structured View; other types need
+  Integer and Positive Integer Value, Structured View, and Network Port of a
+  B/IP port (the BBMD's settings are all a client can write, and only with
+  `NetworkPortConfig.WritableBBMD`); other types need
   an application `object.Object`. The server keeps state in memory only.
 - MS/TP, BACnet/IPv6.
 - Of BACnet/SC (Annex AB), everything but the node with its hub connector
@@ -132,20 +134,25 @@ and the hub:
 
 - The normative text the node was written from is Addendum 135-2016bj
   (Annex YY), its errata of 2020-07-06, and Addendum 135-2020cp. Of the
-  text of 135-2024 Annex AB itself, two clauses have been checked:
+  text of 135-2024 Annex AB itself, these clauses have been checked:
   AB.7.4 Connection Security (printed p. 1488; the verification of the
   peer's operational certificate and the TLS V1.3 cipher suite
-  application profile) and AB.2.3.1.2 Hello Header Option (printed
-  p. 1467, unchanged from Addendum 135-2020cp). The rest is not yet
-  checked against it.
+  application profile), AB.2.3.1.2 Hello Header Option (printed
+  p. 1467, unchanged from Addendum 135-2020cp), and for bit 6 of the
+  header marker AB.2.3 (printed p. 1465) and AB.3.1.4 (printed
+  pp. 1475-1476). The rest is not yet checked against it.
 - Header options: only the Hello option is read, from a Connect-Request
   or Connect-Accept, into `sc.ConnInfo.PeerCapabilities`, kept for the
   connection's lifetime, the reserved capability bits ignored. A Hello
   option in any other message is handled like any other header option.
   Any destination option that must be understood is answered with
-  HEADER_NOT_UNDERSTOOD (or ignores a broadcast); data options (Secure
-  Path among them) are not passed to the network layer. The hub forwards a
-  message's header options unchanged.
+  HEADER_NOT_UNDERSTOOD (or ignores a broadcast). That holds for
+  destination options only (135-2024, AB.3.1.4, printed pp. 1475-1476): in a
+  data option the same bit of the header marker is 'Every Segment' (AB.2.3,
+  printed p. 1465, from Addendum 135-2020cf), so an NPDU with an unknown
+  data option is delivered whether the bit is set or not. Data options
+  (Secure Path among them) are not passed to the network layer. The hub
+  forwards a message's header options unchanged.
 - The Hello option (135-2024, AB.2.3.1.2, printed p. 1467) is sent as
   that clause has it: the node includes it in every Connect-Request and
   the hub function in every Connect-Accept, as a destination option with
@@ -331,7 +338,9 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
 - **An object that does not return keeps its goroutines.** The server stops
   waiting for a call into an application's object at the request's
   deadline, but Go cannot end the call: up to 32 goroutines for one source
-  and one object, and 256 in all, stay until their calls return. At those
+  and one object, and 256 in all, stay until their calls return. Only calls
+  left running count: those in progress when a bound is reached, one for each
+  worker and COV subscription at most, can exceed it. At those
   bounds the server calls the objects concerned, and at 256 every object
   that runs the application's code, no more until a call returned
   (device/busy). A write answered with an error at the deadline may still
@@ -382,10 +391,6 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   one on the same port, and every client starts with invoke ID 0. After a
   `Close` with a write unanswered, wait one APDU timeout before a new client
   writes to the same device from the same port.
-- **No typed access to a BBMD's table through the Network Port object**, which
-  is how 135-2024 configures it (J.4.4). `WriteBroadcastDistributionTable` sends
-  the legacy BVLL message, which a BBMD of the current standard refuses
-  ([API.md](API.md#bvlc-bdtfdt-and-routing)).
 - **A Write-BDT can be taken for confirmed by a Result that comes too late.**
   The client holds back the next table write or registration for one APDU
   timeout after an unanswered one. A BVLC-Result that is later than that has
@@ -421,6 +426,14 @@ SEC-R02 and OBS-R02; [API.md](API.md#decision-points)):
   `bbmd.Config.CheckRegistrations` can make such a registration visible, by a
   heuristic that neither finds every one nor proves one
   ([docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md#suspected-loops)).
+- **The Foreign Device Table has no share per address.** An entry is an
+  address and port, and one address can register from many ports until the
+  table (`bbmd.Config.MaxForeignDevices`) is full; other foreign devices are
+  then refused (`ErrTableFull`) until entries expire, which can take the
+  longest Time-to-Live, about 18 hours. Nodes behind one NAT address do the
+  same legitimately. Where registrations can come from untrusted networks,
+  count or refuse them by `Requester.Via` in an `Authorizer`;
+  `DeleteForeignDevice` frees places.
 - **A foreign device can miss a copy of a broadcast that peers forward.** A
   second copy by another peer, and more than 8 equal ones of the same
   origin in the 10 seconds from the first, are not sent to the foreign devices: they got an

@@ -357,7 +357,8 @@ func responseError(pdu apdu.PDU, id uint8) error {
 // node the request went to and the station behind it, if it went to one (the
 // SNET/SADR of the answer is the request's DNET/DADR), and, for the PDUs
 // that name a service (ACKs and Error), for the service that was requested.
-// Any other is dropped, and so is one that arrived as a broadcast.
+// Any other is dropped and reported (a late answer is one for no pending
+// request); one that arrived as a broadcast is only dropped.
 func (r *requester) response(pdu apdu.PDU, p peer) {
 	var id, svc uint8
 	named := true
@@ -378,7 +379,11 @@ func (r *requester) response(pdu apdu.PDU, p peer) {
 	r.mu.Lock()
 	pr, ok := r.pending[id]
 	r.mu.Unlock()
-	if !ok || p.broadcast {
+	if p.broadcast {
+		return
+	}
+	if !ok {
+		r.s.report(diag.KindUnknownInvokeID, "answer for no pending request dropped", map[string]any{"invoke_id": id, "from": p.immediate.String(), "source": p.source.String()})
 		return
 	}
 	if !pr.to.Equal(p.immediate) || pr.dest != remoteStation(p.source) {

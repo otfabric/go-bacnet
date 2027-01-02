@@ -618,9 +618,13 @@ func significant(ref *covRef, v bacnet.ApplicationValue, objInc float32, analog 
 		case analog && ref.prop.Identifier == bacnet.PropertyPresentValue:
 			inc = objInc
 		}
+		now, last := float64(v.Real), float64(ref.last.Real)
+		if now == last || math.IsNaN(now) && math.IsNaN(last) {
+			return false
+		}
 		d := math.Abs(float64(v.Real - ref.last.Real))
-		if inc == 0 {
-			return d != 0
+		if math.IsNaN(d) {
+			return true // from a number to NaN, or back
 		}
 		return d >= float64(inc)
 	}

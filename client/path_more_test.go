@@ -29,6 +29,20 @@ func TestMatchTargetSourceMismatches(t *testing.T) {
 	if matchTargetSource(fwd, packetSource{bacnetAddress: bacnet.LocalStation(mac), origin: other, immediate: hop}) {
 		t.Error("forwarded target answered from another origin")
 	}
+	// A station behind the router at the origin is not the node there.
+	if matchTargetSource(fwd, packetSource{bacnetAddress: bacnet.RemoteStation(5, mac), origin: origin, immediate: hop}) {
+		t.Error("forwarded target answered by a station behind the router at its origin")
+	}
+	// A target whose address was filled in from the endpoint is still matched
+	// by its origin.
+	filled, err := normalizeTarget(Target{Endpoint: hop, Origin: origin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _ := bipMACAddress(origin)
+	if !matchTargetSource(filled, packetSource{bacnetAddress: node, origin: origin, immediate: hop}) {
+		t.Error("forwarded target without an address not answered by its origin")
+	}
 }
 
 func TestAdvertisedMaxAPDUDefaults(t *testing.T) {

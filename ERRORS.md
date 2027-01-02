@@ -24,7 +24,7 @@ Defined in package `bacnet`:
 | `ErrDeviceManagementDisabled` | DeviceCommunicationControl / ReinitializeDevice without `WithDeviceManagementEnabled` |
 
 Package `client` adds `ErrNoRoute` (no known router to a remote network),
-`ErrNetworkManagementDisabled` (Write-BDT or Delete-FDT without
+`ErrNetworkManagementDisabled` (Write-BDT, Delete-FDT or `WriteNetworkPortBDT` without
 `WithNetworkManagementEnabled`; nothing was sent), `ErrMissingServicePolicy` and
 `ErrServiceNotAllowed` (a service `WithAllowedConfirmedServices` or
 `WithAllowedUnconfirmedServices` does not list; nothing was sent); all four
@@ -276,7 +276,9 @@ The file helpers (`ReadFileStream`, `ReadFileRecords`, `WriteFileStream`)
 return `ErrProtocolViolation` when the device reports a position or count
 whose next position would leave the signed 32-bit range, and
 `WriteFileStream` returns `ErrLimitExceeded` before sending anything when the
-data would end past octet 2^31-1.
+data would end past octet 2^31-1. The two reading helpers return
+`ErrLimitExceeded`, with the first `MaxTotal` octets or records, for a file
+longer than `MaxTotal`.
 
 `ReadPropertyMultipleBatched` (and so `ReadObjectList`'s element-by-element
 fallback) returns `ErrProtocolViolation` when a result's properties are not
@@ -390,7 +392,9 @@ for `errors.Is`; they reach the application in a `server.Fact`, never the
 network as text. `bbmd.ErrRegistrationsRejected`, `ErrPeerRegistration`,
 `ErrTableFull`, `ErrNotRegistered` and `ErrConfirmedBroadcast` are the
 reasons of a `bbmd.Fact`. `ErrPeerRegistration` covers a BDT peer, the BBMD
-itself, and a broadcast address that reaches one of them.
+itself, and a broadcast address that reaches one of them. A registration
+refused because its address is multicast or unspecified, or its port 0, has
+an error that matches none of them.
 
 The client's `Authorizer` (`client.WithAuthorizer`) selects the answer to a
 refused confirmed notification the same way, as a bare Error by default;

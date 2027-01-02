@@ -153,7 +153,7 @@ type AuditStream interface {
 }
 ```
 
-AuditStream is a bounded asynchronous audit notification consumer.
+AuditStream is a bounded asynchronous audit notification consumer. The Events channel is closed by Close, by the next OpenAuditStream and by the client's Close.
 
 ### type AuditStreamEvent
 
@@ -360,6 +360,9 @@ type Client struct {
 	// its deadline still runs; decisionsOverrun and decisionsSkipped
 	// count those decisions and the indications refused meanwhile.
 
+	// closeDone is closed when the call of Close that closes the client
+	// returns.
+
 	// gr counts the client's goroutines for Close and runs the
 	// application's callbacks (Call), so that Close may be called from
 	// them and bounds its wait for them.
@@ -457,15 +460,17 @@ AuthRequest performs a confirmed AuthRequest.
 func (c *Client) Close() error
 ```
 
-Close stops the client and releases its socket. It is idempotent and safe to call concurrently with any other method.
+Close stops the client and releases its socket. It is idempotent and safe to call concurrently with any other method. The first call closes the client and returns the error, if any; every other call waits until the first has returned, and returns nil.
 
-Requests still waiting for a response return bacnet.ErrClosed, wrapped in \*bacnet.OutcomeUnknownError when the request was a write that had already been sent. COV subscriptions end with a Closed event and are not cancelled on the devices (they lapse with their lifetime); close each Subscription first to cancel it. A foreign-device registration is left to expire with its TTL.
+Requests still waiting for a response return bacnet.ErrClosed, wrapped in \*bacnet.OutcomeUnknownError when the request was a write that had already been sent. COV subscriptions end with a Closed event and are not cancelled on the devices (they lapse with their lifetime); close each Subscription first to cancel it. An open EventStream and AuditStream end as well. A foreign-device registration is left to expire with its TTL.
 
 Close waits for the client's goroutines, and for the application's callbacks they run (handlers, the event dispatcher's handler, the Authorizer, the observer, the diagnostic function and the logger), up to the close timeout (WithCloseTimeout, DefaultCloseTimeout). The event dispatcher, and the queues of facts, diagnostics and handler calls, deliver what they hold meanwhile; the indications still waiting for the Authorizer are discarded. A callback that has not returned by then is abandoned: Close returns without it, and Abandoned counts it until it returns. What is still queued then is discarded, and no callback is started any more; Abandoned counts these too.
 
 The transport's Close runs on a goroutine of its own and is waited for within the close timeout too: one that has not returned by then is abandoned like a callback, and Close returns an error that matches context.DeadlineExceeded. Otherwise Close returns what it returned. It may match that too when the transport's Close returned a timeout of its own: Abandoned tells whether it is still running.
 
 Close may be called from such a callback. It then does not wait for the callbacks in progress, the one that called it included: it abandons them at once, as at its bound, counted in Abandoned, and delivers nothing still queued, and the client sends nothing more: an indication refused because of it is not answered. Close recognises such a callback by the client's function that called it on the stack, whichever client, server, node or hub called it: a Close called there of another client abandons that client's callbacks at once as well. Called from a goroutine the callback started, Close waits as from any other goroutine, within its bound.
+
+A call from such a callback, or from the transport's Close, while another call closes the client does not wait for that call, which may be waiting for it.
 
 #### func (Client) ConfirmedPrivateTransfer
 
@@ -675,7 +680,7 @@ ObservationsDropped returns how many of the application's callback calls the cli
 func (c *Client) OpenAuditStream(bufferSize int) AuditStream
 ```
 
-OpenAuditStream installs a bounded AuditNotification stream.
+OpenAuditStream installs a bounded AuditNotification stream. It ends with the client: one opened after Client.Close has ended already.
 
 #### func (Client) OpenEventStream
 
@@ -687,7 +692,7 @@ OpenEventStream installs a bounded EventNotification stream.
 
 BufferSize is the soft capacity for notification events (Closed uses an extra slot when possible). The handler from SetEventNotificationHandler / WithEventNotificationHandler still runs when set; the stream is additive.
 
-Only one stream may be open; OpenEventStream replaces a previous stream after closing it.
+Only one stream may be open; OpenEventStream replaces a previous stream after closing it. The stream ends with the client: one opened after Client.Close has ended already.
 
 #### func (Client) ReadBroadcastDistributionTable
 
@@ -705,6 +710,8 @@ func (c *Client) ReadFileRecords(ctx context.Context, target Target, file bacnet
 
 ReadFileRecords reads record-access File data until EOF, MaxTotal records, or empty ACK.
 
+More than MaxTotal records end in an error wrapping bacnet.ErrLimitExceeded, returned with the first MaxTotal records, also when the device answers with more than it was asked for.
+
 #### func (Client) ReadFileStream
 
 ```go
@@ -713,6 +720,8 @@ func (c *Client) ReadFileStream(ctx context.Context, target Target, file bacnet.
 
 ReadFileStream reads a stream-access File object until EOF or MaxTotal.
 
+A file longer than MaxTotal octets ends in an error wrapping bacnet.ErrLimitExceeded, returned with the first MaxTotal octets, also when the device answers with more than it was asked for.
+
 #### func (Client) ReadForeignDeviceTable
 
 ```go
@@ -720,6 +729,14 @@ func (c *Client) ReadForeignDeviceTable(ctx context.Context, bbmd bip.Endpoint) 
 ```
 
 ReadForeignDeviceTable reads the FDT from bbmd.
+
+#### func (Client) ReadNetworkPortBDT
+
+```go
+func (c *Client) ReadNetworkPortBDT(ctx context.Context, target Target, port bacnet.ObjectIdentifier) ([]bacnet.BDTEntry, error)
+```
+
+ReadNetworkPortBDT reads the BBMD\_Broadcast\_Distribution\_Table of a Network Port object, the way ANSI/ASHRAE 135-2024 has a BBMD configured (J.4.4). While changes are pending it is the table last written, not the one in use (clause 12.56.38): ReadBroadcastDistributionTable reads that one. port is the identifier of the object, of type network-port.
 
 #### func (Client) ReadObjectList
 
@@ -1011,7 +1028,7 @@ func (c *Client) WriteBroadcastDistributionTable(ctx context.Context, bbmd bip.E
 
 WriteBroadcastDistributionTable writes the BDT on bbmd. Requires WithNetworkManagementEnabled.
 
-It is a legacy operation, for BBMDs of earlier revisions. One of ANSI/ASHRAE 135-2024 refuses it (J.4.4.2), which is a \*BVLCOperationError with bvlc.ResultWriteBroadcastDistributionTableNAK and no fault of the BBMD: its table is configured through the BBMD\_Broadcast\_Distribution\_Table property of its Network Port object (J.4.4).
+It is a legacy operation, for BBMDs of earlier revisions. One of ANSI/ASHRAE 135-2024 refuses it (J.4.4.2), which is a \*BVLCOperationError with bvlc.ResultWriteBroadcastDistributionTableNAK and no fault of the BBMD: its table is configured through the BBMD\_Broadcast\_Distribution\_Table property of its Network Port object (J.4.4): WriteNetworkPortBDT.
 
 It is sent once. A failure after it was sent is a \*bacnet.OutcomeUnknownError. It waits first while a registration of this client with the same BBMD is under way, and up to one APDU timeout after a write, delete or registration that the BBMD did not answer: the BVLC-Result does not say which of them it accepts. ctx bounds the wait.
 
@@ -1032,6 +1049,16 @@ func (c *Client) WriteGroup(ctx context.Context, dest bip.Endpoint, broadcast bo
 ```
 
 WriteGroup sends Unconfirmed WriteGroup.
+
+#### func (Client) WriteNetworkPortBDT
+
+```go
+func (c *Client) WriteNetworkPortBDT(ctx context.Context, target Target, port bacnet.ObjectIdentifier, entries []bacnet.BDTEntry) error
+```
+
+WriteNetworkPortBDT writes the whole BBMD\_Broadcast\_Distribution\_Table of a Network Port object. Requires WithNetworkManagementEnabled, as WriteBroadcastDistributionTable does, which BBMDs of 135-2024 refuse.
+
+The table need not be in use when it returns nil: a device sets Changes\_Pending, and applies all pending changes of its ports when it gets a ReinitializeDevice with service.ReinitializedActivateChanges (clauses 12.56.15 and 12.56.38). Send that with Client.ReinitializeDevice, which has its own opt-in. bacnet-stack uses the table at once all the same. Read the table first and keep the entries that are to stay, normally that of the BBMD itself among them.
 
 #### func (Client) WritePriority
 
@@ -1321,7 +1348,7 @@ type EventStream interface {
 }
 ```
 
-EventStream is a bounded asynchronous EventNotification consumer.
+EventStream is a bounded asynchronous EventNotification consumer. The Events channel is closed by Close, by the next OpenEventStream and by the client's Close.
 
 ### type EventStreamEvent
 
@@ -1719,7 +1746,7 @@ Each entry has the message of the diagnostic, a "kind" attribute, a "lost\_befor
 func WithNetworkManagementEnabled(confirm string) Option
 ```
 
-WithNetworkManagementEnabled opts into the operations that change a BBMD's tables with a BVLC message: WriteBroadcastDistributionTable and DeleteForeignDeviceTableEntry. A WriteProperty to a Network Port object that holds such a table is an ordinary write, and WithForeignDevice registers this client without the opt-in. confirm must equal NetworkManagementConfirm; any other value makes New fail.
+WithNetworkManagementEnabled opts into the operations that change a BBMD's tables: WriteBroadcastDistributionTable, DeleteForeignDeviceTableEntry and WriteNetworkPortBDT. A plain WriteProperty to a Network Port object that holds such a table is an ordinary write, and WithForeignDevice registers this client without the opt-in. confirm must equal NetworkManagementConfirm; any other value makes New fail.
 
 #### func WithObserver
 

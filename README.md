@@ -58,8 +58,8 @@ The complete matrix, with how well each capability is validated, is
 
 The server (`server`, `server/object`, optional `bbmd`) serves a Device with
 analog, binary and multi-state points, Notification Class, Trend Log, File,
-Calendar, Schedule, CharacterString / Integer / Positive Integer Value and
-Structured View objects: the data-sharing, list, file, COV, alarm and event, and
+Calendar, Schedule, CharacterString / Integer / Positive Integer Value,
+Structured View and Network Port objects: the data-sharing, list, file, COV, alarm and event, and
 device-management services above, segmentation in both directions, and a
 BBMD. Its matrix is [docs/SERVER_SUPPORT.md](docs/SERVER_SUPPORT.md); a
 runnable example is [server/example_test.go](server/example_test.go).

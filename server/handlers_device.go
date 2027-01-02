@@ -128,8 +128,25 @@ func (s *Server) reinitializeDevice(ctx context.Context, req *apdu.ConfirmedRequ
 	if err := s.checkPassword(ctx, req, r.Password); err != nil {
 		return fail(err)
 	}
-	if h := s.cfg.hooks.Reinitialize; h != nil {
-		err := s.hook(ctx, "Reinitialize", func(ctx context.Context) error { return h(ctx, r.State) })
+	h := s.cfg.hooks.Reinitialize
+	activate := s.activation(r.State)
+	if h != nil || activate != nil {
+		err := s.hook(ctx, "Reinitialize", func(ctx context.Context) error {
+			if h != nil {
+				if err := h(ctx, r.State); err != nil {
+					return err
+				}
+			}
+			for _, a := range activate {
+				if err := ctx.Err(); err != nil {
+					return err // the request was given up
+				}
+				if err := a.ActivateChanges(ctx); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 		if s.late(ctx, "Reinitialize", err == nil || isHookOverrun(err)) {
 			// The answer is not sent: what the hook did is not known
 			// to the requester, whose request timed out.
@@ -149,6 +166,23 @@ func (s *Server) reinitializeDevice(ctx context.Context, req *apdu.ConfirmedRequ
 		return fail(object.Err(bacnet.ErrorClassServices, bacnet.ErrorCodeServiceRequestDenied))
 	}
 	return ack()
+}
+
+// activation returns the objects whose pending changes a ReinitializeDevice
+// with this state activates (clause 12.56.15).
+func (s *Server) activation(state service.ReinitializedStateOfDevice) []object.ChangesActivator {
+	if state != service.ReinitializedActivateChanges && state != service.ReinitializedWarmstart {
+		return nil
+	}
+	var out []object.ChangesActivator
+	for _, id := range s.dev.ObjectIdentifiers() {
+		if o, ok := s.dev.Object(id); ok {
+			if a, ok := o.(object.ChangesActivator); ok {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
 }
 
 func (s *Server) timeSynchronization(ctx context.Context, req *apdu.UnconfirmedRequest, _ peer) {

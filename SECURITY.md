@@ -105,11 +105,26 @@ otherwise. Its access control:
   SO_REUSEADDR. On Linux another local process, of any user, can then bind
   the same address and port and receive the unicasts meant for this one. Use
   it only on a host whose processes are trusted.
-- The `bbmd` package configures its BDT locally only:
-  Write-Broadcast-Distribution-Table is refused. Foreign-device registration
+- The `bbmd` package configures its BDT locally only, unless the application
+  serves a Network Port object with `NetworkPortConfig.WritableBBMD`:
+  Write-Broadcast-Distribution-Table is refused. With `WritableBBMD`, off by
+  default although 135-2024 has a BBMD's table writable (12.56.38), whoever may
+  write the object decides where the broadcasts of the network are sent, up to
+  `MaxBDTEntries` (default 128) copies of each. BACnet/IP authenticates nobody
+  and a source address can be forged: restrict the writes with an `Authorizer`
+  and keep the port away from networks you do not trust. **`WithPassword` is not
+  enough.** It guards the activation only, and travels in clear text. A table
+  that anybody wrote waits until somebody with the password sends
+  ACTIVATE_CHANGES or WARMSTART, for whatever reason, and then it is in use; so
+  does a change of BBMD_Accept_FD_Registrations. Read both properties before you
+  send either: over the network an unexpected value can only be overwritten, the
+  application can drop it with `NetworkPort.DiscardChanges`. This is no
+  replacement for the `Authorizer`, since a write can come between. The
+  object shows both tables to whoever may read it, as Read-BDT and Read-FDT do;
+  refuse the reads of both ways if that matters. Foreign-device registration
   is accepted from any address unless `RejectRegistrations` is set, except
-  from a BDT peer, the BBMD itself, or a broadcast address known to reach
-  one of them; a registered foreign device can have its broadcasts
+  from a BDT peer, the BBMD itself, a broadcast address known to reach
+  one of them, a multicast or unspecified address, or port 0; a registered foreign device can have its broadcasts
   distributed. A Forwarded-NPDU is passed on (to the local network and the
   FDT) only when it comes from a BDT peer; from any other node it is
   delivered to the device only. It is not sent back to its sender, nor
@@ -170,10 +185,12 @@ is taken, the sources served in turn; a confirmed request that finds the queue f
 its source's share taken, gets Abort out-of-resources, an unconfirmed one
 is dropped), the wait for a hook or a decision (the request's deadline
 and 100 ms;
-the calls left running past it, one per source and 64 in all, [API.md](API.md#hooks)), the wait for a call
+the calls left running past it, one per source and 64 in all, beyond which
+only calls already running then can add to them, [API.md](API.md#hooks)), the wait for a call
 into the application's objects (the same bound; the calls left running past
 it, 32 for one source, 32 for one object, 256 in all, and none for an object
-and a source that already have one), COV subscriptions and
+and a source that already have one; calls already running when a bound is
+reached, one for each worker and COV subscription at most, can exceed it), COV subscriptions and
 their lifetime (`WithCOVLimits`, default 256), the monitored references
 across all COV subscriptions (`WithCOVReferenceLimit`, default 4096; one
 SubscribeCOVPropertyMultiple holds at most as many references as fit one

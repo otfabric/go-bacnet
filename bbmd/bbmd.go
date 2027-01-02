@@ -98,17 +98,17 @@ type Config struct {
 
 // BBMD implements server.BBMD.
 type BBMD struct {
-	self   bip.Endpoint
-	now    func() time.Time
-	max    int
-	reject bool
-	check  bool
+	self  bip.Endpoint
+	now   func() time.Time
+	max   int
+	check bool
 
 	observe func(Fact)
 
-	mu  sync.Mutex
-	bdt []bvlc.BDTEntry
-	fdt map[bip.Endpoint]foreign
+	mu     sync.Mutex
+	reject bool // no registrations
+	bdt    []bvlc.BDTEntry
+	fdt    map[bip.Endpoint]foreign
 	// paths ends cycles of BBMDs (path.go).
 	paths paths
 	// trial finds registrations that lead back to a BBMD (check.go).
@@ -129,11 +129,13 @@ const (
 	FactRegistered FactKind = iota + 1
 	// FactRegistrationRefused: Register-Foreign-Device was answered with
 	// a NAK; Err says why (ErrRegistrationsRejected, ErrPeerRegistration,
-	// ErrTableFull).
+	// ErrTableFull, or another error for a multicast or unspecified address
+	// or port 0).
 	FactRegistrationRefused
 	// FactDeleted: a registration ended before its time. From is the node
 	// whose Delete-Foreign-Device-Table-Entry removed it, or the zero
-	// Endpoint for DeleteForeignDevice.
+	// Endpoint for DeleteForeignDevice and for a registration Configure
+	// ended.
 	FactDeleted
 	// FactExpired: a registration ended at its Time-to-Live plus the
 	// grace period. It is reported when the BBMD next reads its FDT (a
@@ -181,7 +183,7 @@ type Fact struct {
 
 // Reasons of a refusal (Fact.Err).
 var (
-	ErrRegistrationsRejected = errors.New("bbmd: registrations rejected (RejectRegistrations)")
+	ErrRegistrationsRejected = errors.New("bbmd: registrations rejected (RejectRegistrations or Configure)")
 	// ErrPeerRegistration: the address is that of a BDT peer or of the
 	// BBMD itself, or a broadcast address that reaches one of them.
 	ErrPeerRegistration   = errors.New("bbmd: a BDT peer, the BBMD itself or a broadcast address that reaches one of them cannot register")
@@ -201,10 +203,8 @@ func New(cfg Config) (*BBMD, error) {
 	if !cfg.Self.IsValid() || !cfg.Self.Addr.Addr().Is4() || cfg.Self.Addr.Addr().IsUnspecified() {
 		return nil, fmt.Errorf("%w: bbmd: Self must be a unicast IPv4 endpoint", ErrInvalidConfig)
 	}
-	for i, e := range cfg.BDT {
-		if _, err := bvlc.NewBDTEntry(e.Endpoint, e.Mask); err != nil {
-			return nil, fmt.Errorf("%w: bbmd: BDT entry %d: %v", ErrInvalidConfig, i, err)
-		}
+	if err := checkBDT(cfg.BDT); err != nil {
+		return nil, err
 	}
 	if cfg.MaxForeignDevices < 0 {
 		return nil, fmt.Errorf("%w: bbmd: MaxForeignDevices < 0", ErrInvalidConfig)
@@ -476,6 +476,7 @@ func confirmedRequest(npdu []byte) bool {
 
 // HandleBVLC implements server.BBMD.
 func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoint, send sendFunc) (bool, bip.Endpoint) {
+	b.report(ctx) // what ended since the last message comes before this one
 	deliver, origin := b.handleBVLC(ctx, msg, from, send)
 	b.proceed(ctx, send) // after the answer to msg, and after msg as an answer
 	return deliver, origin
@@ -611,13 +612,20 @@ func (b *BBMD) handleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoi
 	return false, bip.Endpoint{}
 }
 
+// errNotANode refuses a registration from an address no single node can be
+// reached at. The application gets it in Fact.Err.
+var errNotANode = errors.New("bbmd: a multicast or unspecified address, or port 0, cannot register")
+
 // admit registers ep, or says why it does not.
 func (b *BBMD) admit(ep bip.Endpoint, ttl uint16) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.reject {
 		return ErrRegistrationsRejected
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	if ip := ep.Addr.Addr(); ip.IsMulticast() || ip.IsUnspecified() || ep.Addr.Port() == 0 {
+		return errNotANode
+	}
 	// A peer BBMD (or this BBMD) receives broadcasts through the BDT; as a
 	// foreign device too, under its own address or a broadcast address
 	// that reaches it, it would receive them twice and could send them back.

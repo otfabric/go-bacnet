@@ -345,7 +345,7 @@ func (c *Client) ReadBroadcastDistributionTable(ctx context.Context, bbmd bip.En
 // ANSI/ASHRAE 135-2024 refuses it (J.4.4.2), which is a *BVLCOperationError
 // with bvlc.ResultWriteBroadcastDistributionTableNAK and no fault of the BBMD:
 // its table is configured through the BBMD_Broadcast_Distribution_Table
-// property of its Network Port object (J.4.4).
+// property of its Network Port object (J.4.4): WriteNetworkPortBDT.
 //
 // It is sent once. A failure after it was sent is a
 // *bacnet.OutcomeUnknownError. It waits first while a registration of this
