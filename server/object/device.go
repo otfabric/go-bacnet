@@ -5,6 +5,7 @@ package object
 import (
 	"context"
 	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -122,11 +123,14 @@ type Device struct {
 	// lock, and nothing is called with it held but those two.
 	rmu sync.Mutex
 
-	tmu       sync.RWMutex
-	objects   map[bacnet.ObjectIdentifier]Object
-	names     map[string]bacnet.ObjectIdentifier
-	nameOf    map[bacnet.ObjectIdentifier]string // the name each object is registered under
-	revision  uint32
+	tmu      sync.RWMutex
+	objects  map[bacnet.ObjectIdentifier]Object
+	names    map[string]bacnet.ObjectIdentifier
+	nameOf   map[bacnet.ObjectIdentifier]string // the name each object is registered under
+	revision uint32
+	// list is the order of Object_List, nil until it is asked for after a
+	// change of the table; replaced, never changed in place.
+	list      []bacnet.ObjectIdentifier
 	factories map[bacnet.ObjectType]Factory
 	status    uint32
 
@@ -294,7 +298,7 @@ func (d *Device) objectTypesSupported() bacnet.ApplicationValue {
 
 // objectList is Object_List: the Device first, then by type and instance.
 func (d *Device) objectList() bacnet.ApplicationValue {
-	ids := d.ObjectIdentifiers()
+	ids := d.identifiers()
 	els := make([]bacnet.Element, len(ids))
 	for i, id := range ids {
 		els[i] = bacnet.Element{Value: bacnet.ObjectIDValue(id)}
@@ -303,22 +307,63 @@ func (d *Device) objectList() bacnet.ApplicationValue {
 }
 
 // ObjectIdentifiers returns every object, the Device first.
-func (d *Device) ObjectIdentifiers() []bacnet.ObjectIdentifier {
+func (d *Device) ObjectIdentifiers() []bacnet.ObjectIdentifier { return slices.Clone(d.identifiers()) }
+
+// identifiers is ObjectIdentifiers without a copy: the caller changes nothing.
+func (d *Device) identifiers() []bacnet.ObjectIdentifier {
 	d.tmu.RLock()
-	ids := make([]bacnet.ObjectIdentifier, 0, len(d.objects))
+	ids := d.list
+	d.tmu.RUnlock()
+	if ids != nil {
+		return ids
+	}
+	d.tmu.Lock()
+	defer d.tmu.Unlock()
+	if d.list == nil { // no other caller was first
+		d.list = d.sortedIdentifiers()
+	}
+	return d.list
+}
+
+// sortedIdentifiers is called with tmu held.
+func (d *Device) sortedIdentifiers() []bacnet.ObjectIdentifier {
+	ids := make([]bacnet.ObjectIdentifier, 1, len(d.objects))
+	ids[0] = d.Identifier()
 	for id := range d.objects {
-		if id != d.Identifier() {
+		if id != ids[0] {
 			ids = append(ids, id)
 		}
 	}
-	d.tmu.RUnlock()
-	sort.Slice(ids, func(i, j int) bool {
-		if ids[i].Type != ids[j].Type {
-			return ids[i].Type < ids[j].Type
+	rest := ids[1:]
+	sort.Slice(rest, func(i, j int) bool {
+		if rest[i].Type != rest[j].Type {
+			return rest[i].Type < rest[j].Type
 		}
-		return ids[i].Instance < ids[j].Instance
+		return rest[i].Instance < rest[j].Instance
 	})
-	return append([]bacnet.ObjectIdentifier{d.Identifier()}, ids...)
+	return ids
+}
+
+// ReadProperty implements Object. One item of Object_List, or its length,
+// is read without building the others.
+func (d *Device) ReadProperty(ctx context.Context, ref bacnet.PropertyReference) (bacnet.ApplicationValue, error) {
+	if ref.Identifier != bacnet.PropertyObjectList || ref.ArrayIndex == nil {
+		return d.Base.ReadProperty(ctx, ref)
+	}
+	d.mu.RLock()
+	p := d.props[ref.Identifier]
+	d.mu.RUnlock()
+	if !p.own {
+		return d.Base.ReadProperty(ctx, ref) // redefined by the application
+	}
+	ids, i := d.identifiers(), *ref.ArrayIndex
+	switch {
+	case i == 0:
+		return bacnet.UnsignedValue(uint64(len(ids))), nil
+	case uint64(i) > uint64(len(ids)):
+		return bacnet.ApplicationValue{}, ErrInvalidArrayIndex
+	}
+	return bacnet.ObjectIDValue(ids[i-1]), nil
 }
 
 // DatabaseRevision returns Database_Revision. It increases when an object
@@ -357,6 +402,7 @@ func (d *Device) Add(o Object) error {
 	d.objects[id] = o
 	d.names[name] = id
 	d.nameOf[id] = name
+	d.list = nil
 	d.revision++
 	d.tmu.Unlock()
 	if n, ok := o.(Notifying); ok {
@@ -412,6 +458,7 @@ func (d *Device) detach(id bacnet.ObjectIdentifier, want Object) (Object, error)
 	delete(d.objects, id)
 	delete(d.names, d.nameOf[id])
 	delete(d.nameOf, id)
+	d.list = nil
 	d.revision++
 	d.tmu.Unlock()
 	// Like dispatch: with no lock of the Device held.
