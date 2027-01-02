@@ -131,8 +131,9 @@ type HubConfig struct {
 	// connection's transport, the one being written included; a message
 	// that does not fit is dropped as one over SendQueue is (FactLimit,
 	// ErrQueueFull). When no other waits, a message is taken whatever its
-	// length. A broadcast counts in every queue that holds it, and the hub
-	// keeps one copy of it. Default DefaultSendQueueBytes.
+	// length: a limit of less than several times MaxBVLCLength lets a long
+	// one pass an idle queue only. A broadcast counts in every queue that
+	// holds it, and the hub keeps one copy of it. Default DefaultSendQueueBytes.
 	SendQueueBytes int
 
 	// Observer receives the hub's security-relevant facts, as

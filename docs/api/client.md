@@ -802,7 +802,7 @@ Exact-APDU retransmission is enabled by default (same as ReadProperty). Large AC
 func (c *Client) ReadRangeAll(ctx context.Context, target Target, req service.ReadRangeRequest, opts ReadRangePageOptions) (ReadRangePageResult, error)
 ```
 
-ReadRangeAll pages ReadRange until the peer reports LAST\_ITEM, returns an empty or short final page, or a configured limit is reached (Partial is then set and StoppedReason names the limit).
+ReadRangeAll pages ReadRange until the peer reports LAST\_ITEM, returns an empty or short final page, or a configured limit is reached (Partial is then set and StoppedReason names the limit). A page without items whose MORE\_ITEMS flag is set ends the paging as Partial too ("empty page").
 
 Only byPosition and bySequenceNumber are advanced automatically. byTime paging requires the caller to supply successive ReferenceTime values via repeated ReadRange calls.
 

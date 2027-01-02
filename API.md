@@ -424,6 +424,7 @@ transparently retried on another route.
 - `ReadRangeAll` pages byPosition or bySequenceNumber until the device
   reports LAST_ITEM or a limit (`MaxItems` in items kept, `MaxBytes`,
   `MaxPages`) is reached; `Partial` and `StoppedReason` say which. A page
+  without items that says more follow ends it as `Partial` too. A page
   counts as the larger of the device's ItemCount and the items decoded, and
   a page beyond `MaxItems` is cut to it. An item is one record or one
   top-level element, however many values it holds, so set `MaxBytes` (off by
@@ -1277,11 +1278,12 @@ for their Connect-Request included; one more is closed at once with a
 The queue is also bounded in octets, `SendQueueBytes` (default
 `DefaultSendQueueBytes`, 256 KiB, the message being written included): a
 message that does not fit is dropped in the same way, and the connection
-stays. When no other message waits, one is taken whatever its length, so
-every message the hub accepts can be forwarded. Nodes that stop reading can
+stays. When no other message waits, one is taken whatever its length. Set the
+limit to several times `MaxBVLCLength` at least: below that a long message is
+taken only by an idle queue. Nodes that stop reading can
 so make the hub hold about `MaxConnections` × `SendQueueBytes` octets until
-`WriteTimeout` ends their connections: measured 269 MiB for 1024
-connections, the allocator's rounding included, with the defaults. The
+`WriteTimeout` ends their connections: with the defaults about 270 KiB for a
+full queue (measured with 64 of them), so about 270 MiB for 1024 connections. The
 default holds 128 messages with an NPDU of 1497 octets; only messages with
 long header options meet it before `SendQueue`.
 A message longer, as forwarded, than the Max-BVLC-Length a node declared is

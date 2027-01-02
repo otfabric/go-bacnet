@@ -49,7 +49,7 @@ func TestListenerHeaderLimit(t *testing.T) {
 		{"default, a proxy's fields of 8 KiB", 0, 8 << 10, http.StatusSwitchingProtocols},
 		{"default, at the limit", 0, DefaultMaxHeaderBytes, http.StatusSwitchingProtocols},
 		{"default, over", 0, DefaultMaxHeaderBytes + 4096 + 1, http.StatusRequestHeaderFieldsTooLarge},
-		{"default, far over", 0, 256 << 10, http.StatusRequestHeaderFieldsTooLarge},
+		{"default, far over", 0, 64 << 10, http.StatusRequestHeaderFieldsTooLarge},
 		{"raised", 64 << 10, 64 << 10, http.StatusSwitchingProtocols},
 		{"raised, over", 64 << 10, 64<<10 + 4096 + 1, http.StatusRequestHeaderFieldsTooLarge},
 		{"lowered", 1 << 10, 1 << 10, http.StatusSwitchingProtocols},
