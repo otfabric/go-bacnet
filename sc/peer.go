@@ -27,7 +27,12 @@ type peer struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	out          chan outbound
+	out chan outbound
+	// queued are the octets of the messages in out and of the one being
+	// written; maxQueued bounds them (HubConfig.SendQueueBytes), zero: not.
+	// maxQueued is set before the peer is shared.
+	queued       atomic.Int64
+	maxQueued    int64
 	writeTimeout time.Duration
 	writerDone   chan struct{}
 	// gr counts the writer; nil for tests. The Conn's reads and writes run
@@ -128,6 +133,7 @@ func (p *peer) writer() {
 			var err error
 			ok := p.inline(func() { err = p.conn.WriteMessage(ctx, m.data) })
 			cancel()
+			p.queued.Add(-int64(len(m.data)))
 			if !ok || err != nil {
 				// Not ok: the Close of the node or hub stopped waiting,
 				// nothing was written (err is nil).
@@ -167,7 +173,7 @@ func (p *peer) read(ctx context.Context) (b []byte, err error, ok bool) {
 func (p *peer) takes(n int) bool { return n <= int(p.peerMaxBVLC) }
 
 // send queues data without waiting. It reports false when the queue is
-// full or the connection has ended.
+// full, in messages or octets, or the connection has ended.
 func (p *peer) send(data []byte) bool {
 	return p.enqueue(outbound{data: data})
 }
@@ -182,11 +188,31 @@ func (p *peer) enqueue(m outbound) bool {
 	if p.ctx.Err() != nil {
 		return false
 	}
+	n := int64(len(m.data))
+	if !p.reserve(n) {
+		return false
+	}
 	select {
 	case p.out <- m:
 		return true
 	default:
+		p.queued.Add(-n)
 		return false
+	}
+}
+
+// reserve counts n octets as queued, unless they are more than maxQueued
+// leaves. A message is taken whatever its length when no other waits, so
+// that none is refused for ever.
+func (p *peer) reserve(n int64) bool {
+	for {
+		q := p.queued.Load()
+		if p.maxQueued > 0 && q > 0 && q+n > p.maxQueued {
+			return false
+		}
+		if p.queued.CompareAndSwap(q, q+n) {
+			return true
+		}
 	}
 }
 
