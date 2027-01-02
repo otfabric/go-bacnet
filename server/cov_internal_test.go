@@ -3,6 +3,7 @@
 package server
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -181,4 +182,21 @@ func testCOVLimits(t *testing.T) {
 	h.expectType(apdu.TypeError)
 	sub(5, 1, 30) // a renewal of the same one is accepted
 	h.expectType(apdu.TypeSimpleACK)
+}
+
+// A value that becomes NaN or infinite, or is no longer, has changed; one
+// that stays so has not.
+func TestSignificantNonFinite(t *testing.T) {
+	nan, inf := float32(math.NaN()), float32(math.Inf(1))
+	for _, tc := range []struct {
+		last, now float32
+		want      bool
+	}{{nan, nan, false}, {inf, inf, false}, {1, nan, true}, {nan, 1, true}, {1, inf, true}, {inf, 1, true}, {inf, nan, true}, {inf, -inf, true}, {1, 1, false}} {
+		for _, inc := range []float32{0, 2} {
+			ref := &covRef{prop: bacnet.PropertyReference{Identifier: bacnet.PropertyPresentValue}, last: bacnet.RealValue(tc.last), increment: &inc}
+			if got := significant(ref, bacnet.RealValue(tc.now), 0, true); got != tc.want {
+				t.Errorf("%v to %v, increment %v: %v", tc.last, tc.now, inc, got)
+			}
+		}
+	}
 }

@@ -37,6 +37,7 @@ Server and BBMD:
 
 - A Schedule and a Trend Log call no further object once the time of their poll has ended.
 - A scheduled value NaN no longer counts as a change at every poll.
+- A COV notification is sent when a REAL value becomes NaN or is a number again; with an increment it was not. With increment 0, a value that stayed NaN was notified at every evaluation.
 - A COV_Increment of infinity is refused with value-out-of-range.
 - The BBMD refuses a registration from a multicast or unspecified address or from port 0.
 
@@ -51,7 +52,7 @@ BACnet/SC:
 ### Documentation
 
 - Bit 6 of the header marker of a BACnet/SC data option is 'Every Segment' and not 'Must Understand' (AB.2.3, as changed by Addendum 135-2020cf), so a message with an unknown data option is delivered and forwarded unchanged, as before.
-- What the send queues of a hub can hold, when a refused hub connection gives its place back, what the cancel function of `Observe` leaves running, and that the Foreign Device Table has no share per address.
+- What the send queues of a hub can hold, when a refused hub connection gives its place back, what the cancel function of `Observe` leaves running, that the calls in progress can exceed the bounds on calls left running, and that the Foreign Device Table has no share per address.
 
 ### Tests
 
