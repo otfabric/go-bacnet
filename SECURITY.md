@@ -87,7 +87,8 @@ otherwise. Its access control:
   RemoveListElement) and can refuse it with a BACnet error; `BeforeDelete`
   does the same for DeleteObject. CreateObject works only for object types
   the application enables with `Device.RegisterFactory`; its initial values
-  are written without `BeforeWrite`. AtomicWriteFile also passes
+  are written without `BeforeWrite`, and `AfterCreate` learns of the objects
+  that were created, best-effort: it is no audit record. AtomicWriteFile also passes
   `BeforeWrite` (a write of the File's File_Size whose value carries the
   start position and the data), and so does every write a Schedule makes to
   the objects in its List_Of_Object_Property_References: the hook is asked
@@ -194,7 +195,8 @@ reached, one for each worker and COV subscription at most, can exceed it), COV s
 their lifetime (`WithCOVLimits`, default 256), the monitored references
 across all COV subscriptions (`WithCOVReferenceLimit`, default 4096; one
 SubscribeCOVPropertyMultiple holds at most as many references as fit one
-notification), the FDT (`bbmd.Config.MaxForeignDevices`, default 128),
+notification), the FDT (`bbmd.Config.MaxForeignDevices`, default 128, and
+`MaxForeignDevicesPerAddress` for one address, no limit by default),
 segments per message (`WithSegmentation`), segmented requests being
 reassembled and segmented replies being sent, in total and per origin
 (`WithSegmentLimits`), the link goroutine's queue for the BBMD, the
@@ -446,12 +448,15 @@ opening are at most twice `MaxHandshakes` whatever the number of sources;
 at most `MaxHandshakes` connections in their opening and
 `MaxHandshakesPerSource` of one source (an IPv4 address, or the /64
 prefix of an IPv6 address), one more closed at once; at most `AcceptQueue` connections
-waiting for the hub (one more is closed with status 1013); the
+waiting for the hub (one more is closed with status 1013); the header of an
+upgrade request at most `MaxHeaderBytes` (16 KiB, and 4096 octets that net/http
+adds), read only after the TLS handshake verified the client's certificate; the
 Connect-Request and the admission decision bounded by `ConnectWait`;
 messages longer than `MaxBVLCLength` end the connection; a message is
 forwarded only to the nodes whose declared Max-BVLC-Length holds it, so that
 a node cannot end another node's connection with a message too long for it; a bounded send
-queue per connection, whose overflow drops the forwarded message rather
+queue per connection, in messages (`SendQueue`) and octets
+(`SendQueueBytes`, 256 KiB), whose overflow drops the forwarded message rather
 than slowing the sender or the other nodes; writes bounded by
 `WriteTimeout`; and a connection silent for `IdleTimeout` closed. A
 broadcast is encoded once for all receivers.

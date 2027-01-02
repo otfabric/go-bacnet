@@ -151,6 +151,23 @@ type BBMD interface {
 
 BBMD is a BACnet/IP broadcast management device that shares the server's endpoint (package bbmd implements it).
 
+### type Creation
+
+```go
+type Creation struct {
+	Object bacnet.ObjectIdentifier
+	// Requester is who sent the request, as RequesterOf returns it, and
+	// RequestID the request's identifier (RequestIDOf).
+	Requester Requester
+	RequestID uint64
+	// LostBefore counts the creations dropped just before this one because
+	// their queue was full (ObservationQueue).
+	LostBefore uint64
+}
+```
+
+Creation is an object a client created with CreateObject (Hooks.AfterCreate).
+
 ### type Diagnostic
 
 ```go
@@ -253,6 +270,21 @@ type Hooks struct {
 	// BeforeDelete is called before DeleteObject removes a deletable
 	// object. Default: allow.
 	BeforeDelete func(ctx context.Context, obj bacnet.ObjectIdentifier) error
+	// AfterCreate learns of each object CreateObject created (Creation):
+	// once the object is in the Device with its initial values, whether or
+	// not the answer reaches the client. It is not called for a request
+	// that failed, nor for an object the application adds.
+	//
+	// It is best-effort observation and no audit record. It runs on a
+	// delivery goroutine of its own, one call at a time, in the order the
+	// objects were completed, and no request waits for it: the answer may be
+	// sent before, and another client may have changed or deleted the object
+	// by then, and BeforeDelete may have been called for it first. What does not fit
+	// its queue (ObservationQueue) is dropped and counted
+	// (Server.CreationsDropped, Creation.LostBefore), and so is what is
+	// queued when Close reaches its bound. A panic or runtime.Goexit in it
+	// is reported as a callback diagnostic and changes nothing else.
+	AfterCreate func(Creation)
 	// Reinitialize is called for ReinitializeDevice after the password was
 	// checked; the SimpleACK is sent when it returns nil. Default:
 	// acknowledge COLDSTART, WARMSTART and ACTIVATE_CHANGES and do nothing,
@@ -732,6 +764,8 @@ type Server struct {
 	// without a diagnostic function or a logger. factsDone and laneDone are
 	// closed when those goroutines have ended.
 
+	// creations delivers to Hooks.AfterCreate, nil without one.
+
 	// pollKick hands the housekeeping goroutine its next pass of the
 	// objects' ticks; ticksSkipped counts the seconds it was still busy
 	// with the previous one.
@@ -780,6 +814,14 @@ The transport's Close runs on a goroutine of its own and is waited for within th
 Close cancels the context that hooks, the Authorizer, the route decision and the BBMD get, then waits for the server's goroutines and for the application's code they run (hooks, objects, the Authorizer, the route decision, the BBMD, the observer, the diagnostic function and the logger) up to the close timeout (WithCloseTimeout, DefaultCloseTimeout). Code that has not returned by then is abandoned: Close returns without it, and Abandoned counts it until it returns. No more of the application's code is started after that; Abandoned counts what is not. A request whose code was abandoned is not answered, and what its code allows once it returns is not applied (see Hooks).
 
 Close may be called from the application's code that the server runs: a hook, a method of an object, the Authorizer, the route decision, the BBMD, the diagnostic function, an observer. It then does not wait for the application's code in progress, the code that called it included: it abandons it at once, as at its bound, counted in Abandoned. The requests in progress are completed without an answer on the network (the transport is closed), no further request, poll or event evaluation is started, and the facts and diagnostics still queued are not delivered. Close recognises such code by the server's function that called it on the stack, whichever server, client, node or hub called it: a Close called there of another server abandons that server's code at once as well. Called from a goroutine that code started, Close waits as from any other goroutine, within its bound. Do not call Close from the function given to an object.Base's Update or View: it runs with the object's lock held, which the goroutines Close waits for may need.
+
+#### func (Server) CreationsDropped
+
+```go
+func (s *Server) CreationsDropped() uint64
+```
+
+CreationsDropped reports how many creations Hooks.AfterCreate did not learn of because their queue (ObservationQueue) was full or Close reached its bound. FactsDropped and ObservationsDropped do not count them.
 
 #### func (Server) Device
 

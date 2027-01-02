@@ -390,7 +390,7 @@ ended or after `Close`), and the `Fact.Err` values `server.ErrWorkersBusy`,
 `server.ErrLinkBusy` (the link goroutine and its queue full), `ErrSegmentLimit`, `ErrCOVLimit` and `ErrPasswordFailure` are sentinels
 for `errors.Is`; they reach the application in a `server.Fact`, never the
 network as text. `bbmd.ErrRegistrationsRejected`, `ErrPeerRegistration`,
-`ErrTableFull`, `ErrNotRegistered` and `ErrConfirmedBroadcast` are the
+`ErrTableFull`, `ErrTooManyPerAddress`, `ErrNotRegistered` and `ErrConfirmedBroadcast` are the
 reasons of a `bbmd.Fact`. `ErrPeerRegistration` covers a BDT peer, the BBMD
 itself, and a broadcast address that reaches one of them. A registration
 refused because its address is multicast or unspecified, or its port 0, has

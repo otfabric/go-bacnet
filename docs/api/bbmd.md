@@ -31,6 +31,7 @@ var (
 	// BBMD itself, or a broadcast address that reaches one of them.
 	ErrPeerRegistration   = errors.New("bbmd: a BDT peer, the BBMD itself or a broadcast address that reaches one of them cannot register")
 	ErrTableFull          = errors.New("bbmd: foreign device table full")
+	ErrTooManyPerAddress  = errors.New("bbmd: too many foreign devices of one address")
 	ErrNotRegistered      = errors.New("bbmd: not a registered foreign device")
 	ErrConfirmedBroadcast = errors.New("bbmd: a confirmed request is not distributed")
 )
@@ -50,6 +51,8 @@ ErrInvalidConfig reports an unusable configuration.
 
 ```go
 type BBMD struct {
+
+	// perAddr bounds the foreign devices of one address; zero: not.
 
 	// no registrations
 
@@ -161,6 +164,13 @@ type Config struct {
 	BDT []bvlc.BDTEntry
 	// MaxForeignDevices bounds the FDT; zero means 128.
 	MaxForeignDevices int
+	// MaxForeignDevicesPerAddress bounds the foreign devices registered from
+	// one IP address, on whatever ports: one more is refused with a NAK
+	// (FactRegistrationRefused, ErrTooManyPerAddress), and a renewal is not.
+	// Zero, the default, sets no limit: one address can then fill the FDT.
+	// Nodes behind one NAT address share its places. It bounds only a
+	// sender that does not forge its address.
+	MaxForeignDevicesPerAddress int
 	// RejectRegistrations refuses Register-Foreign-Device.
 	RejectRegistrations bool
 	// CheckRegistrations asks each node that registers, when the BBMD has a
@@ -232,7 +242,7 @@ const (
 	FactRegistered FactKind = iota + 1
 	// FactRegistrationRefused: Register-Foreign-Device was answered with
 	// a NAK; Err says why (ErrRegistrationsRejected, ErrPeerRegistration,
-	// ErrTableFull, or another error for a multicast or unspecified address
+	// ErrTableFull, ErrTooManyPerAddress, or another error for a multicast or unspecified address
 	// or port 0).
 	FactRegistrationRefused
 	// FactDeleted: a registration ended before its time. From is the node

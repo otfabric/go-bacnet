@@ -46,6 +46,10 @@ Error codes that BACnet/SC uses (clause 18; 143 to 151 added by Addendum 135-201
 const (
 	// DefaultMaxConnections bounds the hub connections of a hub function.
 	DefaultMaxConnections = 1024
+	// DefaultSendQueueBytes bounds the octets waiting for one hub
+	// connection: more than DefaultQueue messages with an NPDU of 1497
+	// octets and no header options.
+	DefaultSendQueueBytes = 256 << 10
 	// DefaultIdleTimeout ends a hub connection on which nothing was
 	// received for this long: twice the longest heartbeat timeout a node
 	// may use (AB.6.3).
@@ -690,6 +694,13 @@ type HubConfig struct {
 	// than the Max-BVLC-Length the receiving node declared in its
 	// Connect-Request is not queued for it either (FactLimit, ErrTooLong).
 	SendQueue int
+	// SendQueueBytes bounds the octets of the messages waiting for each
+	// connection's transport, the one being written included; a message
+	// that does not fit is dropped as one over SendQueue is (FactLimit,
+	// ErrQueueFull). When no other waits, a message is taken whatever its
+	// length. A broadcast counts in every queue that holds it, and the hub
+	// keeps one copy of it. Default DefaultSendQueueBytes.
+	SendQueueBytes int
 
 	// Observer receives the hub's security-relevant facts, as
 	// NodeConfig.Observer does: on a goroutine of the hub that does
