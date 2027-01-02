@@ -319,10 +319,15 @@ func (d *Device) identifiers() []bacnet.ObjectIdentifier {
 	}
 	d.tmu.Lock()
 	defer d.tmu.Unlock()
-	if d.list != nil {
-		return d.list
+	if d.list == nil { // no other caller was first
+		d.list = d.sortedIdentifiers()
 	}
-	ids = make([]bacnet.ObjectIdentifier, 1, len(d.objects))
+	return d.list
+}
+
+// sortedIdentifiers is called with tmu held.
+func (d *Device) sortedIdentifiers() []bacnet.ObjectIdentifier {
+	ids := make([]bacnet.ObjectIdentifier, 1, len(d.objects))
 	ids[0] = d.Identifier()
 	for id := range d.objects {
 		if id != ids[0] {
@@ -336,7 +341,6 @@ func (d *Device) identifiers() []bacnet.ObjectIdentifier {
 		}
 		return rest[i].Instance < rest[j].Instance
 	})
-	d.list = ids
 	return ids
 }
 
