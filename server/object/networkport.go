@@ -24,7 +24,8 @@ const (
 
 // PortBBMD is the BBMD function of a network port: what the BBMD properties
 // of a NetworkPort show and configure. bbmd.Port implements it. Its methods
-// run without a lock of the object, as the functions of Property do.
+// run without a lock of the object, as the functions of Property do. All but
+// Configure answer at once, from memory.
 type PortBBMD interface {
 	// BDT returns the Broadcast Distribution Table in use.
 	BDT() []bacnet.BDTEntry
@@ -270,22 +271,37 @@ func (np *NetworkPort) change(fn func(*portChanges)) {
 }
 
 // ActivateChanges implements ChangesActivator: it gives the pending changes
-// to the BBMD, with what is in use for a property that was not written. They
-// stay pending when it refuses them, and so does a change written meanwhile.
-// It waits for an activation in progress until ctx ends.
+// to the BBMD, with what is in use for a property that was not written (what
+// the application configures in the BBMD between that read and the change is
+// replaced). They stay pending when it refuses them, and so does a change
+// written meanwhile. It waits for an activation in progress until ctx ends.
 func (np *NetworkPort) ActivateChanges(ctx context.Context) error {
+	changed, err := np.activate(ctx)
+	if changed {
+		np.Update(bbmdProperties)
+	}
+	return err
+}
+
+// bbmdProperties are what an activation or a discard can change.
+func bbmdProperties() []bacnet.PropertyIdentifier {
+	return []bacnet.PropertyIdentifier{bacnet.PropertyChangesPending, bacnet.PropertyBBMDBroadcastDistributionTable, bacnet.PropertyBBMDAcceptFDRegistrations}
+}
+
+// activate reports whether the BBMD took a change.
+func (np *NetworkPort) activate(ctx context.Context) (bool, error) {
 	select {
 	case np.activating <- struct{}{}:
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
 	}
 	defer func() { <-np.activating }()
 	c := np.changes()
 	if c == nil {
-		return nil
+		return false, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	var table []bacnet.BDTEntry
 	if c.bdt != nil {
@@ -300,32 +316,38 @@ func (np *NetworkPort) ActivateChanges(ctx context.Context) error {
 		accept = np.bbmd.AcceptsRegistrations()
 	}
 	if err := np.bbmd.Configure(ctx, table, accept); err != nil {
-		return err
+		return false, err
 	}
 	np.pmu.Lock()
-	done := np.pending == c
-	if done {
+	defer np.pmu.Unlock()
+	if np.pending != nil {
+		// What was written meanwhile stays, property by property.
+		left := *np.pending
+		if left.bdt == c.bdt {
+			left.bdt = nil
+		}
+		if left.accept == c.accept {
+			left.accept = nil
+		}
 		np.pending = nil
+		if left != (portChanges{}) {
+			np.pending = &left
+		}
 	}
-	np.pmu.Unlock()
-	if done {
-		np.Update(func() []bacnet.PropertyIdentifier { return []bacnet.PropertyIdentifier{bacnet.PropertyChangesPending} })
-	}
-	return nil
+	return true, nil
 }
 
 // DiscardChanges drops the pending changes, so that the properties read what
-// is in use again, and reports whether there were any. Changes an activation
-// in progress took already are not undone.
+// is in use again, and reports whether there were any. Changes that an
+// activation in progress took already are not undone: read the properties
+// again when one may be running.
 func (np *NetworkPort) DiscardChanges() bool {
 	np.pmu.Lock()
 	had := np.pending != nil
 	np.pending = nil
 	np.pmu.Unlock()
 	if had {
-		np.Update(func() []bacnet.PropertyIdentifier {
-			return []bacnet.PropertyIdentifier{bacnet.PropertyChangesPending, bacnet.PropertyBBMDBroadcastDistributionTable, bacnet.PropertyBBMDAcceptFDRegistrations}
-		})
+		np.Update(bbmdProperties)
 	}
 	return had
 }

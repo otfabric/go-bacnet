@@ -66,8 +66,8 @@ func TestPortLeavesFactsToTheNextMessage(t *testing.T) {
 	register := func() {
 		b.HandleBVLC(context.Background(), bvlc.Message{Function: bvlc.FunctionRegisterForeignDevice, TTL: 10}, fd, rec.send)
 	}
-	read := func() {
-		b.HandleBVLC(context.Background(), bvlc.Message{Function: bvlc.FunctionReadForeignDeviceTable}, local, rec.send)
+	read := func() { // any message
+		b.HandleBVLC(context.Background(), bvlc.Message{Function: bvlc.FunctionReadBroadcastDistributionTable}, local, rec.send)
 	}
 	register()
 	log.take()

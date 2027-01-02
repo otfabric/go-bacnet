@@ -476,6 +476,7 @@ func confirmedRequest(npdu []byte) bool {
 
 // HandleBVLC implements server.BBMD.
 func (b *BBMD) HandleBVLC(ctx context.Context, msg bvlc.Message, from bip.Endpoint, send sendFunc) (bool, bip.Endpoint) {
+	b.report(ctx) // what ended since the last message comes before this one
 	deliver, origin := b.handleBVLC(ctx, msg, from, send)
 	b.proceed(ctx, send) // after the answer to msg, and after msg as an answer
 	return deliver, origin

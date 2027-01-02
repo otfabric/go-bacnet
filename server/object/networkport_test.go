@@ -357,3 +357,65 @@ func TestNetworkPortActivationWaitIsBounded(t *testing.T) {
 		t.Fatalf("%v, %d calls", err, p.f.calls)
 	}
 }
+
+// What is written during an activation stays pending, and nothing else does.
+func TestNetworkPortOtherPropertyDuringActivation(t *testing.T) {
+	p := newPortTest(t, true)
+	if err := p.writeBDT(bdtOf(1, 2)); err != nil {
+		t.Fatal(err)
+	}
+	p.f.during = func() {
+		if err := p.write(prop(bacnet.PropertyBBMDAcceptFDRegistrations), bacnet.BoolValue(false)); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := p.np.ActivateChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p.f.during = nil
+	p.f.bdt = bdtOf(3) // by the application
+	p.want(true, bdtOf(3), false)
+	if err := p.np.ActivateChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p.want(false, bdtOf(3), false)
+}
+
+// A discard that comes too late for an activation: the change is in use, and
+// that is notified after it is.
+func TestNetworkPortDiscardDuringActivation(t *testing.T) {
+	p := newPortTest(t, true)
+	if err := p.writeBDT(bdtOf(2)); err != nil {
+		t.Fatal(err)
+	}
+	var seen [][]bacnet.BDTEntry
+	p.f.during = func() {
+		p.np.SetNotifier(func(Change) { seen = append(seen, p.f.bdt) })
+		p.np.DiscardChanges()
+	}
+	if err := p.np.ActivateChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p.want(false, bdtOf(2), true)
+	if len(seen) != 2 || !reflect.DeepEqual(seen[1], bdtOf(2)) {
+		t.Fatalf("notified with %+v in use", seen)
+	}
+}
+
+// The notifier is called when the activation is over.
+func TestNetworkPortNotifierMayActivate(t *testing.T) {
+	p := newPortTest(t, true)
+	if err := p.writeBDT(bdtOf(2)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	p.np.SetNotifier(func(Change) {
+		if err := p.np.ActivateChanges(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := p.np.ActivateChanges(ctx); err != nil || p.f.calls != 1 {
+		t.Fatalf("%v, %d calls", err, p.f.calls)
+	}
+}

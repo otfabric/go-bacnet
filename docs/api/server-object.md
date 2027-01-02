@@ -1051,7 +1051,7 @@ NewNetworkPort returns a Network Port object.
 func (np *NetworkPort) ActivateChanges(ctx context.Context) error
 ```
 
-ActivateChanges implements ChangesActivator: it gives the pending changes to the BBMD, with what is in use for a property that was not written. They stay pending when it refuses them, and so does a change written meanwhile. It waits for an activation in progress until ctx ends.
+ActivateChanges implements ChangesActivator: it gives the pending changes to the BBMD, with what is in use for a property that was not written (what the application configures in the BBMD between that read and the change is replaced). They stay pending when it refuses them, and so does a change written meanwhile. It waits for an activation in progress until ctx ends.
 
 #### func (NetworkPort) DiscardChanges
 
@@ -1059,7 +1059,7 @@ ActivateChanges implements ChangesActivator: it gives the pending changes to the
 func (np *NetworkPort) DiscardChanges() bool
 ```
 
-DiscardChanges drops the pending changes, so that the properties read what is in use again, and reports whether there were any. Changes an activation in progress took already are not undone.
+DiscardChanges drops the pending changes, so that the properties read what is in use again, and reports whether there were any. Changes that an activation in progress took already are not undone: read the properties again when one may be running.
 
 ### type NetworkPortConfig
 
@@ -1450,7 +1450,7 @@ type PortBBMD interface {
 }
 ```
 
-PortBBMD is the BBMD function of a network port: what the BBMD properties of a NetworkPort show and configure. bbmd.Port implements it. Its methods run without a lock of the object, as the functions of Property do.
+PortBBMD is the BBMD function of a network port: what the BBMD properties of a NetworkPort show and configure. bbmd.Port implements it. Its methods run without a lock of the object, as the functions of Property do. All but Configure answer at once, from memory.
 
 ### type Property
 

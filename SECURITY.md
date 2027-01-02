@@ -115,9 +115,11 @@ otherwise. Its access control:
   and keep the port away from networks you do not trust. **`WithPassword` is not
   enough.** It guards the activation only, and travels in clear text. A table
   that anybody wrote waits until somebody with the password sends
-  ACTIVATE_CHANGES or WARMSTART, for whatever reason, and then it is in use. Read
-  the table before you send either, and drop an unexpected one with
-  `NetworkPort.DiscardChanges`. The
+  ACTIVATE_CHANGES or WARMSTART, for whatever reason, and then it is in use; so
+  does a change of BBMD_Accept_FD_Registrations. Read both properties before you
+  send either: over the network an unexpected value can only be overwritten, the
+  application can drop it with `NetworkPort.DiscardChanges`. This is no
+  replacement for the `Authorizer`, since a write can come between. The
   object shows both tables to whoever may read it, as Read-BDT and Read-FDT do;
   refuse the reads of both ways if that matters. Foreign-device registration
   is accepted from any address unless `RejectRegistrations` is set, except
