@@ -161,6 +161,7 @@ func (s *Server) createObject(ctx context.Context, req *apdu.ConfirmedRequest, _
 		return fail(err)
 	}
 	complete = true
+	s.afterCreate(ctx, id)
 	return complexACK(payload)
 }
 

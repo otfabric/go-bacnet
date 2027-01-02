@@ -92,6 +92,9 @@ type Server struct {
 	factsDone chan struct{}
 	lane      *lane.Lane
 	laneDone  chan struct{}
+	// creations delivers to Hooks.AfterCreate, nil without one.
+	creations     *lane.Lane
+	creationsDone chan struct{}
 	// pollKick hands the housekeeping goroutine its next pass of the
 	// objects' ticks; ticksSkipped counts the seconds it was still busy
 	// with the previous one.
