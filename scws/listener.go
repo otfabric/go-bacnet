@@ -31,6 +31,8 @@ const (
 	DefaultAcceptQueue = 16
 	// DefaultMaxHandshakes bounds the connections in their opening.
 	DefaultMaxHandshakes = 64
+	// DefaultMaxHeaderBytes bounds the header of an upgrade request.
+	DefaultMaxHeaderBytes = 16 << 10
 )
 
 // ErrListenerClosed is Accept on a closed acceptor.
@@ -81,6 +83,12 @@ type Listener struct {
 	// Default an eighth of MaxHandshakes, at least 1 (8 of the default
 	// 64); at most MaxHandshakes. Since v0.6.0.
 	MaxHandshakesPerSource int
+	// MaxHeaderBytes bounds the request line and header fields of an
+	// upgrade request; a longer one is answered with status 431 and ends
+	// the connection. net/http, which applies it, reads up to 4096 octets
+	// more. Default DefaultMaxHeaderBytes. Since v0.8.0; before, net/http's
+	// default of 1 MiB applied.
+	MaxHeaderBytes int
 	// Stats, when set, counts what the acceptors Listen returns do; they
 	// share it.
 	Stats *Stats
@@ -164,6 +172,10 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 		share = max(1, maxOpen/8)
 	}
 	share = min(share, maxOpen)
+	header := l.MaxHeaderBytes
+	if header <= 0 {
+		header = DefaultMaxHeaderBytes
+	}
 	stats := l.Stats
 	if stats == nil {
 		stats = new(Stats)
@@ -203,6 +215,7 @@ func (l Listener) Listen(r sc.ListenRequest) (sc.Acceptor, error) {
 		// deadline does not end a callback of the TLS configuration: the
 		// timer of each opening (open) bounds the opening as a whole.
 		ReadHeaderTimeout: hs,
+		MaxHeaderBytes:    header,
 		ErrorLog:          log.New(io.Discard, "", 0),
 		ConnState:         a.connState,
 	}

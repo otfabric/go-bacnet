@@ -1,5 +1,22 @@
 # go-bacnet/scws Releases
 
+## v0.8.0
+
+**Date:** 2027-01-02
+**Previous release:** v0.7.1
+
+Requires **Go 1.26+**, [go-bacnet v0.28.0](../RELEASE.md#v0280) and `github.com/coder/websocket` v1.8.15, unchanged. A minor release with a lower limit for the header of an upgrade request.
+
+### Before you update
+
+- **An upgrade request with more than 16 KiB of header fields is refused** with status 431 (`Request Header Fields Too Large`). The limit was net/http's default of 1 MiB. An upgrade request has a few hundred octets; set `Listener.MaxHeaderBytes` where a proxy adds more than the limit leaves.
+
+### Added
+
+- `scws.Listener.MaxHeaderBytes`, default `scws.DefaultMaxHeaderBytes` (16 KiB). net/http applies it and reads up to 4096 octets more. The header is read only after the TLS handshake, in which the client's certificate is verified.
+
+---
+
 ## v0.7.1
 
 **Date:** 2027-01-02

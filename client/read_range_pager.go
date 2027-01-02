@@ -38,7 +38,8 @@ type ReadRangePageResult struct {
 
 // ReadRangeAll pages ReadRange until the peer reports LAST_ITEM, returns an
 // empty or short final page, or a configured limit is reached (Partial is then
-// set and StoppedReason names the limit).
+// set and StoppedReason names the limit). A page without items whose
+// MORE_ITEMS flag is set ends the paging as Partial too ("empty page").
 //
 // Only byPosition and bySequenceNumber are advanced automatically. byTime
 // paging requires the caller to supply successive ReferenceTime values via
@@ -98,6 +99,14 @@ func (c *Client) ReadRangeAll(ctx context.Context, target Target, req service.Re
 		if opts.MaxBytes > 0 && approxBytes >= opts.MaxBytes {
 			out.Partial = true
 			out.StoppedReason = "MaxBytes"
+			return out, nil
+		}
+		// No item and MORE_ITEMS: the next item does not fit an answer of the
+		// peer (go-bacnet's server answers so). There is no position known to
+		// go on from, and the list has not ended.
+		if ack.ItemCount == 0 && ack.MoreItems() && !ack.LastItem() {
+			out.Partial = true
+			out.StoppedReason = "empty page"
 			return out, nil
 		}
 		// LAST_ITEM ends the list. MORE_ITEMS only says that items matching

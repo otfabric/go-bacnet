@@ -67,6 +67,13 @@ type Config struct {
 	BDT []bvlc.BDTEntry
 	// MaxForeignDevices bounds the FDT; zero means 128.
 	MaxForeignDevices int
+	// MaxForeignDevicesPerAddress bounds the foreign devices registered from
+	// one IP address, on whatever ports: one more is refused with a NAK
+	// (FactRegistrationRefused, ErrTooManyPerAddress), and a renewal is not.
+	// Zero, the default, sets no limit: one address can then fill the FDT.
+	// Nodes behind one NAT address share its places. It bounds only a
+	// sender that does not forge its address.
+	MaxForeignDevicesPerAddress int
 	// RejectRegistrations refuses Register-Foreign-Device.
 	RejectRegistrations bool
 	// CheckRegistrations asks each node that registers, when the BBMD has a
@@ -98,10 +105,12 @@ type Config struct {
 
 // BBMD implements server.BBMD.
 type BBMD struct {
-	self  bip.Endpoint
-	now   func() time.Time
-	max   int
-	check bool
+	self bip.Endpoint
+	now  func() time.Time
+	max  int
+	// perAddr bounds the foreign devices of one address; zero: not.
+	perAddr int
+	check   bool
 
 	observe func(Fact)
 
@@ -129,7 +138,7 @@ const (
 	FactRegistered FactKind = iota + 1
 	// FactRegistrationRefused: Register-Foreign-Device was answered with
 	// a NAK; Err says why (ErrRegistrationsRejected, ErrPeerRegistration,
-	// ErrTableFull, or another error for a multicast or unspecified address
+	// ErrTableFull, ErrTooManyPerAddress, or another error for a multicast or unspecified address
 	// or port 0).
 	FactRegistrationRefused
 	// FactDeleted: a registration ended before its time. From is the node
@@ -188,6 +197,7 @@ var (
 	// BBMD itself, or a broadcast address that reaches one of them.
 	ErrPeerRegistration   = errors.New("bbmd: a BDT peer, the BBMD itself or a broadcast address that reaches one of them cannot register")
 	ErrTableFull          = errors.New("bbmd: foreign device table full")
+	ErrTooManyPerAddress  = errors.New("bbmd: too many foreign devices of one address")
 	ErrNotRegistered      = errors.New("bbmd: not a registered foreign device")
 	ErrConfirmedBroadcast = errors.New("bbmd: a confirmed request is not distributed")
 )
@@ -209,11 +219,14 @@ func New(cfg Config) (*BBMD, error) {
 	if cfg.MaxForeignDevices < 0 {
 		return nil, fmt.Errorf("%w: bbmd: MaxForeignDevices < 0", ErrInvalidConfig)
 	}
+	if cfg.MaxForeignDevicesPerAddress < 0 {
+		return nil, fmt.Errorf("%w: bbmd: MaxForeignDevicesPerAddress < 0", ErrInvalidConfig)
+	}
 	if cfg.MaxForeignDevices == 0 {
 		cfg.MaxForeignDevices = 128
 	}
 	return &BBMD{
-		self: cfg.Self, now: time.Now, max: cfg.MaxForeignDevices, reject: cfg.RejectRegistrations, check: cfg.CheckRegistrations && cfg.Observe != nil, observe: cfg.Observe,
+		self: cfg.Self, now: time.Now, max: cfg.MaxForeignDevices, perAddr: cfg.MaxForeignDevicesPerAddress, reject: cfg.RejectRegistrations, check: cfg.CheckRegistrations && cfg.Observe != nil, observe: cfg.Observe,
 		bdt: append([]bvlc.BDTEntry(nil), cfg.BDT...), fdt: make(map[bip.Endpoint]foreign), paths: newPaths(),
 	}, nil
 }
@@ -634,11 +647,27 @@ func (b *BBMD) admit(ep bip.Endpoint, ttl uint16) error {
 	}
 	now := b.now()
 	b.fdtLocked(now) // drop expired entries first
-	if _, known := b.fdt[ep]; !known && len(b.fdt) >= b.max {
-		return ErrTableFull
+	if _, known := b.fdt[ep]; !known {
+		if b.perAddr > 0 && b.ofAddressLocked(ep.Addr.Addr()) >= b.perAddr {
+			return ErrTooManyPerAddress
+		}
+		if len(b.fdt) >= b.max {
+			return ErrTableFull
+		}
 	}
 	b.fdt[ep] = foreign{ttl: ttl, expires: now.Add(time.Duration(ttl)*time.Second + GracePeriod), check: b.fdt[ep].check}
 	return nil
+}
+
+// ofAddressLocked returns how many foreign devices are registered from addr.
+func (b *BBMD) ofAddressLocked(addr netip.Addr) int {
+	n := 0
+	for ep := range b.fdt {
+		if ep.Addr.Addr() == addr {
+			n++
+		}
+	}
+	return n
 }
 
 func (b *BBMD) delete(ep bip.Endpoint) bool {

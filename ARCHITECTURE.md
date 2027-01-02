@@ -237,6 +237,7 @@ server on separate ports.
 
  facts, BBMD facts ─► bounded queue ─► delivery goroutine ─► observer, BBMD Observe
  diagnostics       ─► bounded queue ─► delivery goroutine ─► diagnostic function, logger handler
+ created objects   ─► bounded queue ─► delivery goroutine ─► Hooks.AfterCreate
 ```
 
 ### Server goroutines
@@ -292,7 +293,7 @@ meets it is refused with device/busy instead of waiting.
 | Router table (remote networks of event recipients) | `WithRecipientLimits`, default 64 |
 | The server's confirmed requests waiting per destination | `WithRecipientLimits`, default 8 |
 | Objects | `DeviceConfig.MaxObjects`, default 65535 |
-| BBMD foreign devices | `bbmd.Config.MaxForeignDevices`, default 128 |
+| BBMD foreign devices | `bbmd.Config.MaxForeignDevices`, default 128; of one address `MaxForeignDevicesPerAddress`, no limit by default |
 
 ### BACnet/SC goroutines
 

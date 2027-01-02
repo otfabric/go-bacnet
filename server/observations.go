@@ -68,6 +68,7 @@ func (s *Server) startObservations() {
 		})
 		s.laneDone = run(s.lane)
 	}
+	s.startCreations()
 }
 
 // run starts the delivery goroutine of l and returns the channel closed
@@ -102,18 +103,19 @@ type callResult struct {
 // abandoned by Close).
 func (r callResult) failed() bool { return !r.returned && !r.abandoned }
 
-// closeObservations ends the delivery of facts and diagnostics once the
+// closeObservations ends the delivery of facts, creations and diagnostics once the
 // server's other goroutines have stopped: what is queued is delivered
 // until deadline, and what is left then is dropped. Once Close abandoned
 // the server's code (called from that code), nothing more is delivered.
 //
-// The facts end first: an observer that failed reports a diagnostic. Both
-// queues are delivered meanwhile, so that a consumer of the one that does
+// The diagnostics end last: an observer or an AfterCreate hook that failed
+// reports one. All queues are delivered meanwhile, so that a consumer of the one that does
 // not return costs the other nothing before the deadline.
 func (s *Server) closeObservations(deadline time.Time) {
 	t := time.NewTimer(time.Until(deadline))
 	defer t.Stop()
 	s.closeLane(s.facts, s.factsDone, t.C)
+	s.closeLane(s.creations, s.creationsDone, t.C)
 	s.closeLane(s.lane, s.laneDone, t.C)
 }
 

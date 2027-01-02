@@ -390,7 +390,7 @@ ended or after `Close`), and the `Fact.Err` values `server.ErrWorkersBusy`,
 `server.ErrLinkBusy` (the link goroutine and its queue full), `ErrSegmentLimit`, `ErrCOVLimit` and `ErrPasswordFailure` are sentinels
 for `errors.Is`; they reach the application in a `server.Fact`, never the
 network as text. `bbmd.ErrRegistrationsRejected`, `ErrPeerRegistration`,
-`ErrTableFull`, `ErrNotRegistered` and `ErrConfirmedBroadcast` are the
+`ErrTableFull`, `ErrTooManyPerAddress`, `ErrNotRegistered` and `ErrConfirmedBroadcast` are the
 reasons of a `bbmd.Fact`. `ErrPeerRegistration` covers a BDT peer, the BBMD
 itself, and a broadcast address that reaches one of them. A registration
 refused because its address is multicast or unspecified, or its port 0, has
@@ -438,7 +438,7 @@ Package `sc` returns these from `NewNode`, `NewHub`, `Send`, `Recv` and
 |---|---|
 | `sc.ErrClosed` | the node is closed; wraps `bacnet.ErrClosed` |
 | `sc.ErrNotConnected` | `Send` while the node has no hub connection |
-| `sc.ErrQueueFull` | the send queue was full (`Send`), or the receive queue (`FactLimit`) |
+| `sc.ErrQueueFull` | the node's send queue was full (`Send`), or its receive queue (`FactLimit`); a connection's send queue of a hub was full, in messages or octets (`FactLimit`) |
 | `sc.ErrTooLong` | an NPDU over `MaxNPDULength`, or whose message is longer than the Max-BVLC-Length the hub declared (`Send`); an NPDU no Annex J frame carries, or a message a hub did not forward to one or more nodes because it is longer than the Max-BVLC-Length they declared (`FactLimit`: `Conn` is the connection the message came from and no evidence of misbehaviour, and the text names one of the nodes that did not get it) |
 | `sc.ErrUnsupportedFunction` | `Send` of an Annex J frame other than Original-Unicast-NPDU or Original-Broadcast-NPDU |
 | `sc.ErrSubprotocol` | a connection whose WebSocket subprotocol is not the hub one (`FactRefused`) |

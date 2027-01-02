@@ -25,6 +25,10 @@ import (
 const (
 	// DefaultMaxConnections bounds the hub connections of a hub function.
 	DefaultMaxConnections = 1024
+	// DefaultSendQueueBytes bounds the octets waiting for one hub
+	// connection: more than DefaultQueue messages with an NPDU of 1497
+	// octets and no header options.
+	DefaultSendQueueBytes = 256 << 10
 	// DefaultIdleTimeout ends a hub connection on which nothing was
 	// received for this long: twice the longest heartbeat timeout a node
 	// may use (AB.6.3).
@@ -123,6 +127,14 @@ type HubConfig struct {
 	// than the Max-BVLC-Length the receiving node declared in its
 	// Connect-Request is not queued for it either (FactLimit, ErrTooLong).
 	SendQueue int
+	// SendQueueBytes bounds the octets of the messages waiting for each
+	// connection's transport, the one being written included; a message
+	// that does not fit is dropped as one over SendQueue is (FactLimit,
+	// ErrQueueFull). When no other waits, a message is taken whatever its
+	// length: a limit of less than several times MaxBVLCLength lets a long
+	// one pass an idle queue only. A broadcast counts in every queue that
+	// holds it, and the hub keeps one copy of it. Default DefaultSendQueueBytes.
+	SendQueueBytes int
 
 	// Observer receives the hub's security-relevant facts, as
 	// NodeConfig.Observer does: on a goroutine of the hub that does
@@ -171,7 +183,7 @@ func (c *HubConfig) normalize() (*tls.Config, error) {
 	def(&c.IdleTimeout, DefaultIdleTimeout)
 	def(&c.WriteTimeout, DefaultWriteTimeout)
 	def(&c.CloseTimeout, DefaultCloseTimeout)
-	for _, n := range []*int{&c.MaxBVLCLength, &c.MaxNPDULength, &c.MaxConnections, &c.MaxConnectionsPerCertificate, &c.SendQueue} {
+	for _, n := range []*int{&c.MaxBVLCLength, &c.MaxNPDULength, &c.MaxConnections, &c.MaxConnectionsPerCertificate, &c.SendQueue, &c.SendQueueBytes} {
 		if *n < 0 {
 			return nil, errors.New("sc: HubConfig: negative limit")
 		}
@@ -180,6 +192,7 @@ func (c *HubConfig) normalize() (*tls.Config, error) {
 	defInt(&c.MaxNPDULength, DefaultMaxNPDULength)
 	defInt(&c.MaxConnections, DefaultMaxConnections)
 	defInt(&c.SendQueue, DefaultQueue)
+	defInt(&c.SendQueueBytes, DefaultSendQueueBytes)
 	if c.MaxBVLCLength > 0xFFFF || c.MaxNPDULength > 0xFFFF {
 		return nil, errors.New("sc: HubConfig: a length over 65535")
 	}
@@ -522,6 +535,7 @@ func (h *Hub) serve(c Conn, info ConnInfo) {
 	}
 	info.PeerCertificate = state.PeerCertificates[0]
 	p := newPeer(c, info, h.cfg.SendQueue, h.cfg.WriteTimeout, &h.gr)
+	p.maxQueued = int64(h.cfg.SendQueueBytes)
 	p.cert = cert
 	if !h.await(p) {
 		return

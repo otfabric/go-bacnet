@@ -88,6 +88,11 @@ What `scws.Listener` does:
   the goroutines of connections in their opening are at most twice
   `MaxHandshakes` in total, whatever the number of sources. At most `AcceptQueue` connections
   (default 16) wait for the hub; one more is closed with status 1013.
+- The request line and header fields of an upgrade request are at most
+  `MaxHeaderBytes` (default 16 KiB; net/http, which applies the limit, reads
+  up to 4096 octets more). A longer request gets status 431 and ends the
+  connection. An upgrade request has a few hundred octets; raise the limit
+  where a proxy in front of the listener adds more than that leaves.
 - `Close` stops accepting, closes the connections in their opening and
   aborts those still waiting; `Accept` then returns
   `scws.ErrListenerClosed`. It waits up to `CloseTimeout` for the openings

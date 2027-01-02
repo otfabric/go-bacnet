@@ -424,6 +424,7 @@ transparently retried on another route.
 - `ReadRangeAll` pages byPosition or bySequenceNumber until the device
   reports LAST_ITEM or a limit (`MaxItems` in items kept, `MaxBytes`,
   `MaxPages`) is reached; `Partial` and `StoppedReason` say which. A page
+  without items that says more follow ends it as `Partial` too. A page
   counts as the larger of the device's ItemCount and the items decoded, and
   a page beyond `MaxItems` is cut to it. An item is one record or one
   top-level element, however many values it holds, so set `MaxBytes` (off by
@@ -832,10 +833,12 @@ as device/operational-problem.
 
 ### Hooks
 
-`Hooks` functions run on a worker with the request's context:
+`Hooks` functions run on a worker with the request's context, except
+`AfterCreate`:
 `BeforeWrite` and `BeforeDelete` can refuse with a BACnet error (an object
 that `BeforeDelete` puts in place of the one to delete is not deleted: the
 answer is object/unknown-object);
+`AfterCreate` learns of each object CreateObject created (below);
 `Reinitialize` performs a ReinitializeDevice (without it COLDSTART,
 WARMSTART and ACTIVATE_CHANGES are acknowledged and the backup and restore
 states START_BACKUP to ABORT_RESTORE get services/service-request-denied).
@@ -855,6 +858,24 @@ the node the datagram came from, and the NPDU source of a station behind a
 router. An application that audits writes records it; a context of no
 request (a Schedule's write from housekeeping's `Poll` runner) has none.
 `TimeSync` takes no context and has no requester.
+
+`Hooks.AfterCreate` gets a `server.Creation` for each object that a client's
+CreateObject created: its identifier, the requester, the request's identifier
+and how many creations were lost before it.
+
+- It means that the object is in the `Device` with its initial values. A
+  request that fails at the factory or at a value is never reported. It does
+  not mean that the client received the answer.
+- No request waits for it. It runs on a goroutine and from a queue of its own
+  (`ObservationQueue`, 256), one call at a time: one that is slow, blocks or
+  panics delays no request, no other hook, no fact and no password check.
+- So it may run after the answer was sent, and after another request changed
+  or deleted the object; `BeforeDelete` can come first.
+- **It is best-effort observation and no audit record.** What does not fit the
+  queue, or is still queued when `Close` reaches its bound, is dropped and
+  counted (`Server.CreationsDropped`, `Creation.LostBefore`). To decide about a
+  creation or to record it for certain, use the `object.Factory` or an
+  `Authorizer`, which the request waits for; both run before it is complete.
 
 The contract of the application's code that the server calls: `Hooks`, the
 methods of an application `object.Object` (and of `Poller`, `FileAccessor`,
@@ -1003,7 +1024,7 @@ nothing more (`TestUnsetPathAllocations`).
 
 ### BBMD
 
-`bbmd.New(bbmd.Config{Self, BDT, MaxForeignDevices, RejectRegistrations, Observe})`
+`bbmd.New(bbmd.Config{Self, BDT, MaxForeignDevices, MaxForeignDevicesPerAddress, RejectRegistrations, Observe})`
 returns a BBMD to pass to `server.WithBBMD`. `BDT()` and `FDT()` return the
 tables; expired foreign devices are dropped after their TTL plus
 `bbmd.GracePeriod`. Write-Broadcast-Distribution-Table is refused with a NAK.
@@ -1254,11 +1275,17 @@ for their Connect-Request included; one more is closed at once with a
 `FactLimit` `sc.ErrTooManyConnections`. Each connection has a send queue of
 `SendQueue` messages; a message forwarded to a full queue is dropped
 (`FactLimit`, `sc.ErrQueueFull`): a slow node does not hold up the others.
-The queues are bounded in messages, not in octets: nodes that stop reading
-can make the hub hold up to `MaxConnections` × `SendQueue` messages of
-`MaxBVLCLength` octets until `WriteTimeout` ends their connections, about
-750 MB with the defaults. Lower `MaxConnections` or `SendQueue` where that is
-too much.
+The queue is also bounded in octets, `SendQueueBytes` (default
+`DefaultSendQueueBytes`, 256 KiB, the message being written included): a
+message that does not fit is dropped in the same way, and the connection
+stays. When no other message waits, one is taken whatever its length. Set the
+limit to several times `MaxBVLCLength` at least: below that a long message is
+taken only by an idle queue. Nodes that stop reading can
+so make the hub hold about `MaxConnections` × `SendQueueBytes` octets until
+`WriteTimeout` ends their connections: with the defaults about 270 KiB for a
+full queue (measured with 64 of them), so about 270 MiB for 1024 connections. The
+default holds 128 messages with an NPDU of 1497 octets; only messages with
+long header options meet it before `SendQueue`.
 A message longer, as forwarded, than the Max-BVLC-Length a node declared is
 not sent to that node; the others get it. That is one `FactLimit`
 (`sc.ErrTooLong`) for the message, with the connection it came from.

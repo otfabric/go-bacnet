@@ -1,5 +1,31 @@
 # go-bacnet Releases
 
+## v0.32.0
+
+**Date:** 2027-01-02
+**Previous release:** v0.31.0
+
+Requires **Go 1.26+**. A minor release that bounds what slow or hostile peers can make a BBMD and a BACnet/SC hub hold, and lets an application learn of the objects clients create. No exported name was removed or changed.
+
+Not tested with a live physical device; not BTL listed.
+
+### Before you update
+
+- **BACnet/SC hub: a send queue is bounded in octets too**, 256 KiB for each connection by default. A node that reads too slowly can lose messages earlier than before when they are long: the limit holds 128 messages with an NPDU of 1497 octets, and about 45 of the longest (5705 octets, most of it header options). With `MaxBVLCLength` raised to 65535 it holds 4 of the longest. Raise `sc.HubConfig.SendQueueBytes` where that is too little.
+- **Client: `ReadRangeAll` can report `Partial` where it did not.** See Fixed.
+
+### Added
+
+- **`sc.HubConfig.SendQueueBytes`** (default `sc.DefaultSendQueueBytes`, 256 KiB) beside `SendQueue`, which stays. A message that does not fit is dropped with a `FactLimit` (`ErrQueueFull`), as with a full `SendQueue`; the connection stays. One message is always taken when no other waits. A full queue takes about 270 KiB (measured with 64), so those of 1024 connections that stopped reading about 270 MiB; the limit of messages alone allowed about 750 MB.
+- **`bbmd.Config.MaxForeignDevicesPerAddress`** bounds the foreign devices registered from one IP address, on whatever ports; one more is refused with a NAK (`ErrTooManyPerAddress`). A renewal is not, and deletion and expiry give the place back. No limit by default, since nodes behind a NAT address share it. It does not stop a sender that forges addresses.
+- **`server.Hooks.AfterCreate`** gets a `server.Creation` for each object a client created, once it is in the device with its initial values. It runs on a goroutine and from a queue of its own, so that no request waits for it. It is best-effort: what does not fit is dropped and counted (`Server.CreationsDropped`, `Creation.LostBefore`). It is no audit record ([API.md](API.md#hooks)).
+
+### Fixed
+
+- **`Client.ReadRangeAll` reported a list as complete when the device had more** and returned a page without items, as go-bacnet's own server does for a record that does not fit its answer. The result is now `Partial`, with `StoppedReason` "empty page".
+
+---
+
 ## v0.31.0
 
 **Date:** 2027-01-02

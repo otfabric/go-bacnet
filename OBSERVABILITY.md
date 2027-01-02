@@ -160,7 +160,9 @@ meanwhile. The queue holds `server.ObservationQueue` (256) diagnostics; one
 that does not fit is dropped and counted (`Server.ObservationsDropped`),
 and the next one delivered carries the number dropped just before it:
 `Diagnostic.LostBefore` and the log attribute `lost_before` (present only
-when not zero). `Close` delivers what is queued within
+when not zero). The objects clients create go to `Hooks.AfterCreate` from a
+third queue of the same size (`Server.CreationsDropped`,
+`Creation.LostBefore`; [API.md](API.md#hooks)). `Close` delivers what is queued within
 `WithCloseTimeout`; what is left then is dropped and counted in
 `ObservationsDropped`, the call running then is abandoned and counted in
 `Abandoned`, and anything reported after `Close` is dropped and counted.

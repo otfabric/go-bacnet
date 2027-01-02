@@ -160,6 +160,21 @@ type Hooks struct {
 	// BeforeDelete is called before DeleteObject removes a deletable
 	// object. Default: allow.
 	BeforeDelete func(ctx context.Context, obj bacnet.ObjectIdentifier) error
+	// AfterCreate learns of each object CreateObject created (Creation):
+	// once the object is in the Device with its initial values, whether or
+	// not the answer reaches the client. It is not called for a request
+	// that failed, nor for an object the application adds.
+	//
+	// It is best-effort observation and no audit record. It runs on a
+	// delivery goroutine of its own, one call at a time, in the order the
+	// objects were completed, and no request waits for it: the answer may be
+	// sent before, and another client may have changed or deleted the object
+	// by then, and BeforeDelete may have been called for it first. What does not fit
+	// its queue (ObservationQueue) is dropped and counted
+	// (Server.CreationsDropped, Creation.LostBefore), and so is what is
+	// queued when Close reaches its bound. A panic or runtime.Goexit in it
+	// is reported as a callback diagnostic and changes nothing else.
+	AfterCreate func(Creation)
 	// Reinitialize is called for ReinitializeDevice after the password was
 	// checked; the SimpleACK is sent when it returns nil. Default:
 	// acknowledge COLDSTART, WARMSTART and ACTIVATE_CHANGES and do nothing,
